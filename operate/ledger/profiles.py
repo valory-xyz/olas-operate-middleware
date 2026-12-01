@@ -375,13 +375,14 @@ WRAPPED_NATIVE_ASSET = {
     Chain.ROBINHOOD: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
 }
 
-#: Chains whose WRAPPED_NATIVE_ASSET is the native token itself (balanceOf == native balance).
-NATIVE_ERC20_FACE_CHAINS: t.FrozenSet[Chain] = frozenset({Chain.CELO})
+#: The native token's own ERC-20 face, per chain: its balanceOf is the native balance.
+NATIVE_ERC20_FACE: t.Dict[Chain, str] = {Chain.CELO: WRAPPED_NATIVE_ASSET[Chain.CELO]}
 
 
 def is_native_erc20_face(chain: Chain, address: str) -> bool:
     """Whether address is the native token's own ERC-20 face on chain."""
-    return chain in NATIVE_ERC20_FACE_CHAINS and WRAPPED_NATIVE_ASSET[chain] == address
+    face = NATIVE_ERC20_FACE.get(chain)
+    return face is not None and face.lower() == address.lower()
 
 
 ERC20_TOKENS = {
@@ -403,6 +404,16 @@ for _chain_map in ERC20_TOKENS.values():
             ERC20_TOKENS_BY_CHAIN_ID.setdefault(_chain.id, [])
             if _addr not in ERC20_TOKENS_BY_CHAIN_ID[_chain.id]:
                 ERC20_TOKENS_BY_CHAIN_ID[_chain.id].append(_addr)
+
+
+def erc20_tokens_excluding_native_face(chain: Chain) -> t.List[str]:
+    """A chain's known ERC-20s; the native token's ERC-20 face is native, not one."""
+    return [
+        token
+        for token in ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, [])
+        if not is_native_erc20_face(chain, token)
+    ]
+
 
 DUST = {
     Chain.ARBITRUM_ONE: int(1e14),

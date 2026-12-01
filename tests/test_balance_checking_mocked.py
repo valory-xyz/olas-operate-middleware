@@ -390,13 +390,16 @@ class TestUnifyWrappedNativeTokens:
 
         assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: self.BALANCE}
 
-    def test_celo_reports_the_native_balance_when_both_are_required(
+    @pytest.mark.parametrize(("native", "face_balance"), [(8, 5), (5, 8)])
+    def test_celo_reports_the_larger_read_when_both_are_required(
         self,
         make_service: t.Callable[[str], Service],
         service_template: t.Dict[str, t.Any],
         monkeypatch: pytest.MonkeyPatch,
+        native: int,
+        face_balance: int,
     ) -> None:
-        """Test native and ERC-20-face requirements on Celo give the native value only."""
+        """Test native and ERC-20-face reads on Celo give one balance, never their sum."""
         face = WRAPPED_NATIVE_ASSET[Chain.CELO]
         service_template["configurations"]["ethereum"]["fund_requirements"] = {
             ZERO_ADDRESS: {"agent": 1, "safe": 1},
@@ -406,13 +409,15 @@ class TestUnifyWrappedNativeTokens:
             "operate.services.service.get_asset_balance",
             MagicMock(
                 side_effect=lambda asset_address, **_: BigInt(
-                    5 if asset_address == face else 8
+                    face_balance if asset_address == face else native
                 )
             ),
         )
         balances = make_service(Chain.CELO.value).get_balances()
 
-        assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: BigInt(8)}
+        assert balances[Chain.CELO.value][self.AGENT] == {
+            ZERO_ADDRESS: BigInt(max(native, face_balance))
+        }
 
     def test_other_chains_still_add_wrapped_native(
         self, make_service: t.Callable[[str], Service]

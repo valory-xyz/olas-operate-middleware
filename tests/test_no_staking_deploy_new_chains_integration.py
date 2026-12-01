@@ -36,8 +36,7 @@ from operate.operate_types import (
 
 from tests.conftest import OnFork, create_wallets, fork_add_balance
 
-# Connect's package and agent, as Pearl's template pins them (olas-operate-app
-# frontend/constants/serviceTemplates/service/connect.ts).
+# Connect's package hash, NFT and agent id as Pearl's template pins them.
 CONNECT_HASH = "bafybeid2cbheg4esc4bz4w57l3ruxtdmxdfacormrt3sdx5rgjshyeyms4"
 CONNECT_NFT = "bafybeidldvcrd7exlqwutoa5fj7nh6mjrkh7w6tuuwofwdifavvezj6g2e"
 CONNECT_AGENT_ID = 116

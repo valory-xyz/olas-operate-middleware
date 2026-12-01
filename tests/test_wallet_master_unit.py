@@ -1468,7 +1468,7 @@ class TestExtendedJson:
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(wallet, "get_balance", return_value=1000),
-            patch("operate.wallet.master.ERC20_TOKENS", {}),
+            patch("operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID", {}),
         ):
             result = wallet.extended_json
 
@@ -1609,8 +1609,8 @@ class TestEthereumDrainTransferException:
                 ),
             ),
             patch(
-                "operate.wallet.master.ERC20_TOKENS",
-                {"token": {Chain.GNOSIS: TOKEN_ADDR}},
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)

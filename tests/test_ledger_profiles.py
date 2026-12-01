@@ -57,6 +57,7 @@ from operate.ledger.profiles import (
     USDC,
     USDG,
     WRAPPED_NATIVE_ASSET,
+    erc20_tokens_excluding_native_face,
     format_asset_amount,
     get_asset_decimals,
     get_asset_name,
@@ -943,6 +944,21 @@ class TestNativeErc20Face:
         assert not is_native_erc20_face(Chain.CELO, USDC[Chain.CELO])
         assert not is_native_erc20_face(
             Chain.ARBITRUM_ONE, WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE]
+        )
+
+    def test_face_check_ignores_address_case(self) -> None:
+        """A lowercase or checksummed spelling is the same face."""
+        face = WRAPPED_NATIVE_ASSET[Chain.CELO]
+        assert is_native_erc20_face(Chain.CELO, face.lower())
+        assert is_native_erc20_face(Chain.CELO, face.upper().replace("0X", "0x"))
+
+    def test_known_erc20s_exclude_only_the_face(self) -> None:
+        """Celo's ERC-20 list drops the face and keeps USDC; other chains keep WETH."""
+        celo = erc20_tokens_excluding_native_face(Chain.CELO)
+        assert WRAPPED_NATIVE_ASSET[Chain.CELO] not in celo
+        assert USDC[Chain.CELO] in celo
+        assert WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE] in (
+            erc20_tokens_excluding_native_face(Chain.ARBITRUM_ONE)
         )
 
     def test_celo_face_is_named_as_native(self) -> None:

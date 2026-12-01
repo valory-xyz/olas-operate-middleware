@@ -759,7 +759,7 @@ class TestGetSafeWithdrawableBalance:
                 "operate.services.funding_manager.make_chain_ledger_api"
             ) as mock_ledger_api,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {chain.id: []},
             ),
         ):
@@ -786,7 +786,7 @@ class TestGetSafeWithdrawableBalance:
                 "operate.services.funding_manager.make_chain_ledger_api"
             ) as mock_ledger_api,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {chain.id: [ERC20_TOKEN]},
             ),
             patch(
@@ -820,7 +820,7 @@ class TestGetSafeWithdrawableBalance:
                 "operate.services.funding_manager.make_chain_ledger_api"
             ) as mock_ledger_api,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {chain.id: [ZERO_ADDRESS, ERC20_TOKEN]},
             ),
             patch(
@@ -857,7 +857,7 @@ class TestGetSafeWithdrawableBalance:
                 "operate.services.funding_manager.make_chain_ledger_api"
             ) as mock_ledger_api,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {chain.id: []},
             ),
             patch(
@@ -1449,7 +1449,7 @@ class TestGetSafeWithdrawableBalanceInvalidToken:
                 "operate.services.funding_manager.make_chain_ledger_api"
             ) as mock_ledger_api,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {chain.id: []},
             ),
         ):
@@ -1676,6 +1676,7 @@ def _make_celo_service() -> MagicMock:
         CELO_FACE: MagicMock(),
     }
     chain_config.ledger_config.rpc = "http://fake-rpc"
+    chain_config.ledger_config.chain = Chain.CELO
     service.chain_configs = {Chain.CELO.value: chain_config}
     return service
 
@@ -1728,3 +1729,25 @@ class TestCeloNativeErc20Face:
         assert CELO_FACE not in drained_tokens
         assert drained_tokens  # other ERC-20s (USDC, OLAS) are still drained
         mock_drain.assert_called_once()
+
+    def test_service_safe_drain_moves_celo_once_as_native(self) -> None:
+        """The Agent Safe's CELO is drained once, as native, never via its face."""
+        mgr = _make_manager()
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as mock_ledger_api,
+            patch("operate.services.funding_manager.EthSafeTxBuilder"),
+            patch(
+                "operate.services.funding_manager.registry_contracts"
+            ) as mock_registry,
+            patch.object(mgr, "_execute_service_safe_transfers") as mock_execute,
+        ):
+            mock_ledger_api.return_value.get_balance.return_value = 7
+            token = mock_registry.erc20.get_instance.return_value
+            token.functions.balanceOf.return_value.call.return_value = 7
+            mgr.drain_service_safe(_make_celo_service(), BACKUP_ADDR, Chain.CELO)
+
+        assets = [tr.asset for tr in mock_execute.call_args.kwargs["transfers"]]
+        assert assets.count(ZERO_ADDRESS) == 1
+        assert CELO_FACE not in assets

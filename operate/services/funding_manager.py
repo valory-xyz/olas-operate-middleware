@@ -57,7 +57,7 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_THRESHOLD,
     DEFAULT_EOA_TOPUPS,
     DEFAULT_EOA_TOPUPS_WITHOUT_SAFE,
-    ERC20_TOKENS_BY_CHAIN_ID,
+    erc20_tokens_excluding_native_face,
     get_asset_name,
     is_native_erc20_face,
 )
@@ -111,16 +111,13 @@ class DestinationTargets(t.NamedTuple):
 
 
 def _service_erc20_tokens(service: Service, chain: Chain) -> t.Set[str]:
-    """ERC-20s a service may hold on a chain, without native or its ERC-20 face."""
-    tokens = (
-        set(ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, []))
-        | service.chain_configs[
-            chain.value
-        ].chain_data.user_params.fund_requirements.keys()
-    )
+    """ERC-20s a service may hold on a chain: the known ones plus its requirements."""
+    required = service.chain_configs[
+        chain.value
+    ].chain_data.user_params.fund_requirements.keys()
     return {
         token
-        for token in tokens
+        for token in set(erc20_tokens_excluding_native_face(chain)) | set(required)
         if token != ZERO_ADDRESS and not is_native_erc20_face(chain, token)
     }
 
