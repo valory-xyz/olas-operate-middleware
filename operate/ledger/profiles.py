@@ -375,8 +375,7 @@ WRAPPED_NATIVE_ASSET = {
     Chain.ROBINHOOD: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
 }
 
-#: Chains whose WRAPPED_NATIVE_ASSET is the native token's own ERC-20 face:
-#: its balanceOf is the native balance, so the two must never be added up.
+#: Chains whose WRAPPED_NATIVE_ASSET is the native token itself (balanceOf == native balance).
 NATIVE_ERC20_FACE_CHAINS: t.FrozenSet[Chain] = frozenset({Chain.CELO})
 
 ERC20_TOKENS = {

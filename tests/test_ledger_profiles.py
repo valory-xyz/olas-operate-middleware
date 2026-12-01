@@ -910,3 +910,23 @@ class TestStakingProgramIdConvention:
             f"or (only for a pre-existing frozen id) add it to "
             f"_LEGACY_STAKING_ID_EXCEPTIONS."
         )
+
+
+@pytest.mark.parametrize("chain", [Chain.ETHEREUM, Chain.CELO, Chain.ARBITRUM_ONE])
+def test_no_staking_deploy_prerequisites_exist(chain: Chain) -> None:
+    """Every ledger entry a no-staking deploy reads exists on Connect's new chains."""
+    assert {
+        "service_registry",
+        "service_registry_token_utility",
+        "gnosis_safe_proxy_factory",
+        "gnosis_safe_same_address_multisig",
+        "safe_multisig_with_recovery_module",
+        "recovery_module",
+        "multisend",
+    } <= set(CONTRACTS[chain])
+    assert DEFAULT_RPCS[chain]
+    assert DEFAULT_NEW_SAFE_FUNDS[chain][ZERO_ADDRESS] > 0
+    assert DEFAULT_EOA_TOPUPS[chain][ZERO_ADDRESS] > 0
+    assert chain in WRAPPED_NATIVE_ASSET
+    assert chain in DUST
+    assert chain in EXPLORER_URL

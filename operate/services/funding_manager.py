@@ -58,6 +58,8 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
     DEFAULT_EOA_TOPUPS_WITHOUT_SAFE,
     ERC20_TOKENS_BY_CHAIN_ID,
+    NATIVE_ERC20_FACE_CHAINS,
+    WRAPPED_NATIVE_ASSET,
     get_asset_name,
 )
 from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
@@ -109,6 +111,20 @@ class DestinationTargets(t.NamedTuple):
     """Per-token home-chain Master EOA balance the requirements counted."""
 
 
+def _service_erc20_tokens(service: Service, chain: Chain) -> t.Set[str]:
+    """ERC-20s a service may hold on a chain, without native or its ERC-20 face."""
+    tokens = (
+        set(ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, []))
+        | service.chain_configs[
+            chain.value
+        ].chain_data.user_params.fund_requirements.keys()
+    )
+    tokens.discard(ZERO_ADDRESS)
+    if chain in NATIVE_ERC20_FACE_CHAINS:
+        tokens.discard(WRAPPED_NATIVE_ASSET[chain])
+    return tokens
+
+
 class FundingManager:  # pylint: disable=too-many-instance-attributes
     """FundingManager"""
 
@@ -158,13 +174,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         self.logger.info(
             f"Draining service agents {service.name} ({service_config_id=})"
         )
-        tokens = (
-            set(ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, []))
-            | service.chain_configs[
-                chain.value
-            ].chain_data.user_params.fund_requirements.keys()
-        )
-        tokens.discard(ZERO_ADDRESS)
+        tokens = _service_erc20_tokens(service, chain)
 
         for agent_address in service.agent_addresses:
             ethereum_crypto = self.keys_manager.get_crypto_instance(agent_address)
@@ -392,13 +402,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         )
 
         # Collect drainable amounts: ERC20 tokens first, native last.
-        tokens = (
-            set(ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, []))
-            | service.chain_configs[
-                chain.value
-            ].chain_data.user_params.fund_requirements.keys()
-        )
-        tokens.discard(ZERO_ADDRESS)
+        tokens = _service_erc20_tokens(service, chain)
 
         to_drain: t.List[Transfer] = []
         for token_address in tokens:
@@ -469,13 +473,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         service_safe = chain_data.multisig
 
         # Collect all token addresses in scope
-        tokens = (
-            set(ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, []))
-            | service.chain_configs[
-                chain.value
-            ].chain_data.user_params.fund_requirements.keys()
-        )
-        tokens.discard(ZERO_ADDRESS)
+        tokens = _service_erc20_tokens(service, chain)
 
         withdrawable_amounts: t.Dict[str, str] = {}
 

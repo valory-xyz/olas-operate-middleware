@@ -31,7 +31,7 @@ from operate.constants import (
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
-from operate.ledger.profiles import DEFAULT_EOA_TOPUPS
+from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 from operate.services.funding_manager import FundingInProgressError, FundingManager
@@ -1655,3 +1655,76 @@ class TestMasterEoaLock:
         ):
             manager.fund_service(service, ChainAmounts())
         assert seen == [True]
+
+
+# ---------------------------------------------------------------------------
+# Celo: CELO's ERC-20 face is native CELO, never a separate ERC-20
+# ---------------------------------------------------------------------------
+
+CELO_FACE = WRAPPED_NATIVE_ASSET[Chain.CELO]
+
+
+def _make_celo_service() -> MagicMock:
+    """Create a minimal mock Service on Celo with one agent EOA."""
+    service = MagicMock()
+    service.name = "celo-service"
+    service.agent_addresses = [EOA_ADDR]
+    chain_config = MagicMock()
+    chain_config.chain_data.multisig = SAFE_ADDR
+    chain_config.chain_data.user_params.fund_requirements = {
+        ZERO_ADDRESS: MagicMock(),
+        CELO_FACE: MagicMock(),
+    }
+    chain_config.ledger_config.rpc = "http://fake-rpc"
+    service.chain_configs = {Chain.CELO.value: chain_config}
+    return service
+
+
+class TestCeloNativeErc20Face:
+    """CELO is withdrawn and drained once, as native."""
+
+    def test_withdrawable_lists_celo_once(self) -> None:
+        """The Safe's CELO appears only as native, not again as an ERC-20."""
+        mgr = _make_manager()
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as mock_ledger_api,
+            patch("operate.services.funding_manager.registry_contracts"),
+        ):
+            mock_ledger_api.return_value.get_balance.return_value = 7
+            result = mgr.get_safe_withdrawable_balance(
+                service=_make_celo_service(), chain=Chain.CELO
+            )
+
+        amounts = result["withdrawable_amounts"]
+        assert amounts[ZERO_ADDRESS] == "7"
+        assert CELO_FACE not in amounts
+
+    def test_agent_eoa_drain_does_not_move_celo_as_erc20(self) -> None:
+        """The agent EOA's CELO leaves only through the final native drain."""
+        mgr = _make_manager()
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as mock_ledger_api,
+            patch(
+                "operate.services.funding_manager.get_asset_balance",
+                return_value=BigInt(5),
+            ),
+            patch(
+                "operate.services.funding_manager.estimate_transfer_tx_fee",
+                return_value=1,
+            ),
+            patch(
+                "operate.services.funding_manager.transfer_erc20_from_eoa"
+            ) as mock_erc20,
+            patch("operate.services.funding_manager.drain_eoa") as mock_drain,
+        ):
+            mock_ledger_api.return_value.get_balance.return_value = 10**18
+            mgr.drain_agents_eoas(_make_celo_service(), BACKUP_ADDR, Chain.CELO)
+
+        drained_tokens = {c.kwargs["token"] for c in mock_erc20.call_args_list}
+        assert CELO_FACE not in drained_tokens
+        assert drained_tokens  # other ERC-20s (USDC, OLAS) are still drained
+        mock_drain.assert_called_once()

@@ -390,18 +390,29 @@ class TestUnifyWrappedNativeTokens:
 
         assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: self.BALANCE}
 
-    def test_celo_wrapped_only_requirement_reads_as_native(
+    def test_celo_reports_the_native_balance_when_both_are_required(
         self,
         make_service: t.Callable[[str], Service],
         service_template: t.Dict[str, t.Any],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Test a requirement in CELO's ERC-20 face is reported as native CELO."""
+        """Test native and ERC-20-face requirements on Celo give the native value only."""
+        face = WRAPPED_NATIVE_ASSET[Chain.CELO]
         service_template["configurations"]["ethereum"]["fund_requirements"] = {
-            WRAPPED_NATIVE_ASSET[Chain.CELO]: {"agent": 1, "safe": 1}
+            ZERO_ADDRESS: {"agent": 1, "safe": 1},
+            face: {"agent": 1, "safe": 1},
         }
+        monkeypatch.setattr(
+            "operate.services.service.get_asset_balance",
+            MagicMock(
+                side_effect=lambda asset_address, **_: BigInt(
+                    5 if asset_address == face else 8
+                )
+            ),
+        )
         balances = make_service(Chain.CELO.value).get_balances()
 
-        assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: self.BALANCE}
+        assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: BigInt(8)}
 
     def test_other_chains_still_add_wrapped_native(
         self, make_service: t.Callable[[str], Service]
