@@ -11,6 +11,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from operate.constants import ZERO_ADDRESS
+from operate.ledger.profiles import WRAPPED_NATIVE_ASSET
+from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.services.service import SERVICE_SAFE_PLACEHOLDER, Service
 
@@ -335,6 +338,80 @@ class TestServiceBalanceChecking:
 
         # Restore config
         test_service.chain_configs["gnosis"] = original_config
+
+
+class TestUnifyWrappedNativeTokens:
+    """Test native and wrapped native balances are unified once per chain."""
+
+    AGENT = "0x1111111111111111111111111111111111111111"
+    BALANCE = BigInt(8 * 10**18)
+
+    @pytest.fixture
+    def make_service(
+        self,
+        tmp_path: Path,
+        mock_ipfs_download: t.Callable[[str, Path], str],
+        service_template: t.Dict[str, t.Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> t.Callable[[str], Service]:
+        """Build a service on one chain whose every balance read returns BALANCE."""
+        monkeypatch.setattr(
+            "operate.services.service.make_chain_ledger_api",
+            MagicMock(return_value=MagicMock()),
+        )
+        monkeypatch.setattr(
+            "operate.services.service.get_asset_balance",
+            MagicMock(return_value=self.BALANCE),
+        )
+
+        def _make(chain: str) -> Service:
+            template = {
+                **service_template,
+                "home_chain": chain,
+                "configurations": {
+                    chain: service_template["configurations"]["ethereum"]
+                },
+            }
+            storage = tmp_path / chain
+            storage.mkdir()
+            return Service.new(
+                agent_addresses=[self.AGENT],
+                storage=storage,
+                service_template=template,
+            )
+
+        return _make
+
+    def test_celo_native_is_not_counted_twice(
+        self, make_service: t.Callable[[str], Service]
+    ) -> None:
+        """Test CELO's ERC-20 face adds nothing to the native CELO balance."""
+        balances = make_service(Chain.CELO.value).get_balances()
+
+        assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: self.BALANCE}
+
+    def test_celo_wrapped_only_requirement_reads_as_native(
+        self,
+        make_service: t.Callable[[str], Service],
+        service_template: t.Dict[str, t.Any],
+    ) -> None:
+        """Test a requirement in CELO's ERC-20 face is reported as native CELO."""
+        service_template["configurations"]["ethereum"]["fund_requirements"] = {
+            WRAPPED_NATIVE_ASSET[Chain.CELO]: {"agent": 1, "safe": 1}
+        }
+        balances = make_service(Chain.CELO.value).get_balances()
+
+        assert balances[Chain.CELO.value][self.AGENT] == {ZERO_ADDRESS: self.BALANCE}
+
+    def test_other_chains_still_add_wrapped_native(
+        self, make_service: t.Callable[[str], Service]
+    ) -> None:
+        """Test a real wrapped token (WETH on Arbitrum) is added to native ETH."""
+        balances = make_service(Chain.ARBITRUM_ONE.value).get_balances()
+
+        assert balances[Chain.ARBITRUM_ONE.value][self.AGENT] == {
+            ZERO_ADDRESS: 2 * self.BALANCE
+        }
 
 
 class TestBalanceEdgeCases:
