@@ -54,6 +54,7 @@ from operate.ledger.profiles import (
     PUSD,
     RETIRED_STAKING_PROGRAMS,
     STAKING,
+    USDC,
     USDG,
     WRAPPED_NATIVE_ASSET,
     format_asset_amount,
@@ -62,6 +63,7 @@ from operate.ledger.profiles import (
     get_asset_symbol,
     get_staking_contract,
     has_retired_staking_programs,
+    is_native_erc20_face,
     is_retired_staking_program,
     uses_decoupled_activity,
 )
@@ -930,3 +932,23 @@ def test_no_staking_deploy_prerequisites_exist(chain: Chain) -> None:
     assert chain in WRAPPED_NATIVE_ASSET
     assert chain in DUST
     assert chain in EXPLORER_URL
+
+
+class TestNativeErc20Face:
+    """CELO's ERC-20 face is native CELO, not a wrapped token."""
+
+    def test_only_celo_face_is_a_native_erc20_face(self) -> None:
+        """Only Celo's wrapped-native address is the native token itself."""
+        assert is_native_erc20_face(Chain.CELO, WRAPPED_NATIVE_ASSET[Chain.CELO])
+        assert not is_native_erc20_face(Chain.CELO, USDC[Chain.CELO])
+        assert not is_native_erc20_face(
+            Chain.ARBITRUM_ONE, WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE]
+        )
+
+    def test_celo_face_is_named_as_native(self) -> None:
+        """The face is labelled CELO, not WCELO; a real wrapped token keeps its W."""
+        assert get_asset_name(Chain.CELO, WRAPPED_NATIVE_ASSET[Chain.CELO]) == "CELO"
+        assert (
+            get_asset_name(Chain.ARBITRUM_ONE, WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE])
+            == "WETH"
+        )

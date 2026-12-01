@@ -58,9 +58,8 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
     DEFAULT_EOA_TOPUPS_WITHOUT_SAFE,
     ERC20_TOKENS_BY_CHAIN_ID,
-    NATIVE_ERC20_FACE_CHAINS,
-    WRAPPED_NATIVE_ASSET,
     get_asset_name,
+    is_native_erc20_face,
 )
 from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
 from operate.serialization import BigInt
@@ -119,10 +118,11 @@ def _service_erc20_tokens(service: Service, chain: Chain) -> t.Set[str]:
             chain.value
         ].chain_data.user_params.fund_requirements.keys()
     )
-    tokens.discard(ZERO_ADDRESS)
-    if chain in NATIVE_ERC20_FACE_CHAINS:
-        tokens.discard(WRAPPED_NATIVE_ASSET[chain])
-    return tokens
+    return {
+        token
+        for token in tokens
+        if token != ZERO_ADDRESS and not is_native_erc20_face(chain, token)
+    }
 
 
 class FundingManager:  # pylint: disable=too-many-instance-attributes

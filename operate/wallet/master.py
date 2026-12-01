@@ -69,6 +69,7 @@ from operate.ledger.profiles import (
     DUST,
     ERC20_TOKENS,
     format_asset_amount,
+    is_native_erc20_face,
 )
 from operate.operate_types import Chain, EncryptedData, LedgerType
 from operate.resource import LocalResource
@@ -97,6 +98,15 @@ from operate.utils.gnosis import (
 )
 
 logger = setup_logger(name="master_wallet")
+
+
+def _erc20_tokens(chain: Chain) -> t.List[str]:
+    """Known ERC-20s on a chain; the native token's ERC-20 face is native, not one."""
+    return [
+        token[chain]
+        for token in ERC20_TOKENS.values()
+        if chain in token and not is_native_erc20_face(chain, token[chain])
+    ]
 
 
 class CreateSafeStatus(str, enum.Enum):
@@ -927,9 +937,7 @@ class EthereumMasterWallet(
         per-asset EOA txs and the snapshot amount is recorded, which can
         overstate the native amount by the gas the drain itself burned.
         """
-        assets = [token[chain] for token in ERC20_TOKENS.values() if chain in token] + [
-            ZERO_ADDRESS
-        ]
+        assets = _erc20_tokens(chain) + [ZERO_ADDRESS]
         moved: t.Dict[str, int] = {}
         balances: t.Dict[str, int] = {}
         for asset in assets:
@@ -1275,9 +1283,7 @@ class EthereumMasterWallet(
         # A default nonzero balance might be required on the Safe after creation.
         # This is possibly required to estimate gas in protocol transactions.
         if initial_funds is None:
-            asset_addresses = {ZERO_ADDRESS} | {
-                token[chain] for token in ERC20_TOKENS.values() if chain in token
-            }
+            asset_addresses = {ZERO_ADDRESS, *_erc20_tokens(chain)}
             master_eoa_balances = get_assets_balances(
                 ledger_api=ledger_api,
                 addresses={self.address},
@@ -1629,9 +1635,7 @@ class EthereumMasterWallet(
 
             balances[chain_str] = {self.address: {}, safe: {}}
 
-            assets = [
-                token[chain] for token in ERC20_TOKENS.values() if chain in token
-            ] + [ZERO_ADDRESS]
+            assets = _erc20_tokens(chain) + [ZERO_ADDRESS]
             for asset in assets:
                 balances[chain_str][self.address][asset] = str(
                     self.get_balance(chain=chain, asset=asset, from_safe=False)

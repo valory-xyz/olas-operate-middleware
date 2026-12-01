@@ -378,6 +378,12 @@ WRAPPED_NATIVE_ASSET = {
 #: Chains whose WRAPPED_NATIVE_ASSET is the native token itself (balanceOf == native balance).
 NATIVE_ERC20_FACE_CHAINS: t.FrozenSet[Chain] = frozenset({Chain.CELO})
 
+
+def is_native_erc20_face(chain: Chain, address: str) -> bool:
+    """Whether address is the native token's own ERC-20 face on chain."""
+    return chain in NATIVE_ERC20_FACE_CHAINS and WRAPPED_NATIVE_ASSET[chain] == address
+
+
 ERC20_TOKENS = {
     "OLAS": OLAS,
     "USDC": USDC,
@@ -572,7 +578,7 @@ EXPLORER_URL = {
 @cache
 def get_asset_name(chain: Chain, asset_address: str) -> str:
     """Get token name."""
-    if asset_address == ZERO_ADDRESS:
+    if asset_address == ZERO_ADDRESS or is_native_erc20_face(chain, asset_address):
         return get_currency_denom(chain)
 
     if WRAPPED_NATIVE_ASSET.get(chain) == asset_address:
