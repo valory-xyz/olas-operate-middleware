@@ -19,6 +19,9 @@
 
 """Tests for operate/ledger/__init__.py."""
 
+import os
+import subprocess  # nosec B404
+import sys
 import typing as t
 from copy import deepcopy
 from math import ceil
@@ -36,6 +39,40 @@ from operate.ledger import (
     update_tx_with_gas_pricing,
 )
 from operate.operate_types import Chain
+
+
+def _celo_rpc_in_fresh_process(env: t.Dict[str, str]) -> str:
+    """Read Celo's default RPC in a fresh interpreter, since it is read at import."""
+    return subprocess.run(  # nosec B603
+        [
+            sys.executable,
+            "-c",
+            "from operate.ledger import DEFAULT_RPCS;"
+            "from operate.operate_types import Chain;"
+            "print(DEFAULT_RPCS[Chain.CELO])",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+class TestDefaultCeloRpc:
+    """Tests for Celo's default RPC."""
+
+    def test_unset_env_uses_the_autonolas_proxy(self) -> None:
+        """Test CELO_RPC unset defaults to the Autonolas proxy."""
+        env = {k: v for k, v in os.environ.items() if k != "CELO_RPC"}
+        assert (
+            _celo_rpc_in_fresh_process(env)
+            == "https://proxy.autonolas.tech/mech/celo-rpc"
+        )
+
+    def test_env_override_wins(self) -> None:
+        """Test a CELO_RPC env value replaces the default."""
+        env = {**os.environ, "CELO_RPC": "https://celo.example.org"}
+        assert _celo_rpc_in_fresh_process(env) == "https://celo.example.org"
 
 
 class TestGetCurrencySmallestUnit:
