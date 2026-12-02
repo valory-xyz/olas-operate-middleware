@@ -1727,7 +1727,7 @@ class TestCeloNativeErc20Face:
 
         drained_tokens = {c.kwargs["token"] for c in mock_erc20.call_args_list}
         assert CELO_FACE not in drained_tokens
-        assert drained_tokens  # other ERC-20s (USDC, OLAS) are still drained
+        assert drained_tokens
         mock_drain.assert_called_once()
 
     def test_service_safe_drain_moves_celo_once_as_native(self) -> None:

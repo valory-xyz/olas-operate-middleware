@@ -375,7 +375,6 @@ WRAPPED_NATIVE_ASSET = {
     Chain.ROBINHOOD: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
 }
 
-#: The native token's own ERC-20 face, per chain: its balanceOf is the native balance.
 NATIVE_ERC20_FACE: t.Dict[Chain, str] = {Chain.CELO: WRAPPED_NATIVE_ASSET[Chain.CELO]}
 
 
@@ -407,7 +406,7 @@ for _chain_map in ERC20_TOKENS.values():
 
 
 def erc20_tokens_excluding_native_face(chain: Chain) -> t.List[str]:
-    """A chain's known ERC-20s; the native token's ERC-20 face is native, not one."""
+    """Known ERC-20 addresses on chain, minus the native token's ERC-20 face."""
     return [
         token
         for token in ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, [])

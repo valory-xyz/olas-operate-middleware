@@ -23,7 +23,7 @@ import pytest
 
 from operate.cli import OperateApp
 from operate.constants import NO_STAKING_PROGRAM_ID, ZERO_ADDRESS
-from operate.ledger import get_default_rpc
+from operate.ledger import get_default_ledger_api, get_default_rpc
 from operate.ledger.profiles import USDC
 from operate.operate_types import (
     Chain,
@@ -33,6 +33,7 @@ from operate.operate_types import (
     OnChainState,
     ServiceTemplate,
 )
+from operate.utils.gnosis import get_asset_balance
 
 from tests.conftest import OnFork, create_wallets, fork_add_balance
 
@@ -121,3 +122,13 @@ class TestNoStakingDeployOnNewChains(OnFork):
         )
         agent_safe = service.chain_configs[chain.value].chain_data.multisig
         assert agent_safe not in (None, "", ZERO_ADDRESS)
+
+        # On Celo the wrapped-native address is CELO itself; it must count once.
+        fork_add_balance(chain, agent_safe)
+        native = get_asset_balance(
+            ledger_api=get_default_ledger_api(chain),
+            asset_address=ZERO_ADDRESS,
+            address=agent_safe,
+        )
+        balances = service.get_balances()
+        assert balances[chain.value][agent_safe][ZERO_ADDRESS] == native
