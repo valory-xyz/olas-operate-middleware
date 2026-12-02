@@ -2107,7 +2107,7 @@ class TestUnstakeServicesOnRetiredPrograms:
     def test_skips_chains_without_retired_programs(self, tmp_path: Path) -> None:
         """A chain with nothing retired is not read at all."""
         manager = _make_manager(tmp_path)
-        service = _make_staking_service(chains=["mode"])
+        service = _make_staking_service(chains=["celo"])
         manager.get_all_services = MagicMock(  # type: ignore[method-assign]
             return_value=([service], True)
         )

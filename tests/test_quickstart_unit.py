@@ -953,6 +953,10 @@ class TestRunServiceRefusesBeforeFunding:
         deploy.assert_called_once_with(reloaded_manager, "sc-1")
 
 
+# Their only programs are retired and no live one replaces them yet.
+_NO_LIVE_PROGRAM = {(Chain.MODE, "modius")}
+
+
 class TestStakingMenuProgramIds:
     """Tests for _staking_menu_program_ids."""
 
@@ -984,7 +988,13 @@ class TestStakingMenuProgramIds:
     def test_every_quickstart_agent_keeps_a_live_program(
         self, chain: Chain, agent: str
     ) -> None:
-        """Every agent with a registered program keeps at least one live program after the retired filter."""
+        """Every agent with a registered program keeps a live program, except those left with none on purpose."""
+        if (chain, agent) in _NO_LIVE_PROGRAM:
+            assert _staking_menu_program_ids(chain, agent) == [
+                NO_STAKING_PROGRAM_ID,
+                CUSTOM_PROGRAM_ID,
+            ]
+            return
         registered = [
             program_id
             for program_id, program_agent in QS_STAKING_PROGRAMS[chain].items()

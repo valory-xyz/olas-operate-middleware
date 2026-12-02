@@ -293,7 +293,17 @@ class TestRetiredStakingPrograms:
                     "optimus_iii",
                 }
             ),
-            Chain.BASE: frozenset({"basius_i", "basius_ii", "basius_iii"}),
+            Chain.BASE: frozenset(
+                {
+                    "basius_i",
+                    "basius_ii",
+                    "basius_iii",
+                    "agents_fun_2",
+                    "agents_fun_3",
+                    "pett_ai_agent_2",
+                }
+            ),
+            Chain.MODE: frozenset({"optimus_alpha", "modius_alpha"}),
         }
 
     @pytest.mark.parametrize(
@@ -301,7 +311,8 @@ class TestRetiredStakingPrograms:
         [
             (Chain.GNOSIS, True),
             ("polygon", True),
-            (Chain.MODE, False),
+            (Chain.MODE, True),
+            (Chain.CELO, False),
             (Chain.ETHEREUM, False),
         ],
     )
@@ -335,7 +346,12 @@ class TestRetiredStakingPrograms:
             (Chain.BASE, "basius_iii", True),
             (Chain.BASE, "basius_iv", False),
             (Chain.BASE, "agents_fun_1", False),
-            (Chain.MODE, "modius_alpha", False),
+            (Chain.BASE, "agents_fun_3", True),
+            (Chain.BASE, "pett_ai_agent_2", True),
+            (Chain.BASE, "pett_ai_agent_3", False),
+            (Chain.MODE, "modius_alpha", True),
+            (Chain.MODE, "optimus_alpha", True),
+            (Chain.MODE, "modius_alpha_2", False),
             (Chain.GNOSIS, None, False),
             # Retired, but on another chain.
             (Chain.POLYGON, "omenstrat_i", False),

@@ -279,7 +279,17 @@ RETIRED_STAKING_PROGRAMS: t.Dict[Chain, t.FrozenSet[str]] = {
             "optimus_iii",
         }
     ),
-    Chain.BASE: frozenset({"basius_i", "basius_ii", "basius_iii"}),
+    Chain.BASE: frozenset(
+        {
+            "basius_i",
+            "basius_ii",
+            "basius_iii",
+            "agents_fun_2",
+            "agents_fun_3",
+            "pett_ai_agent_2",
+        }
+    ),
+    Chain.MODE: frozenset({"optimus_alpha", "modius_alpha"}),
 }
 
 
