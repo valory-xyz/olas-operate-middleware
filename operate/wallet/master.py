@@ -67,7 +67,7 @@ from operate.ledger.profiles import (
     CONTRACTS,
     DEFAULT_EOA_TOPUPS,
     DUST,
-    ERC20_TOKENS,
+    erc20_tokens_excluding_native_face,
     format_asset_amount,
 )
 from operate.operate_types import Chain, EncryptedData, LedgerType
@@ -927,9 +927,7 @@ class EthereumMasterWallet(
         per-asset EOA txs and the snapshot amount is recorded, which can
         overstate the native amount by the gas the drain itself burned.
         """
-        assets = [token[chain] for token in ERC20_TOKENS.values() if chain in token] + [
-            ZERO_ADDRESS
-        ]
+        assets = erc20_tokens_excluding_native_face(chain) + [ZERO_ADDRESS]
         moved: t.Dict[str, int] = {}
         balances: t.Dict[str, int] = {}
         for asset in assets:
@@ -1275,9 +1273,7 @@ class EthereumMasterWallet(
         # A default nonzero balance might be required on the Safe after creation.
         # This is possibly required to estimate gas in protocol transactions.
         if initial_funds is None:
-            asset_addresses = {ZERO_ADDRESS} | {
-                token[chain] for token in ERC20_TOKENS.values() if chain in token
-            }
+            asset_addresses = {ZERO_ADDRESS, *erc20_tokens_excluding_native_face(chain)}
             master_eoa_balances = get_assets_balances(
                 ledger_api=ledger_api,
                 addresses={self.address},
@@ -1629,9 +1625,7 @@ class EthereumMasterWallet(
 
             balances[chain_str] = {self.address: {}, safe: {}}
 
-            assets = [
-                token[chain] for token in ERC20_TOKENS.values() if chain in token
-            ] + [ZERO_ADDRESS]
+            assets = erc20_tokens_excluding_native_face(chain) + [ZERO_ADDRESS]
             for asset in assets:
                 balances[chain_str][self.address][asset] = str(
                     self.get_balance(chain=chain, asset=asset, from_safe=False)

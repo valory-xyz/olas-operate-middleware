@@ -30,6 +30,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from web3 import Web3
 from web3.exceptions import TransactionNotFound
 
 from operate.bridge.bridge_manager import BridgeManager
@@ -74,6 +75,7 @@ from operate.ledger.profiles import (
     OLAS,
     PUSD,
     USDC,
+    WRAPPED_NATIVE_ASSET,
 )
 from operate.operate_types import Chain
 from operate.serialization import BigInt
@@ -4034,3 +4036,25 @@ class TestModels:
         run = _deposit_run(Env(tmp_path))
         with pytest.raises(KeyError):
             run.step("nope")
+
+
+class TestCeloNativeErc20FaceDeposit:
+    """A deposit names CELO as native; its ERC-20 face is not a second token."""
+
+    def test_face_is_refused_as_a_deposit_token(self) -> None:
+        """Sweeping 0x471E as an ERC-20 would move the native CELO a second time."""
+        face = WRAPPED_NATIVE_ASSET[Chain.CELO]
+        with pytest.raises(FundingRunError, match="Unsupported deposit tokens"):
+            FundingRunManager._deposit_targets(  # pylint: disable=protected-access
+                Chain.CELO, {face: 1}
+            )
+
+    def test_native_and_usdc_are_accepted_on_celo(self) -> None:
+        """Native CELO and USDC stay depositable."""
+        usdc = Web3.to_checksum_address(USDC[Chain.CELO])
+        targets = (
+            FundingRunManager._deposit_targets(  # pylint: disable=protected-access
+                Chain.CELO, {ZERO_ADDRESS: 1, usdc: 2}
+            )
+        )
+        assert targets == {ZERO_ADDRESS: 1, usdc: 2}

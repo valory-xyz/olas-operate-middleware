@@ -147,7 +147,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -187,7 +187,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -231,7 +231,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -278,7 +278,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
             pytest.raises(InsufficientFundsException) as exc_info,
@@ -333,7 +333,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
             pytest.raises(InsufficientFundsException) as exc_info,
@@ -382,7 +382,7 @@ class TestDrainAgentsEOAs:
             ) as mock_transfer_erc20,
             patch("operate.services.funding_manager.drain_eoa") as mock_drain_eoa,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
             pytest.raises(InsufficientFundsException),
@@ -430,7 +430,7 @@ class TestDrainAgentsEOAs:
             patch("operate.services.funding_manager.transfer_erc20_from_eoa"),
             patch("operate.services.funding_manager.drain_eoa"),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
             pytest.raises(InsufficientFundsException),
@@ -477,7 +477,7 @@ class TestDrainAgentsEOAs:
                 ),
             ),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -518,7 +518,7 @@ class TestDrainAgentsEOAs:
             patch("operate.services.funding_manager.transfer_erc20_from_eoa"),
             patch("operate.services.funding_manager.drain_eoa"),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
             pytest.raises(Web3RPCError),
@@ -573,7 +573,7 @@ class TestDrainServiceSafe:
             # native balance also zero
             with (
                 patch(
-                    "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                    "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                     {100: [TOKEN_ADDR]},
                 ),
             ):
@@ -628,7 +628,7 @@ class TestDrainServiceSafe:
                 "operate.services.funding_manager.transfer_batch_from_safe"
             ) as mock_transfer,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -681,7 +681,7 @@ class TestDrainServiceSafe:
                 return_value="OLAS",
             ),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -726,7 +726,7 @@ class TestDrainServiceSafe:
                 return_value="OLAS",
             ),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -769,7 +769,7 @@ class TestDrainServiceSafe:
                 "operate.services.funding_manager.transfer_batch_from_safe"
             ) as mock_transfer,
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -819,7 +819,7 @@ class TestDrainServiceSafe:
                 return_value="ETH",
             ),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):
@@ -865,7 +865,7 @@ class TestDrainServiceSafe:
                 return_value="ETH",
             ),
             patch(
-                "operate.services.funding_manager.ERC20_TOKENS_BY_CHAIN_ID",
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {100: [TOKEN_ADDR]},
             ),
         ):

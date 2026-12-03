@@ -54,14 +54,17 @@ from operate.ledger.profiles import (
     PUSD,
     RETIRED_STAKING_PROGRAMS,
     STAKING,
+    USDC,
     USDG,
     WRAPPED_NATIVE_ASSET,
+    erc20_tokens_excluding_native_face,
     format_asset_amount,
     get_asset_decimals,
     get_asset_name,
     get_asset_symbol,
     get_staking_contract,
     has_retired_staking_programs,
+    is_native_erc20_face,
     is_retired_staking_program,
     uses_decoupled_activity,
 )
@@ -925,4 +928,59 @@ class TestStakingProgramIdConvention:
             f"{slug!r} of its on-chain metadata name {name!r}. Either fix the id "
             f"or (only for a pre-existing frozen id) add it to "
             f"_LEGACY_STAKING_ID_EXCEPTIONS."
+        )
+
+
+@pytest.mark.parametrize("chain", [Chain.ETHEREUM, Chain.CELO, Chain.ARBITRUM_ONE])
+def test_no_staking_deploy_prerequisites_exist(chain: Chain) -> None:
+    """Every ledger entry a no-staking deploy reads exists on Connect's new chains."""
+    assert {
+        "service_registry",
+        "service_registry_token_utility",
+        "gnosis_safe_proxy_factory",
+        "gnosis_safe_same_address_multisig",
+        "safe_multisig_with_recovery_module",
+        "recovery_module",
+        "multisend",
+    } <= set(CONTRACTS[chain])
+    assert DEFAULT_RPCS[chain]
+    assert DEFAULT_NEW_SAFE_FUNDS[chain][ZERO_ADDRESS] > 0
+    assert DEFAULT_EOA_TOPUPS[chain][ZERO_ADDRESS] > 0
+    assert chain in WRAPPED_NATIVE_ASSET
+    assert chain in DUST
+    assert chain in EXPLORER_URL
+
+
+class TestNativeErc20Face:
+    """CELO's ERC-20 face is native CELO, not a wrapped token."""
+
+    def test_only_celo_face_is_a_native_erc20_face(self) -> None:
+        """Only Celo's wrapped-native address is the native token itself."""
+        assert is_native_erc20_face(Chain.CELO, WRAPPED_NATIVE_ASSET[Chain.CELO])
+        assert not is_native_erc20_face(Chain.CELO, USDC[Chain.CELO])
+        assert not is_native_erc20_face(
+            Chain.ARBITRUM_ONE, WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE]
+        )
+
+    def test_face_check_ignores_address_case(self) -> None:
+        """A lowercase or checksummed spelling is the same face."""
+        face = WRAPPED_NATIVE_ASSET[Chain.CELO]
+        assert is_native_erc20_face(Chain.CELO, face.lower())
+        assert is_native_erc20_face(Chain.CELO, face.upper().replace("0X", "0x"))
+
+    def test_known_erc20s_exclude_only_the_face(self) -> None:
+        """Celo's ERC-20 list drops the face and keeps USDC; other chains keep WETH."""
+        celo = erc20_tokens_excluding_native_face(Chain.CELO)
+        assert WRAPPED_NATIVE_ASSET[Chain.CELO] not in celo
+        assert USDC[Chain.CELO] in celo
+        assert WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE] in (
+            erc20_tokens_excluding_native_face(Chain.ARBITRUM_ONE)
+        )
+
+    def test_celo_face_is_named_as_native(self) -> None:
+        """The face is labelled CELO, not WCELO; a real wrapped token keeps its W."""
+        assert get_asset_name(Chain.CELO, WRAPPED_NATIVE_ASSET[Chain.CELO]) == "CELO"
+        assert (
+            get_asset_name(Chain.ARBITRUM_ONE, WRAPPED_NATIVE_ASSET[Chain.ARBITRUM_ONE])
+            == "WETH"
         )

@@ -385,6 +385,15 @@ WRAPPED_NATIVE_ASSET = {
     Chain.ROBINHOOD: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
 }
 
+NATIVE_ERC20_FACE: t.Dict[Chain, str] = {Chain.CELO: WRAPPED_NATIVE_ASSET[Chain.CELO]}
+
+
+def is_native_erc20_face(chain: Chain, address: str) -> bool:
+    """Whether address is the native token's own ERC-20 face on chain."""
+    face = NATIVE_ERC20_FACE.get(chain)
+    return face is not None and face.lower() == address.lower()
+
+
 ERC20_TOKENS = {
     "OLAS": OLAS,
     "USDC": USDC,
@@ -404,6 +413,16 @@ for _chain_map in ERC20_TOKENS.values():
             ERC20_TOKENS_BY_CHAIN_ID.setdefault(_chain.id, [])
             if _addr not in ERC20_TOKENS_BY_CHAIN_ID[_chain.id]:
                 ERC20_TOKENS_BY_CHAIN_ID[_chain.id].append(_addr)
+
+
+def erc20_tokens_excluding_native_face(chain: Chain) -> t.List[str]:
+    """Known ERC-20 addresses on chain, minus the native token's ERC-20 face."""
+    return [
+        token
+        for token in ERC20_TOKENS_BY_CHAIN_ID.get(chain.id, [])
+        if not is_native_erc20_face(chain, token)
+    ]
+
 
 DUST = {
     Chain.ARBITRUM_ONE: int(1e14),
@@ -579,7 +598,7 @@ EXPLORER_URL = {
 @cache
 def get_asset_name(chain: Chain, asset_address: str) -> str:
     """Get token name."""
-    if asset_address == ZERO_ADDRESS:
+    if asset_address == ZERO_ADDRESS or is_native_erc20_face(chain, asset_address):
         return get_currency_denom(chain)
 
     if WRAPPED_NATIVE_ASSET.get(chain) == asset_address:

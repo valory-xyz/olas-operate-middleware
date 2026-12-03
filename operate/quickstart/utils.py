@@ -217,6 +217,75 @@ CHAIN_TO_METADATA = {
             "MAX_FEE_PER_GAS": "",
         },
     },
+    "arbitrum_one": {
+        "name": "Arbitrum",
+        "gasFundReq": unit_to_wei(0.005),  # fund for master EOA
+        "staking_bonding_token": OLAS[Chain.ARBITRUM_ONE],
+        "token_data": {
+            ZERO_ADDRESS: {
+                "symbol": "ETH",
+                "decimals": 18,
+            },
+            USDC[Chain.ARBITRUM_ONE]: {
+                "symbol": "USDC",
+                "decimals": 6,
+            },
+            OLAS[Chain.ARBITRUM_ONE]: {
+                "symbol": "OLAS",
+                "decimals": 18,
+            },
+        },
+        "gasParams": {
+            "MAX_PRIORITY_FEE_PER_GAS": "",
+            "MAX_FEE_PER_GAS": "",
+        },
+    },
+    "celo": {
+        "name": "Celo",
+        "gasFundReq": unit_to_wei(0.5),  # fund for master EOA
+        "staking_bonding_token": OLAS[Chain.CELO],
+        "token_data": {
+            ZERO_ADDRESS: {
+                "symbol": "CELO",
+                "decimals": 18,
+            },
+            USDC[Chain.CELO]: {
+                "symbol": "USDC",
+                "decimals": 6,
+            },
+            OLAS[Chain.CELO]: {
+                "symbol": "OLAS",
+                "decimals": 18,
+            },
+        },
+        "gasParams": {
+            "MAX_PRIORITY_FEE_PER_GAS": "",
+            "MAX_FEE_PER_GAS": "",
+        },
+    },
+    "ethereum": {
+        "name": "Ethereum",
+        "gasFundReq": unit_to_wei(0.02),  # fund for master EOA
+        "staking_bonding_token": OLAS[Chain.ETHEREUM],
+        "token_data": {
+            ZERO_ADDRESS: {
+                "symbol": "ETH",
+                "decimals": 18,
+            },
+            USDC[Chain.ETHEREUM]: {
+                "symbol": "USDC",
+                "decimals": 6,
+            },
+            OLAS[Chain.ETHEREUM]: {
+                "symbol": "OLAS",
+                "decimals": 18,
+            },
+        },
+        "gasParams": {
+            "MAX_PRIORITY_FEE_PER_GAS": "",
+            "MAX_FEE_PER_GAS": "",
+        },
+    },
 }
 
 

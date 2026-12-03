@@ -39,7 +39,7 @@ from operate.constants import (
     ZERO_ADDRESS,
 )
 from operate.funding_run.manager import LOCK_TIMEOUT
-from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS
+from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, LedgerType
 from operate.utils.gnosis import BatchResult, Transfer
 from operate.wallet.master import (
@@ -1468,7 +1468,7 @@ class TestExtendedJson:
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(wallet, "get_balance", return_value=1000),
-            patch("operate.wallet.master.ERC20_TOKENS", {}),
+            patch("operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID", {}),
         ):
             result = wallet.extended_json
 
@@ -1609,8 +1609,8 @@ class TestEthereumDrainTransferException:
                 ),
             ),
             patch(
-                "operate.wallet.master.ERC20_TOKENS",
-                {"token": {Chain.GNOSIS: TOKEN_ADDR}},
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
@@ -3063,3 +3063,78 @@ class TestClearDelegation:
         self._run(wallet, nonces=[7], builds=1, settler_kwargs=kwargs)
 
         assert kwargs["retries"] * kwargs["sleep"] + kwargs["timeout"] < LOCK_TIMEOUT
+
+
+# ---------------------------------------------------------------------------
+# Celo: CELO's ERC-20 face is native CELO, never a second asset
+# ---------------------------------------------------------------------------
+
+CELO_FACE = WRAPPED_NATIVE_ASSET[Chain.CELO]
+
+
+class TestCeloNativeErc20Face:
+    """The Master wallet moves and reports CELO once, as native."""
+
+    def test_drain_moves_celo_only_as_native(self, tmp_path: Path) -> None:
+        """Draining a Celo Safe sends CELO once, not again through its face."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.CELO: SAFE_ADDR}, safe_chains=[Chain.CELO]
+        )
+        with (
+            patch.object(wallet, "get_balance", return_value=100),
+            patch.object(
+                wallet,
+                "transfer_batch",
+                side_effect=lambda chain, transfers, rpc=None: BatchResult(
+                    tx_hash="0xbatch", sent=list(transfers)
+                ),
+            ) as mock_batch,
+        ):
+            wallet.drain("0xWithdrawal", Chain.CELO)
+
+        assets = [tr[1] for tr in mock_batch.call_args.kwargs["transfers"]]
+        assert ZERO_ADDRESS in assets
+        assert CELO_FACE not in assets
+
+    def test_new_safe_excess_moves_celo_only_as_native(self, tmp_path: Path) -> None:
+        """Creating a Celo Safe moves the EOA's excess CELO once, as native."""
+        wallet = _make_wallet(tmp_path)
+        reserve = DEFAULT_EOA_TOPUPS[Chain.CELO][ZERO_ADDRESS]
+
+        def _balances(**kwargs: t.Any) -> t.Dict:
+            (address,) = kwargs["addresses"]
+            return {address: {a: reserve + 5 for a in kwargs["asset_addresses"]}}
+
+        def _create(chain: Chain, backup_owner: t.Optional[str]) -> str:
+            wallet.safes[chain] = SAFE_ADDR
+            return "0xcreate"
+
+        with (
+            patch.object(wallet, "ledger_api", return_value=MagicMock()),
+            patch("operate.wallet.master.get_assets_balances", side_effect=_balances),
+            patch.object(wallet, "transfer", return_value="0xtx") as mock_transfer,
+            patch.object(wallet, "create_safe", side_effect=_create),
+        ):
+            wallet.create_safe_and_transfer_excess(
+                chain=Chain.CELO, backup_owner=BACKUP_ADDR
+            )
+
+        moved = [c.kwargs["asset"] for c in mock_transfer.call_args_list]
+        assert ZERO_ADDRESS in moved
+        assert CELO_FACE not in moved
+
+    def test_extended_json_lists_celo_only_as_native(self, tmp_path: Path) -> None:
+        """Pearl Wallet balances on Celo hold CELO under the native address only."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.CELO: SAFE_ADDR}, safe_chains=[Chain.CELO]
+        )
+        with (
+            patch.object(wallet, "ledger_api", return_value=MagicMock()),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
+            patch.object(wallet, "get_balance", return_value=1000),
+        ):
+            balances = wallet.extended_json["balances"][Chain.CELO.value]
+
+        for assets in balances.values():
+            assert ZERO_ADDRESS in assets
+            assert CELO_FACE not in assets

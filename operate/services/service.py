@@ -88,7 +88,7 @@ from operate.ledger import (
     get_default_rpc,
     make_chain_ledger_api,
 )
-from operate.ledger.profiles import WRAPPED_NATIVE_ASSET
+from operate.ledger.profiles import WRAPPED_NATIVE_ASSET, is_native_erc20_face
 from operate.operate_http.exceptions import NotAllowed
 from operate.operate_types import (
     AchievementNotification,
@@ -1560,7 +1560,12 @@ class Service(LocalResource):
                         if ZERO_ADDRESS not in assets:
                             assets[ZERO_ADDRESS] = 0
 
-                    if wrapped_asset in assets:
+                    if is_native_erc20_face(chain, wrapped_asset):
+                        if wrapped_asset in assets:
+                            assets[ZERO_ADDRESS] = max(
+                                assets[ZERO_ADDRESS], assets.pop(wrapped_asset)
+                            )
+                    elif wrapped_asset in assets:
                         assets[ZERO_ADDRESS] += assets[wrapped_asset]
                         del assets[wrapped_asset]
                     else:

@@ -2259,3 +2259,22 @@ class TestRobinhoodChainMetadata:
 
         result = wei_to_token(1_000_000, "robinhood", USDG[Chain.ROBINHOOD])
         assert result == "1.000000 USDG"
+
+
+class TestEveryContractChainHasQuickstartMetadata:
+    """Tests that quickstart can run on every EVM chain with registry contracts."""
+
+    def test_every_contract_chain_has_metadata(self) -> None:
+        """run_service's RPC prompt reads CHAIN_TO_METADATA[chain]."""
+        from operate.ledger.profiles import CONTRACTS
+        from operate.quickstart.utils import CHAIN_TO_METADATA
+
+        assert {c.value for c in CONTRACTS} <= set(CHAIN_TO_METADATA)
+
+    @pytest.mark.parametrize(
+        ("chain", "symbol"),
+        [("arbitrum_one", "ETH"), ("celo", "CELO"), ("ethereum", "ETH")],
+    )
+    def test_native_token_formats(self, chain: str, symbol: str) -> None:
+        """wei_to_token renders the native token on each newly listed chain."""
+        assert wei_to_token(10**18, chain) == f"1.000000 {symbol}"

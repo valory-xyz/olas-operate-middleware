@@ -67,13 +67,13 @@ from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import (
     CLEAR_DELEGATION_GAS_RESERVE,
     DEFAULT_EOA_TOPUPS,
-    ERC20_TOKENS,
     EXPLORER_URL,
     FUNDING_RUN_BUFFER_BPS,
     FUNDING_RUN_UNROUTABLE,
     FUNDING_SOURCES,
     GAS_ABSTRACTION_USDC_CAP,
     USDC,
+    erc20_tokens_excluding_native_face,
     get_asset_decimals,
     get_asset_name,
     get_asset_symbol,
@@ -550,9 +550,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             raise FundingRunError("deposit_amounts must not be negative.")
         # The Safe step only sweeps these assets into the Master Safe.
         depositable = {NATIVE} | {
-            Web3.to_checksum_address(token[destination])
-            for token in ERC20_TOKENS.values()
-            if destination in token
+            Web3.to_checksum_address(token)
+            for token in erc20_tokens_excluding_native_face(destination)
         }
         unsupported = set(gross) - depositable
         if unsupported:
