@@ -602,19 +602,6 @@ class TestStakingManagerStoredRewards:
         assert result == 42
         service_info.assert_called_once_with(_STAKING_CONTRACT, 3)
 
-    def test_a_zero_stored_reward_is_not_claimable(self) -> None:
-        """Only the reward field decides claimability; tsStart and inactivity do not."""
-        cu = _make_chain_util()
-        info = [ZERO_ADDRESS, ZERO_ADDRESS, [], 1000, 0, 7]
-
-        with (
-            patch.object(cu, "_patch"),
-            patch.object(StakingManager, "service_info", return_value=info),
-        ):
-            result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=3)
-
-        assert result is False
-
 
 # ---------------------------------------------------------------------------
 # tests for StakingManager get_stake/unstake/claim tx data methods
@@ -1282,6 +1269,19 @@ class TestChainUtilStakingMethods:
         mock_sm.stored_rewards.assert_called_once_with(
             staking_contract=_STAKING_CONTRACT, service_id=1
         )
+
+    def test_a_zero_stored_reward_is_not_claimable(self) -> None:
+        """Only the reward field decides claimability; tsStart and inactivity do not."""
+        cu = _make_chain_util()
+        info = [ZERO_ADDRESS, ZERO_ADDRESS, [], 1000, 0, 7]
+
+        with (
+            patch.object(cu, "_patch"),
+            patch.object(StakingManager, "service_info", return_value=info),
+        ):
+            result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=3)
+
+        assert result is False
 
     def test_staking_status_delegates_to_staking_manager(self) -> None:
         """staking_status patches and delegates to StakingManager.staking_state."""
