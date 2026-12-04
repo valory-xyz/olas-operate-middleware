@@ -1618,7 +1618,7 @@ class ServiceManager:
 
         return prefix
 
-    def terminate_service_on_chain_from_safe(  # pylint: disable=too-many-locals,too-many-statements  # pragma: no cover
+    def terminate_service_on_chain_from_safe(  # pylint: disable=too-many-locals,too-many-statements
         self,
         service_config_id: str,
         chain: str,
@@ -2505,7 +2505,7 @@ class ServiceManager:
         )
         return ran
 
-    def _unstake_service_on_chain_from_safe_unlocked(  # pragma: no cover
+    def _unstake_service_on_chain_from_safe_unlocked(
         self,
         service_config_id: str,
         chain: str,
@@ -2575,9 +2575,8 @@ class ServiceManager:
                 service_config_id=service_config_id, chain=chain
             )
         except Exception as e:  # pylint: disable=broad-except
-            self.logger.error(
-                f"Failed to claim or sweep staking rewards for {service_config_id} on {chain}. "
-                f"Exception {e}: {traceback.format_exc()}"
+            self.logger.exception(
+                f"Failed to claim or sweep staking rewards for {service_config_id} on {chain}: {e}"
             )
 
     def claim_on_chain_from_safe(

@@ -101,7 +101,7 @@ At a durable level:
 - claim flows are service-aware and custody-aware,
 - claimed value is folded back into the wider wallet and funding model.
 
-A claim is sent only when the staking contract holds a stored (checkpointed) reward for the service; a reward earned since the last checkpoint is claimed on a later run. The claim that runs before an unstake or a terminate, and each service's claim in the background claim of all services, is best-effort: a failure is logged and the flow goes on. On contracts that pay rewards into the Agent Safe, a successful claim sweeps the Agent Safe's whole reward-token balance to the Master Safe, so while the service stays staked, a sweep that failed earlier is picked up by the next successful claim. After an unstake no claim follows, so a reward whose sweep failed before the unstake, or that the unstake itself pays out when the claim before it was skipped (no stored reward yet) or failed, stays in the Agent Safe, which the user still owns.
+A claim is sent only when the staking contract holds a stored (checkpointed) reward for the service; a reward earned since the last checkpoint waits for a later run. The claim before an unstake or terminate, and each service's claim in the background claim-all, is best-effort: a failure is logged and the flow goes on. Where rewards land in the Agent Safe, a successful claim sweeps its whole reward-token balance to the Master Safe, so a failed sweep is retried by the next successful claim while the service stays staked. No claim follows an unstake, so a reward left in the Agent Safe by a failed sweep, or paid out by the unstake after a skipped or failed claim, stays there, owned by the user.
 
 So reward handling is part of service maintenance, not an unrelated wallet action.
 
@@ -120,7 +120,7 @@ This is why the middleware includes dedicated claim, terminate, unstake, and res
 ## Retired staking programs
 
 `RETIRED_STAKING_PROGRAMS` in `operate/ledger/profiles.py` lists the programs Pearl no longer stakes on. The frontend must mark the same programs retired.
-- The funding job checks every service once right after login, then every `RETIRED_STAKING_CHECK_INTERVAL_SECONDS` (`operate/services/funding_manager.py`). A service whose current on-chain program is retired is unstaked once it has been staked for the program's minimum staking period, even when the reward pool is empty. The unstake claims first, without letting a failed claim stop it, and swaps no owners. A running deployment is not stopped.
+- The funding job checks every service once right after login, then every `RETIRED_STAKING_CHECK_INTERVAL_SECONDS` (`operate/services/funding_manager.py`). A service whose current on-chain program is retired is unstaked once it has been staked for the program's minimum staking period, even when the reward pool is empty. The unstake claims first and swaps no owners. A running deployment is not stopped.
 - An unstake that fails, for example for lack of gas, is logged and retried on the next check. A check that finds the chain's transaction lock held skips that service until the next check.
 - A staked deploy is refused with `RetiredStakingProgramError` (HTTP 409) before any transaction when its current on-chain program or its target is retired, by id or contract address. A `no_staking` target is never refused: the deploy starts the agent without re-registering it, and unstakes it once its minimum staking period is over. A service on a retired program switches once the funding job has unstaked it, with its next deploy on a live target.
 

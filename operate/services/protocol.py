@@ -255,7 +255,7 @@ class GnosisSafeTransaction:
         return t.cast(TxReceipt, receipt)
 
 
-#: Position of ``reward`` in the ``getServiceInfo`` tuple.
+SERVICE_INFO_TS_START_INDEX = 3
 SERVICE_INFO_REWARD_INDEX = 4
 
 
@@ -439,7 +439,7 @@ class StakingManager:
         return available_rewards
 
     def stored_rewards(self, staking_contract: str, service_id: int) -> int:
-        """Return the service's checkpointed reward on the staking contract (getServiceInfo().reward)."""
+        """Return the service's stored (checkpointed) reward."""
         return t.cast(
             int,
             self.service_info(staking_contract, service_id)[SERVICE_INFO_REWARD_INDEX],
@@ -447,7 +447,7 @@ class StakingManager:
 
     def service_info(
         self, staking_contract: str, service_id: int
-    ) -> dict:  # pragma: no cover
+    ) -> t.Tuple[t.Any, ...]:  # pragma: no cover
         """Get the service onchain info"""
         instance = self.staking_ctr.get_instance(
             ledger_api=self.ledger_api,
@@ -619,7 +619,12 @@ class StakingManager:
         staking_contract: str,
     ) -> bool:
         """Whether the service has been staked for at least minStakingDuration."""
-        ts_start = t.cast(int, self.service_info(staking_contract, service_id)[3])
+        ts_start = t.cast(
+            int,
+            self.service_info(staking_contract, service_id)[
+                SERVICE_INFO_TS_START_INDEX
+            ],
+        )
         minimum_staking_duration = t.cast(
             int,
             self.staking_ctr.get_min_staking_duration(
