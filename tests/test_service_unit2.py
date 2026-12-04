@@ -1688,6 +1688,23 @@ class TestServiceUpdate:
             "updated_staking"
         )
 
+    @pytest.mark.parametrize("rpc", [None, ""])
+    def test_update_with_empty_rpc_keeps_existing_rpc(
+        self, tmp_path: Path, rpc: t.Optional[str]
+    ) -> None:
+        """An empty or null rpc does not replace the saved rpc."""
+        service = _make_service(tmp_path)
+        service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
+
+        template = self._base_template(service, configurations={"gnosis": {"rpc": rpc}})
+
+        with self._patch_update_deps(service):
+            service.update(template, partial_update=True)
+
+        assert (
+            service.chain_configs["gnosis"].ledger_config.rpc == "https://saved.example"
+        )
+
     def test_update_new_chain_uses_template_rpc(self, tmp_path: Path) -> None:
         """update() gives a new chain the template's rpc."""
         service = _make_service(tmp_path)

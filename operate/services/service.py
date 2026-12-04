@@ -1403,7 +1403,7 @@ class Service(LocalResource):
         for chain, new_config in service_template.get("configurations", {}).items():
             if chain in self.chain_configs:
                 # Existing chain: keep its on-chain data (instances, token, multisig).
-                if "rpc" in new_config:
+                if new_config.get("rpc"):
                     self.chain_configs[chain].ledger_config.rpc = new_config["rpc"]
 
                 if partial_update:

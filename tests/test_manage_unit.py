@@ -41,6 +41,7 @@ from operate.exceptions import (
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
 )
+from operate.ledger import CHAINS
 from operate.operate_types import (
     Chain,
     DeploymentStatus,
@@ -1891,16 +1892,12 @@ class TestLedgerRpcEnvVars:
             )
 
         assert env == {
-            "ARBITRUM_ONE_LEDGER_RPC": "https://default.example/arbitrum_one",
-            "BASE_LEDGER_RPC": "https://default.example/base",
-            "CELO_LEDGER_RPC": "https://default.example/celo",
-            "ETHEREUM_LEDGER_RPC": "https://default.example/ethereum",
-            "GNOSIS_LEDGER_RPC": "https://saved.example",
-            "MODE_LEDGER_RPC": "https://default.example/mode",
-            "OPTIMISM_LEDGER_RPC": "https://default.example/optimism",
-            "POLYGON_LEDGER_RPC": "https://default.example/polygon",
-            "ROBINHOOD_LEDGER_RPC": "https://default.example/robinhood",
-            "SOLANA_LEDGER_RPC": "https://default.example/solana",
+            f"{chain.value.upper()}_LEDGER_RPC": (
+                "https://saved.example"
+                if chain == Chain.GNOSIS
+                else f"https://default.example/{chain.value}"
+            )
+            for chain in CHAINS
         }
 
 
