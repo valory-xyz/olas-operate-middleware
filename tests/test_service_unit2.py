@@ -1508,9 +1508,7 @@ class TestServiceUpdate:
         assert "EXISTING" not in service.env_variables
         assert "ONLY_NEW" in service.env_variables
 
-    def test_update_existing_chain_updates_user_params_only(
-        self, tmp_path: Path
-    ) -> None:
+    def test_update_existing_chain_keeps_on_chain_data(self, tmp_path: Path) -> None:
         """update() keeps on-chain data for existing chains."""
         service = _make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.token = 999
