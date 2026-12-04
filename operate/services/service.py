@@ -1403,8 +1403,11 @@ class Service(LocalResource):
         for chain, new_config in service_template.get("configurations", {}).items():
             if chain in self.chain_configs:
                 # The template is providing a chain configuration that already
-                # exists in this service - update only the user parameters.
-                # This is to avoid losing on-chain data like safe, token, etc.
+                # exists in this service - update only the user parameters and
+                # the RPC. This is to avoid losing on-chain data like safe, token, etc.
+                if "rpc" in new_config:
+                    self.chain_configs[chain].ledger_config.rpc = new_config["rpc"]
+
                 if partial_update:
                     config = self.chain_configs[chain].chain_data.user_params.json
                     config.update(new_config)
