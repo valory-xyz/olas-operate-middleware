@@ -97,8 +97,11 @@ class TestDefaultRpcs:
         env = {k: v for k, v in os.environ.items() if k != env_var}
         assert _default_rpc_in_fresh_process(chain, env) == expected
 
-    @pytest.mark.parametrize(("chain", "env_var", "_"), PEARL_RPC_DEFAULTS)
-    def test_env_override_wins(self, chain: Chain, env_var: str, _: str) -> None:
+    @pytest.mark.parametrize(
+        ("chain", "env_var"),
+        [(chain, env_var) for chain, env_var, _ in PEARL_RPC_DEFAULTS],
+    )
+    def test_env_override_wins(self, chain: Chain, env_var: str) -> None:
         """Test an env value replaces the default."""
         env = {**os.environ, env_var: "https://rpc.example.org"}
         assert _default_rpc_in_fresh_process(chain, env) == "https://rpc.example.org"
