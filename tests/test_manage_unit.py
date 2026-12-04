@@ -2376,6 +2376,32 @@ class TestClaimAllOnChainFromSafe:
         mock_claim.assert_any_call(service_config_id="sc-1", chain="gnosis")
         mock_claim.assert_any_call(service_config_id="sc-2", chain="base")
 
+    def test_one_failing_claim_does_not_stop_the_next_service(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A service whose claim raises is logged, and the next service is still claimed."""
+        manager = _make_manager(tmp_path)
+        svc1 = MagicMock(service_config_id="sc-1", home_chain="gnosis")
+        svc2 = MagicMock(service_config_id="sc-2", home_chain="base")
+
+        with (
+            patch.object(
+                manager, "get_all_services", return_value=([svc1, svc2], True)
+            ),
+            patch.object(
+                manager,
+                "claim_on_chain_from_safe",
+                side_effect=[RuntimeError("ZeroValue()"), 5],
+            ) as mock_claim,
+            caplog.at_level(logging.ERROR, logger="test"),
+        ):
+            manager.claim_all_on_chain_from_safe()
+
+        assert mock_claim.call_count == 2
+        mock_claim.assert_called_with(service_config_id="sc-2", chain="base")
+        assert "sc-1" in caplog.text and "gnosis" in caplog.text
+        assert "ZeroValue()" in caplog.text
+
     def test_no_services_no_claims(self, tmp_path: Path) -> None:
         """No services means no claims."""
         manager = _make_manager(tmp_path)
@@ -3300,6 +3326,36 @@ class TestTerminateBatching:
         sftxb.get_unbond_data.assert_called_once()
         tx.settle.assert_called_once()
 
+    def test_terminate_goes_on_after_a_failed_claim(self, tmp_path: Path) -> None:
+        """A claim that raises is logged; unstake → terminate → unbond is still sent."""
+        manager, service, sftxb = self._setup_manager(tmp_path)
+        sftxb.can_unstake.return_value = True
+        sftxb.staking_status.return_value = StakingState.STAKED
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(
+                manager, "_get_current_staking_program", return_value="pearl_beta"
+            ),
+            patch.object(
+                manager,
+                "claim_on_chain_from_safe",
+                side_effect=RuntimeError("ZeroValue()"),
+            ),
+            patch(
+                "operate.services.manage.get_staking_contract",
+                return_value="0xStakingContract",
+            ),
+        ):
+            manager.terminate_service_on_chain_from_safe(
+                service_config_id="sc-test", chain=_CHAIN
+            )
+
+        tx = sftxb.new_tx.return_value
+        assert tx.add.call_count == 3
+        tx.settle.assert_called_once()
+
     def test_cannot_unstake_returns_early(self, tmp_path: Path) -> None:
         """Staked but can_unstake=False → return without terminating."""
         manager, service, sftxb = self._setup_manager(tmp_path)
@@ -4071,3 +4127,75 @@ class TestChainTransactionLock:
             staking_program_id="staking_v1",
             force=False,
         )
+
+
+class TestUnstakeAfterClaim:
+    """Tests for the claim that runs before _unstake_service_on_chain_from_safe_unlocked."""
+
+    def _unstake(
+        self, tmp_path: Path, claim_side_effect: t.Any
+    ) -> t.Tuple[MagicMock, MagicMock]:
+        """Unstake a staked service with the given claim behaviour."""
+        manager, service, _ = _make_manager_with_service(tmp_path, token=42)
+        sftxb = MagicMock()
+        sftxb.staking_status.return_value = StakingState.STAKED
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(
+                manager, "claim_on_chain_from_safe", side_effect=claim_side_effect
+            ) as claim,
+            patch(
+                "operate.services.manage.get_staking_contract",
+                return_value=_STAKING,
+            ),
+        ):
+            manager._unstake_service_on_chain_from_safe_unlocked(
+                service_config_id="sc-test-id",
+                chain=_CHAIN,
+                staking_program_id="polygon_beta_4",
+            )
+        return claim, sftxb
+
+    @pytest.mark.parametrize(
+        "claim_error",
+        [RuntimeError("ZeroValue()"), ConnectionError("rpc down")],
+        ids=["claim-reverts", "stored-reward-read-fails"],
+    )
+    def test_unstake_goes_on_after_a_failed_claim(
+        self, tmp_path: Path, claim_error: Exception
+    ) -> None:
+        """A claim that raises is logged, and the unstake transaction is still sent."""
+        claim, sftxb = self._unstake(tmp_path, claim_side_effect=claim_error)
+
+        claim.assert_called_once_with(service_config_id="sc-test-id", chain=_CHAIN)
+        sftxb.get_unstaking_data.assert_called_once_with(
+            service_id=42, staking_contract=_STAKING, force=False
+        )
+        sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
+
+    def test_unstake_errors_are_not_swallowed(self, tmp_path: Path) -> None:
+        """Only the claim is best-effort: an unstake that fails still raises."""
+        manager, service, _ = _make_manager_with_service(tmp_path, token=42)
+        sftxb = MagicMock()
+        sftxb.staking_status.return_value = StakingState.STAKED
+        sftxb.new_tx.return_value.add.return_value.settle.side_effect = RuntimeError(
+            "unstake reverted"
+        )
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(manager, "claim_on_chain_from_safe", return_value=0),
+            patch(
+                "operate.services.manage.get_staking_contract",
+                return_value=_STAKING,
+            ),
+            pytest.raises(RuntimeError, match="unstake reverted"),
+        ):
+            manager._unstake_service_on_chain_from_safe_unlocked(
+                service_config_id="sc-test-id",
+                chain=_CHAIN,
+                staking_program_id="polygon_beta_4",
+            )
