@@ -4218,12 +4218,34 @@ class TestUnstakeAfterClaim:
     def test_unstake_after_failed_claim_leaves_the_agent_safe_reward_in_place(
         self, tmp_path: Path
     ) -> None:
-        """After a failed claim, the unstake sends no sweep of the Agent Safe reward."""
-        with patch("operate.services.manage.transfer_erc20_from_safe") as sweep:
-            _, sftxb = self._unstake(
-                tmp_path, claim_side_effect=RuntimeError("ZeroValue()")
+        """The real claim fails before its sweep; the unstake is sent and sweeps nothing."""
+        manager, service, chain_config = _make_manager_with_service(tmp_path, token=42)
+        chain_config.chain_data.multisig = _SERVICE_SAFE
+        sftxb = MagicMock()
+        sftxb.staking_status.return_value = StakingState.STAKED
+        sftxb.staking_rewards_claimable.side_effect = ConnectionError("rpc down")
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(manager, "_get_current_staking_program"),
+            patch(
+                "operate.services.manage.get_staking_contract",
+                return_value=_STAKING,
+            ),
+            patch("operate.services.manage.get_asset_balance", return_value=900),
+            patch("operate.services.manage.transfer_erc20_from_safe") as sweep,
+        ):
+            manager._unstake_service_on_chain_from_safe_unlocked(
+                service_config_id="sc-test-id",
+                chain=_CHAIN,
+                staking_program_id="polygon_beta_4",
             )
 
+        sftxb.get_claiming_data.assert_not_called()
+        sftxb.get_unstaking_data.assert_called_once_with(
+            service_id=42, staking_contract=_STAKING, force=False
+        )
         sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
         sweep.assert_not_called()
 
