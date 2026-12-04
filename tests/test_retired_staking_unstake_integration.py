@@ -23,13 +23,19 @@ import typing as t
 from unittest.mock import MagicMock
 
 import pytest
+from web3 import Web3
 
 from operate.constants import NO_STAKING_PROGRAM_ID
 from operate.exceptions import RetiredStakingProgramError
-from operate.ledger import get_default_ledger_api
+from operate.ledger import get_default_ledger_api, get_default_rpc
 from operate.ledger.profiles import get_staking_contract
 from operate.operate_types import OnChainState, StakeFlowOutcome
-from operate.services.protocol import EthSafeTxBuilder, StakingState
+from operate.services.protocol import (
+    EthSafeTxBuilder,
+    SERVICE_INFO_REWARD_INDEX,
+    StakingManager,
+    StakingState,
+)
 from operate.utils.gnosis import get_owners
 
 from tests.conftest import (
@@ -44,6 +50,7 @@ from tests.conftest import (
     trader_sftxb,
     trader_staking_status,
 )
+from tests.forks import json_rpc
 
 #: A Gnosis program, other than the Trader's, to switch to.
 OTHER_PROGRAM = "omenstrat_viii"
@@ -54,6 +61,31 @@ def _retire(monkeypatch: pytest.MonkeyPatch, staking_program_id: str) -> None:
     monkeypatch.setattr(
         "operate.ledger.profiles.RETIRED_STAKING_PROGRAMS",
         {TRADER_SERVICE_CHAIN: frozenset({staking_program_id})},
+    )
+
+
+def _always_active_checker_code() -> str:
+    """Runtime bytecode passing every liveness check: nonces [1, 1], ratio always met."""
+    nonces = Web3.keccak(text="getMultisigNonces(address)")[:4].hex()
+    ratio = Web3.keccak(text="isRatioPass(uint256[],uint256[],uint256)")[:4].hex()
+    return (
+        "0x60003560e01c"  # selector
+        + "8063"
+        + nonces
+        + "14601d57"  # -> 0x1d
+        + "63"
+        + ratio
+        + "14603757"  # -> 0x37
+        + "600080fd"
+        + "5b"  # 0x1d: return abi.encode(uint256[]([1, 1]))
+        + "6020600052"
+        + "6002602052"
+        + "6001604052"
+        + "6001606052"
+        + "60806000f3"
+        + "5b"  # 0x37: return true
+        + "6001600052"
+        + "60206000f3"
     )
 
 
@@ -146,6 +178,53 @@ class TestRetiredProgramUnstakeIntegration(OnFork):
         assert get_owners(ledger_api=ledger_api, safe=service_safe) == owners_before
         deployment_stop.assert_not_called()
         deployment_start.assert_not_called()
+
+    @pytest.mark.integration
+    def test_unstakes_with_a_projected_only_reward(
+        self, test_env: OperateTestEnv, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A reward accrued since the last checkpoint is not claimed; the unstake goes through.
+
+        claim() pays only the stored reward and reverts with ZeroValue on 0, so
+        gating on the projected reward used to block the unstake.
+        """
+        (
+            service_manager,
+            service_config_id,
+            token_id,
+            staking_contract,
+        ) = deploy_and_stake_trader(test_env)
+        _retire(monkeypatch, TRADER_STAKING_PROGRAM)
+        logger = MagicMock(wraps=service_manager.logger)
+        monkeypatch.setattr(service_manager, "logger", logger)
+
+        ledger_api = get_default_ledger_api(TRADER_SERVICE_CHAIN)
+        instance = StakingManager.staking_ctr.get_instance(
+            ledger_api=ledger_api, contract_address=staking_contract
+        )
+        json_rpc(
+            get_default_rpc(TRADER_SERVICE_CHAIN),
+            "anvil_setCode",
+            instance.functions.activityChecker().call(),
+            _always_active_checker_code(),
+        )
+        fork_increase_time(TRADER_SERVICE_CHAIN)
+
+        assert instance.functions.calculateStakingReward(token_id).call() > 0
+        stored = instance.functions.getServiceInfo(token_id).call()
+        assert stored[SERVICE_INFO_REWARD_INDEX] == 0
+
+        service_manager.unstake_services_on_retired_programs()
+
+        logger.error.assert_not_called()
+        logger.exception.assert_not_called()
+        assert _logged(logger, "info", "No stored staking rewards to claim")
+        assert (
+            trader_staking_status(
+                service_manager, service_config_id, token_id, staking_contract
+            )
+            == StakingState.UNSTAKED
+        )
 
 
 class TestRetiredProgramDeployIntegration(OnFork):

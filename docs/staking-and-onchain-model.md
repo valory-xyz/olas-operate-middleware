@@ -101,6 +101,8 @@ At a durable level:
 - claim flows are service-aware and custody-aware,
 - claimed value is folded back into the wider wallet and funding model.
 
+A claim is sent only when the staking contract holds a stored (checkpointed) reward for the service; a reward earned since the last checkpoint waits for a later run. The claim before an unstake or terminate, and each service's claim in the background claim-all, is best-effort: a failure is logged and the flow goes on. Where rewards land in the Agent Safe, a successful claim sweeps its whole reward-token balance to the Master Safe, so a failed sweep is retried by the next successful claim while the service stays staked. No claim follows an unstake, so a reward left in the Agent Safe by a failed sweep, or paid out by the unstake after a skipped or failed claim, stays there, owned by the user.
+
 So reward handling is part of service maintenance, not an unrelated wallet action.
 
 ## Staking lifecycle constraints

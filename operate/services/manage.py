@@ -1618,7 +1618,7 @@ class ServiceManager:
 
         return prefix
 
-    def terminate_service_on_chain_from_safe(  # pylint: disable=too-many-locals,too-many-statements  # pragma: no cover
+    def terminate_service_on_chain_from_safe(  # pylint: disable=too-many-locals,too-many-statements
         self,
         service_config_id: str,
         chain: str,
@@ -1665,7 +1665,7 @@ class ServiceManager:
         if is_staked:
             # Claim + reward transfer stays separate (different signer
             # for the reward transfer from service safe).
-            self.claim_on_chain_from_safe(
+            self._claim_on_chain_from_safe_best_effort(
                 service_config_id=service_config_id,
                 chain=chain,
             )
@@ -2505,7 +2505,7 @@ class ServiceManager:
         )
         return ran
 
-    def _unstake_service_on_chain_from_safe_unlocked(  # pragma: no cover
+    def _unstake_service_on_chain_from_safe_unlocked(
         self,
         service_config_id: str,
         chain: str,
@@ -2514,7 +2514,7 @@ class ServiceManager:
     ) -> None:
         """Unstake service on-chain, assuming the chain transaction lock is held."""
         # Claim the rewards first so that they are moved to the Master Safe
-        self.claim_on_chain_from_safe(
+        self._claim_on_chain_from_safe_best_effort(
             service_config_id=service_config_id,
             chain=chain,
         )
@@ -2561,9 +2561,22 @@ class ServiceManager:
         self.logger.info("claim_all_on_chain_from_safe")
         services, _ = self.get_all_services()
         for service in services:
-            self.claim_on_chain_from_safe(
+            self._claim_on_chain_from_safe_best_effort(
                 service_config_id=service.service_config_id,
                 chain=service.home_chain,
+            )
+
+    def _claim_on_chain_from_safe_best_effort(
+        self, service_config_id: str, chain: str
+    ) -> None:
+        """Claim rewards, logging a failure instead of raising so the caller's flow goes on."""
+        try:
+            self.claim_on_chain_from_safe(
+                service_config_id=service_config_id, chain=chain
+            )
+        except Exception as e:  # pylint: disable=broad-except
+            self.logger.exception(
+                f"Failed to claim or sweep staking rewards for {service_config_id} on {chain}: {e}"
             )
 
     def claim_on_chain_from_safe(
@@ -2583,7 +2596,10 @@ class ServiceManager:
             chain_config.chain_data.token == NON_EXISTENT_TOKEN
             or chain_config.chain_data.multisig == ZERO_ADDRESS
         ):
-            self.logger.info("Service is not minted or Safe not deployed.")
+            self.logger.info(
+                f"Not claiming for {service_config_id} on {chain}: "
+                "service is not minted or Safe not deployed."
+            )
             return 0
 
         self.logger.info(
@@ -2599,8 +2615,8 @@ class ServiceManager:
         )
         if staking_contract is None:
             self.logger.warning(
-                "No staking contract found for the "
-                f"{current_staking_program=}. Not claiming the rewards."
+                f"Not claiming for {service_config_id} on {chain}: no staking "
+                f"contract found for the {current_staking_program=}."
             )
             return 0
 
@@ -2609,7 +2625,9 @@ class ServiceManager:
             service_id=chain_config.chain_data.token,
             staking_contract=staking_contract,
         ):
-            self.logger.info("No staking rewards claimable")
+            self.logger.info(
+                f"No stored staking rewards to claim for {service_config_id} on {chain}"
+            )
             return 0
 
         # Read before claiming so an RPC failure cannot strand the rewards

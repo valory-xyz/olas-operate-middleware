@@ -586,6 +586,23 @@ class TestHasServedMinimumStakingDuration:
             )
 
 
+class TestStakingManagerStoredRewards:
+    """Tests for StakingManager.stored_rewards."""
+
+    def test_returns_the_reward_field_of_get_service_info(self) -> None:
+        """The stored reward is getServiceInfo()'s reward, not tsStart or inactivity."""
+        mgr = StakingManager(chain=OperateChain.GNOSIS)
+        info = ["0xMultisig", "0xOwner", [1, 2], 1000, 42, 7]
+
+        with patch.object(mgr, "service_info", return_value=info) as service_info:
+            result = mgr.stored_rewards(
+                staking_contract=_STAKING_CONTRACT, service_id=3
+            )
+
+        assert result == 42
+        service_info.assert_called_once_with(_STAKING_CONTRACT, 3)
+
+
 # ---------------------------------------------------------------------------
 # tests for StakingManager get_stake/unstake/claim tx data methods
 # ---------------------------------------------------------------------------
@@ -1229,11 +1246,18 @@ class TestChainUtilStakingMethods:
 
         assert result is False
 
-    def test_staking_rewards_claimable_true_when_nonzero(self) -> None:
-        """staking_rewards_claimable returns True when claimable_rewards > 0."""
+    @pytest.mark.parametrize(
+        ("stored", "expected"),
+        [(0, False), (1, True)],
+        ids=["stored-zero", "stored-one-wei"],
+    )
+    def test_staking_rewards_claimable_follows_the_stored_reward(
+        self, stored: int, expected: bool
+    ) -> None:
+        """Claimability is decided by the stored reward, the amount claim() pays."""
         cu = _make_chain_util()
         mock_sm = MagicMock()
-        mock_sm.claimable_rewards.return_value = 100
+        mock_sm.stored_rewards.return_value = stored
 
         with (
             patch.object(cu, "_patch"),
@@ -1241,19 +1265,21 @@ class TestChainUtilStakingMethods:
         ):
             result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=1)
 
-        assert result is True
+        assert result is expected
+        mock_sm.stored_rewards.assert_called_once_with(
+            staking_contract=_STAKING_CONTRACT, service_id=1
+        )
 
-    def test_staking_rewards_claimable_false_when_zero(self) -> None:
-        """staking_rewards_claimable returns False when claimable_rewards == 0."""
+    def test_a_zero_stored_reward_is_not_claimable(self) -> None:
+        """Only the reward field decides claimability; tsStart and inactivity do not."""
         cu = _make_chain_util()
-        mock_sm = MagicMock()
-        mock_sm.claimable_rewards.return_value = 0
+        info = [ZERO_ADDRESS, ZERO_ADDRESS, [], 1000, 0, 7]
 
         with (
             patch.object(cu, "_patch"),
-            patch("operate.services.protocol.StakingManager", return_value=mock_sm),
+            patch.object(StakingManager, "service_info", return_value=info),
         ):
-            result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=1)
+            result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=3)
 
         assert result is False
 
