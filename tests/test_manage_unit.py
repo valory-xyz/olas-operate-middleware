@@ -2088,6 +2088,45 @@ class TestUnstakeServicesOnRetiredPrograms:
             blocking=False,
         )
 
+    def test_retired_contract_unstake_runs_after_a_failed_claim(
+        self, tmp_path: Path
+    ) -> None:
+        """Past the minimum period, a claim that raises does not stop the unstake tx."""
+        manager = _make_manager(tmp_path)
+        service = _make_staking_service()
+        manager.get_all_services = MagicMock(  # type: ignore[method-assign]
+            return_value=([service], True)
+        )
+        staking_manager = MagicMock()
+        staking_manager.has_served_minimum_staking_duration.return_value = True
+        sftxb = MagicMock()
+        sftxb.staking_status.return_value = StakingState.STAKED
+
+        with (
+            patch(
+                "operate.services.manage.StakingManager", return_value=staking_manager
+            ),
+            patch.object(
+                manager, "_get_current_staking_program", return_value="omenstrat_iii"
+            ),
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(
+                manager,
+                "claim_on_chain_from_safe",
+                side_effect=RuntimeError("ZeroValue()"),
+            ) as claim,
+        ):
+            manager.unstake_services_on_retired_programs()
+
+        claim.assert_called_once_with(service_config_id="sc-test-id", chain=_CHAIN)
+        sftxb.get_unstaking_data.assert_called_once_with(
+            service_id=32,
+            staking_contract="0xABD4f159a088E7f18FEE8241cF9367f1d746780f",
+            force=False,
+        )
+        sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
+
     def test_waits_out_the_minimum_staking_period(self, tmp_path: Path) -> None:
         """Inside the period, nothing is sent."""
         manager, _ = self._run(tmp_path, "omenstrat_iii", served=False)
@@ -2596,35 +2635,21 @@ class TestClaimOnChainFromSafe:
         ids=["not-minted", "no-staking-contract", "nothing-claimable"],
     )
     def test_returns_zero_without_a_successful_claim(
-        self, tmp_path: Path, overrides: t.Dict[str, t.Any]
-    ) -> None:
-        """Nothing to claim returns 0 and sweeps nothing."""
-        logs = [_transfer_log(_REWARD_ERC20, _STAKING, _RECEIVER_A, 700)]
-
-        amount, sweep = self._run(tmp_path, logs, agent_safe_balance=900, **overrides)
-
-        assert amount == 0
-        sweep.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "overrides",
-        [
-            {"token": NON_EXISTENT_TOKEN},
-            {"staking_contract": None},
-            {"claimable": False},
-        ],
-        ids=["not-minted", "no-staking-contract", "nothing-claimable"],
-    )
-    def test_skipped_claim_logs_the_service_and_chain(
         self,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
         overrides: t.Dict[str, t.Any],
     ) -> None:
-        """Every skipped claim names the service config ID and the chain."""
-        with caplog.at_level(logging.INFO, logger="test"):
-            self._run(tmp_path, logs=[], **overrides)
+        """Nothing to claim returns 0, sweeps nothing, and logs the service and chain."""
+        logs = [_transfer_log(_REWARD_ERC20, _STAKING, _RECEIVER_A, 700)]
 
+        with caplog.at_level(logging.INFO, logger="test"):
+            amount, sweep = self._run(
+                tmp_path, logs, agent_safe_balance=900, **overrides
+            )
+
+        assert amount == 0
+        sweep.assert_not_called()
         assert "for sc-test-id on gnosis" in caplog.text
 
     def test_reverted_claim_raises_and_sweeps_nothing(self, tmp_path: Path) -> None:
@@ -4248,6 +4273,39 @@ class TestUnstakeAfterClaim:
         )
         sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
         sweep.assert_not_called()
+
+    def test_no_claim_and_no_unstake_for_an_unstaked_service(
+        self, tmp_path: Path
+    ) -> None:
+        """An unstaked service has no stored reward: nothing is claimed or unstaked."""
+        manager, service, chain_config = _make_manager_with_service(tmp_path, token=42)
+        chain_config.chain_data.multisig = _SERVICE_SAFE
+        sftxb = MagicMock()
+        sftxb.staking_status.return_value = StakingState.UNSTAKED
+        sftxb.staking_rewards_claimable.return_value = False
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(manager, "_get_current_staking_program"),
+            patch(
+                "operate.services.manage.get_staking_contract",
+                return_value=_STAKING,
+            ),
+            patch("operate.services.manage.get_asset_balance", return_value=0),
+        ):
+            manager._unstake_service_on_chain_from_safe_unlocked(
+                service_config_id="sc-test-id",
+                chain=_CHAIN,
+                staking_program_id="polygon_beta_4",
+            )
+
+        sftxb.staking_rewards_claimable.assert_called_once_with(
+            service_id=42, staking_contract=_STAKING
+        )
+        sftxb.get_claiming_data.assert_not_called()
+        sftxb.get_unstaking_data.assert_not_called()
+        sftxb.new_tx.assert_not_called()
 
     def test_unstake_errors_are_not_swallowed(self, tmp_path: Path) -> None:
         """Only the claim is best-effort: an unstake that fails still raises."""
