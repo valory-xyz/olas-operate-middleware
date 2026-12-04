@@ -1880,22 +1880,15 @@ class TestStopRefusedReuseBeforeTxs:
 class TestLedgerRpcEnvVars:
     """Tests for _ledger_rpc_env_vars(), the agent's *_LEDGER_RPC env values."""
 
-    def test_home_chain_uses_the_service_rpc(self) -> None:
-        """The home chain's LEDGER_RPC is the service's saved ledger rpc."""
-        env = _ledger_rpc_env_vars(
-            chain="gnosis", rpc="https://proxy.autonolas.tech/pearl/gnosis-rpc"
-        )
-        assert (
-            env["GNOSIS_LEDGER_RPC"] == "https://proxy.autonolas.tech/pearl/gnosis-rpc"
-        )
-
-    def test_other_chains_use_their_default_rpc(self) -> None:
-        """Every other chain's LEDGER_RPC is that chain's default."""
+    def test_service_rpc_on_its_chain_and_defaults_elsewhere(self) -> None:
+        """The service's chain gets its saved rpc; every other chain its default."""
         with patch(
             "operate.services.manage.get_default_rpc",
             side_effect=lambda chain: f"https://default.example/{chain.value}",
         ):
-            env = _ledger_rpc_env_vars(chain="gnosis", rpc="https://saved.example")
+            env = _ledger_rpc_env_vars(
+                LedgerConfig(rpc="https://saved.example", chain=Chain.GNOSIS)
+            )
 
         assert env == {
             "ARBITRUM_ONE_LEDGER_RPC": "https://default.example/arbitrum_one",
