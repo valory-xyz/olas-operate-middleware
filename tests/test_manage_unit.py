@@ -2399,7 +2399,8 @@ class TestClaimAllOnChainFromSafe:
 
         assert mock_claim.call_count == 2
         mock_claim.assert_called_with(service_config_id="sc-2", chain="base")
-        assert "sc-1" in caplog.text and "gnosis" in caplog.text
+        assert "sc-1" in caplog.text
+        assert "gnosis" in caplog.text
         assert "ZeroValue()" in caplog.text
 
     def test_no_services_no_claims(self, tmp_path: Path) -> None:
