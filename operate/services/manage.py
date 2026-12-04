@@ -208,6 +208,23 @@ def _refuse_retired_staking_programs(
             )
 
 
+def _ledger_rpc_env_vars(chain: str, rpc: str) -> t.Dict[str, str]:
+    """The agent's `*_LEDGER_RPC` values: `rpc` for its home `chain`, defaults elsewhere."""
+    return {
+        "ARBITRUM_ONE_LEDGER_RPC": get_default_rpc(Chain.ARBITRUM_ONE),
+        "BASE_LEDGER_RPC": get_default_rpc(Chain.BASE),
+        "CELO_LEDGER_RPC": get_default_rpc(Chain.CELO),
+        "ETHEREUM_LEDGER_RPC": get_default_rpc(Chain.ETHEREUM),
+        "GNOSIS_LEDGER_RPC": get_default_rpc(Chain.GNOSIS),
+        "MODE_LEDGER_RPC": get_default_rpc(Chain.MODE),
+        "OPTIMISM_LEDGER_RPC": get_default_rpc(Chain.OPTIMISM),
+        "POLYGON_LEDGER_RPC": get_default_rpc(Chain.POLYGON),
+        "ROBINHOOD_LEDGER_RPC": get_default_rpc(Chain.ROBINHOOD),
+        "SOLANA_LEDGER_RPC": get_default_rpc(Chain.SOLANA),
+        f"{chain.upper()}_LEDGER_RPC": rpc,
+    }
+
+
 class ServiceManager:
     """Service manager."""
 
@@ -652,17 +669,7 @@ class ServiceManager:
 
             env_var_to_value.update(
                 {
-                    "ARBITRUM_ONE_LEDGER_RPC": get_default_rpc(Chain.ARBITRUM_ONE),
-                    "BASE_LEDGER_RPC": get_default_rpc(Chain.BASE),
-                    "CELO_LEDGER_RPC": get_default_rpc(Chain.CELO),
-                    "ETHEREUM_LEDGER_RPC": get_default_rpc(Chain.ETHEREUM),
-                    "GNOSIS_LEDGER_RPC": get_default_rpc(Chain.GNOSIS),
-                    "MODE_LEDGER_RPC": get_default_rpc(Chain.MODE),
-                    "OPTIMISM_LEDGER_RPC": get_default_rpc(Chain.OPTIMISM),
-                    "POLYGON_LEDGER_RPC": get_default_rpc(Chain.POLYGON),
-                    "ROBINHOOD_LEDGER_RPC": get_default_rpc(Chain.ROBINHOOD),
-                    "SOLANA_LEDGER_RPC": get_default_rpc(Chain.SOLANA),
-                    f"{chain.upper()}_LEDGER_RPC": ledger_config.rpc,
+                    **_ledger_rpc_env_vars(chain=chain, rpc=ledger_config.rpc),
                     "STAKING_CONTRACT_ADDRESS": target_staking_params.get(
                         "staking_contract"
                     ),

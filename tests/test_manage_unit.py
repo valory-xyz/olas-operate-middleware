@@ -54,6 +54,7 @@ from operate.operate_types import (
 from operate.services.manage import (
     ServiceManager,
     _SwapPlan,
+    _ledger_rpc_env_vars,
     _refuse_retired_staking_programs,
     _stop_refused_reuse_before_txs,
 )
@@ -1874,6 +1875,40 @@ class TestStopRefusedReuseBeforeTxs:
                 recovery_module_error=error, on_chain_state=state, swap_plan=swap_plan
             )
         assert exc_info.value is error
+
+
+class TestLedgerRpcEnvVars:
+    """Tests for _ledger_rpc_env_vars(), the agent's *_LEDGER_RPC env values."""
+
+    def test_home_chain_uses_the_service_rpc(self) -> None:
+        """The home chain's LEDGER_RPC is the service's saved ledger rpc."""
+        env = _ledger_rpc_env_vars(
+            chain="gnosis", rpc="https://proxy.autonolas.tech/pearl/gnosis-rpc"
+        )
+        assert (
+            env["GNOSIS_LEDGER_RPC"] == "https://proxy.autonolas.tech/pearl/gnosis-rpc"
+        )
+
+    def test_other_chains_use_their_default_rpc(self) -> None:
+        """Every other chain's LEDGER_RPC is that chain's default."""
+        with patch(
+            "operate.services.manage.get_default_rpc",
+            side_effect=lambda chain: f"https://default.example/{chain.value}",
+        ):
+            env = _ledger_rpc_env_vars(chain="gnosis", rpc="https://saved.example")
+
+        assert env == {
+            "ARBITRUM_ONE_LEDGER_RPC": "https://default.example/arbitrum_one",
+            "BASE_LEDGER_RPC": "https://default.example/base",
+            "CELO_LEDGER_RPC": "https://default.example/celo",
+            "ETHEREUM_LEDGER_RPC": "https://default.example/ethereum",
+            "GNOSIS_LEDGER_RPC": "https://saved.example",
+            "MODE_LEDGER_RPC": "https://default.example/mode",
+            "OPTIMISM_LEDGER_RPC": "https://default.example/optimism",
+            "POLYGON_LEDGER_RPC": "https://default.example/polygon",
+            "ROBINHOOD_LEDGER_RPC": "https://default.example/robinhood",
+            "SOLANA_LEDGER_RPC": "https://default.example/solana",
+        }
 
 
 class TestRefuseRetiredStakingPrograms:
