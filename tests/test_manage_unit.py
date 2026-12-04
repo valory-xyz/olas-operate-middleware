@@ -3545,6 +3545,66 @@ class TestTerminateBatching:
         assert sftxb.swap.call_args.kwargs["new_owner_address"] == "0xMasterSafe"
         assert logger.error.call_args.kwargs["exc_info"] is True
 
+    def test_a_service_unstaked_after_the_claim_terminates_stepwise(
+        self, tmp_path: Path
+    ) -> None:
+        """Staked program but no longer staked after the claim: no batch, stepwise terminate."""
+        manager, service, sftxb = self._setup_manager(tmp_path)
+        sftxb.staking_status.return_value = StakingState.UNSTAKED
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(
+                manager, "_get_current_staking_program", return_value="pearl_beta"
+            ),
+            patch.object(manager, "_claim_on_chain_from_safe_best_effort"),
+            patch.object(manager, "_terminate_and_unbond") as tab_mock,
+            patch(
+                "operate.services.manage.get_staking_contract", return_value=_STAKING
+            ),
+        ):
+            manager.terminate_service_on_chain_from_safe(
+                service_config_id="sc-test", chain=_CHAIN, staking_locked=False
+            )
+
+        tab_mock.assert_called_once()
+        sftxb.get_unstaking_data.assert_not_called()
+
+    @pytest.mark.parametrize("module_enabled", [True, False])
+    def test_unfundable_agent_eoa_before_the_swap(
+        self, tmp_path: Path, module_enabled: bool
+    ) -> None:
+        """The swap is skipped if the recovery module is enabled; otherwise the funding error is raised."""
+        manager, service, sftxb = self._setup_manager(tmp_path)
+        sftxb.get_service_safe_owners.return_value = ["0xAgentAddr"]
+        manager.funding_manager.fund_chain_amounts.side_effect = (  # type: ignore[attr-defined]
+            InsufficientFundsException("no gas", chain=_CHAIN)
+        )
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(manager, "_get_current_staking_program", return_value=None),
+            patch.object(manager, "_terminate_and_unbond"),
+            patch("operate.services.manage.get_staking_contract", return_value=None),
+            patch("operate.services.manage.get_asset_balance", return_value=0),
+            patch.object(
+                manager, "_is_recovery_module_enabled", return_value=module_enabled
+            ),
+        ):
+            if module_enabled:
+                manager.terminate_service_on_chain_from_safe(
+                    service_config_id="sc-test", chain=_CHAIN
+                )
+            else:
+                with pytest.raises(InsufficientFundsException):
+                    manager.terminate_service_on_chain_from_safe(
+                        service_config_id="sc-test", chain=_CHAIN
+                    )
+
+        sftxb.swap.assert_not_called()
+
 
 class TestStakeBatching:
     """Tests for batched approve+stake in stake_service_on_chain_from_safe."""
@@ -4310,6 +4370,22 @@ class TestUnstakeAfterClaim:
         sftxb.get_claiming_data.assert_not_called()
         sweep.assert_not_called()
         sftxb.get_unstaking_data.assert_not_called()
+        sftxb.new_tx.assert_not_called()
+
+    def test_no_staking_program_sends_nothing(self, tmp_path: Path) -> None:
+        """Without a staking program id, nothing is unstaked."""
+        manager, service, _ = _make_manager_with_service(tmp_path, token=42)
+        sftxb = MagicMock()
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(manager, "_claim_on_chain_from_safe_best_effort"),
+        ):
+            manager._unstake_service_on_chain_from_safe_unlocked(
+                service_config_id="sc-test-id", chain=_CHAIN, staking_program_id=None
+            )
+
         sftxb.new_tx.assert_not_called()
 
     def test_unstake_errors_are_not_swallowed(self, tmp_path: Path) -> None:
