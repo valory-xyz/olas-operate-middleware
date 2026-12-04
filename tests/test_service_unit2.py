@@ -1663,22 +1663,27 @@ class TestServiceUpdate:
         )
         assert chain_config.chain_data.user_params.json == original_user_params
 
-    def test_update_partial_without_rpc_keeps_existing_rpc(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("partial_update", [True, False])
+    def test_update_without_rpc_keeps_existing_rpc(
+        self, tmp_path: Path, partial_update: bool
     ) -> None:
-        """A partial update without rpc leaves an existing chain's ledger rpc as is."""
+        """An update without rpc keeps the saved rpc rather than the package default."""
         service = _make_service(tmp_path)
+        service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
+        user_params = service.chain_configs["gnosis"].chain_data.user_params.json
 
         template = self._base_template(
             service,
-            configurations={"gnosis": {"staking_program_id": "updated_staking"}},
+            configurations={
+                "gnosis": {**user_params, "staking_program_id": "updated_staking"}
+            },
         )
 
         with self._patch_update_deps(service):
-            service.update(template, partial_update=True)
+            service.update(template, partial_update=partial_update)
 
         chain_config = service.chain_configs["gnosis"]
-        assert chain_config.ledger_config.rpc == "https://rpc.gnosis.io"
+        assert chain_config.ledger_config.rpc == "https://saved.example"
         assert chain_config.chain_data.user_params.staking_program_id == (
             "updated_staking"
         )
