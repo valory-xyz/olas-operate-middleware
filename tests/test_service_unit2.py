@@ -1508,10 +1508,8 @@ class TestServiceUpdate:
         assert "EXISTING" not in service.env_variables
         assert "ONLY_NEW" in service.env_variables
 
-    def test_update_existing_chain_updates_user_params_only(
-        self, tmp_path: Path
-    ) -> None:
-        """update() updates only user_params for existing chains (preserves on-chain data)."""
+    def test_update_existing_chain_keeps_on_chain_data(self, tmp_path: Path) -> None:
+        """update() keeps on-chain data for existing chains."""
         service = _make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.token = 999
 
@@ -1604,6 +1602,134 @@ class TestServiceUpdate:
         ].chain_data.user_params.staking_program_id
         assert new_staking != original_staking
         assert new_staking == "updated_staking_partial"
+
+    @pytest.mark.parametrize("partial_update", [True, False])
+    def test_update_existing_chain_applies_rpc(
+        self, tmp_path: Path, partial_update: bool
+    ) -> None:
+        """update() sets an existing chain's ledger rpc and keeps its on-chain data."""
+        service = _make_service(tmp_path)
+        chain_data = service.chain_configs["gnosis"].chain_data
+        chain_data.token = 999
+        chain_data.multisig = _MULTISIG_ADDR
+        original_user_params = chain_data.user_params.json
+
+        template = self._base_template(
+            service,
+            configurations={
+                "gnosis": {
+                    "rpc": "https://proxy.autonolas.tech/pearl/gnosis-rpc",
+                    **original_user_params,
+                }
+            },
+        )
+
+        with self._patch_update_deps(service):
+            service.update(template, partial_update=partial_update)
+
+        chain_config = service.chain_configs["gnosis"]
+        assert (
+            chain_config.ledger_config.rpc
+            == "https://proxy.autonolas.tech/pearl/gnosis-rpc"
+        )
+        assert chain_config.chain_data.token == 999
+        assert chain_config.chain_data.multisig == _MULTISIG_ADDR
+        assert chain_config.chain_data.instances == [_AGENT_ADDR]
+        assert chain_config.chain_data.user_params.json == original_user_params
+
+    def test_update_partial_with_only_rpc_keeps_user_params(
+        self, tmp_path: Path
+    ) -> None:
+        """A partial update carrying only rpc changes the rpc and no user_params."""
+        service = _make_service(tmp_path)
+        original_user_params = service.chain_configs[
+            "gnosis"
+        ].chain_data.user_params.json
+
+        template = self._base_template(
+            service,
+            configurations={
+                "gnosis": {"rpc": "https://proxy.autonolas.tech/pearl/gnosis-rpc"}
+            },
+        )
+
+        with self._patch_update_deps(service):
+            service.update(template, partial_update=True)
+
+        chain_config = service.chain_configs["gnosis"]
+        assert (
+            chain_config.ledger_config.rpc
+            == "https://proxy.autonolas.tech/pearl/gnosis-rpc"
+        )
+        assert chain_config.chain_data.user_params.json == original_user_params
+
+    @pytest.mark.parametrize("partial_update", [True, False])
+    def test_update_without_rpc_keeps_existing_rpc(
+        self, tmp_path: Path, partial_update: bool
+    ) -> None:
+        """An update without rpc keeps the saved rpc rather than the package default."""
+        service = _make_service(tmp_path)
+        service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
+        user_params = service.chain_configs["gnosis"].chain_data.user_params.json
+
+        template = self._base_template(
+            service,
+            configurations={
+                "gnosis": {**user_params, "staking_program_id": "updated_staking"}
+            },
+        )
+
+        with self._patch_update_deps(service):
+            service.update(template, partial_update=partial_update)
+
+        chain_config = service.chain_configs["gnosis"]
+        assert chain_config.ledger_config.rpc == "https://saved.example"
+        assert chain_config.chain_data.user_params.staking_program_id == (
+            "updated_staking"
+        )
+
+    @pytest.mark.parametrize("rpc", [None, ""])
+    def test_update_with_empty_rpc_keeps_existing_rpc(
+        self, tmp_path: Path, rpc: t.Optional[str]
+    ) -> None:
+        """An empty or null rpc does not replace the saved rpc."""
+        service = _make_service(tmp_path)
+        service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
+
+        template = self._base_template(service, configurations={"gnosis": {"rpc": rpc}})
+
+        with self._patch_update_deps(service):
+            service.update(template, partial_update=True)
+
+        assert (
+            service.chain_configs["gnosis"].ledger_config.rpc == "https://saved.example"
+        )
+
+    def test_update_new_chain_uses_template_rpc(self, tmp_path: Path) -> None:
+        """update() gives a new chain the template's rpc."""
+        service = _make_service(tmp_path)
+
+        template = self._base_template(
+            service,
+            configurations={
+                "base": {
+                    "rpc": "https://proxy.autonolas.tech/pearl/base-rpc",
+                    "staking_program_id": "no_staking",
+                    "nft": "bafybeinewnft",
+                    "agent_id": 25,
+                    "cost_of_bond": 1000,
+                    "fund_requirements": {ZERO_ADDRESS: {"agent": 100, "safe": 500}},
+                }
+            },
+        )
+
+        with self._patch_update_deps(service):
+            service.update(template)
+
+        assert (
+            service.chain_configs["base"].ledger_config.rpc
+            == "https://proxy.autonolas.tech/pearl/base-rpc"
+        )
 
 
 # ---------------------------------------------------------------------------

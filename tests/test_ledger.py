@@ -33,6 +33,7 @@ from aea_ledger_ethereum import DEFAULT_GAS_PRICE_STRATEGIES, EIP1559, GWEI, to_
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     GAS_ESTIMATE_FALLBACK_ADDRESSES,
+    PEARL_RPC_PROXY,
     get_currency_smallest_unit,
     make_chain_ledger_api,
     update_tx_with_gas_estimate,
@@ -41,15 +42,15 @@ from operate.ledger import (
 from operate.operate_types import Chain
 
 
-def _celo_rpc_in_fresh_process(env: t.Dict[str, str]) -> str:
-    """Read Celo's default RPC in a fresh interpreter, since it is read at import."""
+def _default_rpc_in_fresh_process(chain: Chain, env: t.Dict[str, str]) -> str:
+    """Read a chain's default RPC in a fresh interpreter, since it is read at import."""
     return subprocess.run(  # nosec B603
         [
             sys.executable,
             "-c",
             "from operate.ledger import DEFAULT_RPCS;"
             "from operate.operate_types import Chain;"
-            "print(DEFAULT_RPCS[Chain.CELO])",
+            f"print(DEFAULT_RPCS[Chain({chain.value!r})])",
         ],
         env=env,
         capture_output=True,
@@ -58,21 +59,37 @@ def _celo_rpc_in_fresh_process(env: t.Dict[str, str]) -> str:
     ).stdout.strip()
 
 
-class TestDefaultCeloRpc:
-    """Tests for Celo's default RPC."""
+PEARL_RPC_DEFAULTS = [
+    (Chain.ARBITRUM_ONE, "ARBITRUM_ONE_RPC", "arbitrum-rpc"),
+    (Chain.BASE, "BASE_RPC", "base-rpc"),
+    (Chain.CELO, "CELO_RPC", "celo-rpc"),
+    (Chain.ETHEREUM, "ETHEREUM_RPC", "ethereum-rpc"),
+    (Chain.GNOSIS, "GNOSIS_RPC", "gnosis-rpc"),
+    (Chain.OPTIMISM, "OPTIMISM_RPC", "optimism-rpc"),
+    (Chain.POLYGON, "POLYGON_RPC", "polygon-rpc"),
+    (Chain.ROBINHOOD, "ROBINHOOD_RPC", "robinhood-rpc"),
+]
 
-    def test_unset_env_uses_the_autonolas_proxy(self) -> None:
-        """Test CELO_RPC unset defaults to the Autonolas proxy."""
-        env = {k: v for k, v in os.environ.items() if k != "CELO_RPC"}
-        assert (
-            _celo_rpc_in_fresh_process(env)
-            == "https://proxy.autonolas.tech/mech/celo-rpc"
-        )
 
-    def test_env_override_wins(self) -> None:
-        """Test a CELO_RPC env value replaces the default."""
-        env = {**os.environ, "CELO_RPC": "https://celo.example.org"}
-        assert _celo_rpc_in_fresh_process(env) == "https://celo.example.org"
+class TestDefaultRpcs:
+    """Tests for each chain's default RPC."""
+
+    @pytest.mark.parametrize(("chain", "env_var", "route"), PEARL_RPC_DEFAULTS)
+    def test_unset_env_uses_the_pearl_proxy(
+        self, chain: Chain, env_var: str, route: str
+    ) -> None:
+        """Test an unset env var falls back to the chain's Pearl proxy route."""
+        env = {k: v for k, v in os.environ.items() if k != env_var}
+        assert _default_rpc_in_fresh_process(chain, env) == f"{PEARL_RPC_PROXY}/{route}"
+
+    @pytest.mark.parametrize(
+        ("chain", "env_var"),
+        [(chain, env_var) for chain, env_var, _ in PEARL_RPC_DEFAULTS],
+    )
+    def test_env_override_wins(self, chain: Chain, env_var: str) -> None:
+        """Test an env value replaces the default."""
+        env = {**os.environ, env_var: "https://rpc.example.org"}
+        assert _default_rpc_in_fresh_process(chain, env) == "https://rpc.example.org"
 
 
 class TestGetCurrencySmallestUnit:

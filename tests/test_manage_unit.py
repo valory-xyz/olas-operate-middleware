@@ -41,6 +41,7 @@ from operate.exceptions import (
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
 )
+from operate.ledger import CHAINS
 from operate.operate_types import (
     Chain,
     DeploymentStatus,
@@ -54,6 +55,7 @@ from operate.operate_types import (
 from operate.services.manage import (
     ServiceManager,
     _SwapPlan,
+    _ledger_rpc_env_vars,
     _refuse_retired_staking_programs,
     _stop_refused_reuse_before_txs,
 )
@@ -1874,6 +1876,29 @@ class TestStopRefusedReuseBeforeTxs:
                 recovery_module_error=error, on_chain_state=state, swap_plan=swap_plan
             )
         assert exc_info.value is error
+
+
+class TestLedgerRpcEnvVars:
+    """Tests for _ledger_rpc_env_vars(), the agent's *_LEDGER_RPC env values."""
+
+    def test_service_rpc_on_its_chain_and_defaults_elsewhere(self) -> None:
+        """The service's chain gets its saved rpc; every other chain its default."""
+        with patch(
+            "operate.services.manage.get_default_rpc",
+            side_effect=lambda chain: f"https://default.example/{chain.value}",
+        ):
+            env = _ledger_rpc_env_vars(
+                LedgerConfig(rpc="https://saved.example", chain=Chain.GNOSIS)
+            )
+
+        assert env == {
+            f"{chain.value.upper()}_LEDGER_RPC": (
+                "https://saved.example"
+                if chain == Chain.GNOSIS
+                else f"https://default.example/{chain.value}"
+            )
+            for chain in CHAINS
+        }
 
 
 class TestRefuseRetiredStakingPrograms:

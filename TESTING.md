@@ -26,7 +26,7 @@ Three kinds, all marked `integration`. **Run selectively.**
 
 Mainnet RPCs come from the usual `*_RPC` env vars (`GNOSIS_RPC`,
 `BASE_RPC`, `OPTIMISM_RPC`, `ETHEREUM_RPC`, `POLYGON_RPC`,
-`ROBINHOOD_RPC`). Live tests fall back to the public defaults in
+`ROBINHOOD_RPC`). Live tests fall back to the defaults in
 `operate/ledger/__init__.py`; fork tests do not, see below.
 
 ```bash
