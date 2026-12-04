@@ -2606,16 +2606,26 @@ class TestClaimOnChainFromSafe:
         assert amount == 0
         sweep.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"token": NON_EXISTENT_TOKEN},
+            {"staking_contract": None},
+            {"claimable": False},
+        ],
+        ids=["not-minted", "no-staking-contract", "nothing-claimable"],
+    )
     def test_skipped_claim_logs_the_service_and_chain(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        overrides: t.Dict[str, t.Any],
     ) -> None:
-        """A claim skipped for lack of a stored reward names the service and chain."""
+        """Every skipped claim names the service config ID and the chain."""
         with caplog.at_level(logging.INFO, logger="test"):
-            self._run(tmp_path, logs=[], claimable=False)
+            self._run(tmp_path, logs=[], **overrides)
 
-        assert "No stored staking rewards to claim for sc-test-id on gnosis" in (
-            caplog.text
-        )
+        assert "for sc-test-id on gnosis" in caplog.text
 
     def test_reverted_claim_raises_and_sweeps_nothing(self, tmp_path: Path) -> None:
         """settle() raises on a reverted claim, so nothing is swept."""
@@ -3338,7 +3348,9 @@ class TestTerminateBatching:
         sftxb.get_unbond_data.assert_called_once()
         tx.settle.assert_called_once()
 
-    def test_terminate_goes_on_after_a_failed_claim(self, tmp_path: Path) -> None:
+    def test_terminate_goes_on_after_a_failed_claim(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """A claim that raises is logged; unstake → terminate → unbond is still sent."""
         manager, service, sftxb = self._setup_manager(tmp_path)
         sftxb.can_unstake.return_value = True
@@ -3354,16 +3366,20 @@ class TestTerminateBatching:
                 manager,
                 "claim_on_chain_from_safe",
                 side_effect=RuntimeError("ZeroValue()"),
-            ),
+            ) as claim,
             patch(
                 "operate.services.manage.get_staking_contract",
                 return_value="0xStakingContract",
             ),
+            caplog.at_level(logging.ERROR, logger="test"),
         ):
             manager.terminate_service_on_chain_from_safe(
                 service_config_id="sc-test", chain=_CHAIN
             )
 
+        claim.assert_called_once_with(service_config_id="sc-test", chain=_CHAIN)
+        assert f"sc-test on {_CHAIN}" in caplog.text
+        assert "ZeroValue()" in caplog.text
         tx = sftxb.new_tx.return_value
         assert tx.add.call_count == 3
         tx.settle.assert_called_once()
@@ -4145,12 +4161,18 @@ class TestUnstakeAfterClaim:
     """Tests that _unstake_service_on_chain_from_safe_unlocked unstakes even when its claim fails."""
 
     def _unstake(
-        self, tmp_path: Path, claim_side_effect: t.Any
+        self,
+        tmp_path: Path,
+        claim_side_effect: t.Any = None,
+        settle_side_effect: t.Any = None,
     ) -> t.Tuple[MagicMock, MagicMock]:
-        """Unstake a staked service with the given claim behaviour."""
+        """Unstake a staked service with the given claim and settle behaviour."""
         manager, service, _ = _make_manager_with_service(tmp_path, token=42)
         sftxb = MagicMock()
         sftxb.staking_status.return_value = StakingState.STAKED
+        sftxb.new_tx.return_value.add.return_value.settle.side_effect = (
+            settle_side_effect
+        )
 
         with (
             patch.object(manager, "load", return_value=service),
@@ -4176,38 +4198,36 @@ class TestUnstakeAfterClaim:
         ids=["claim-reverts", "claim-raises-connection-error"],
     )
     def test_unstake_goes_on_after_a_failed_claim(
-        self, tmp_path: Path, claim_error: Exception
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        claim_error: Exception,
     ) -> None:
         """A claim that raises is logged, and the unstake transaction is still sent."""
-        claim, sftxb = self._unstake(tmp_path, claim_side_effect=claim_error)
+        with caplog.at_level(logging.ERROR, logger="test"):
+            claim, sftxb = self._unstake(tmp_path, claim_side_effect=claim_error)
 
         claim.assert_called_once_with(service_config_id="sc-test-id", chain=_CHAIN)
+        assert f"sc-test-id on {_CHAIN}" in caplog.text
+        assert str(claim_error) in caplog.text
         sftxb.get_unstaking_data.assert_called_once_with(
             service_id=42, staking_contract=_STAKING, force=False
         )
         sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
 
+    def test_unstake_after_failed_claim_leaves_the_agent_safe_reward_in_place(
+        self, tmp_path: Path
+    ) -> None:
+        """After a failed claim, the unstake sends no sweep of the Agent Safe reward."""
+        with patch("operate.services.manage.transfer_erc20_from_safe") as sweep:
+            _, sftxb = self._unstake(
+                tmp_path, claim_side_effect=RuntimeError("ZeroValue()")
+            )
+
+        sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
+        sweep.assert_not_called()
+
     def test_unstake_errors_are_not_swallowed(self, tmp_path: Path) -> None:
         """Only the claim is best-effort: an unstake that fails still raises."""
-        manager, service, _ = _make_manager_with_service(tmp_path, token=42)
-        sftxb = MagicMock()
-        sftxb.staking_status.return_value = StakingState.STAKED
-        sftxb.new_tx.return_value.add.return_value.settle.side_effect = RuntimeError(
-            "unstake reverted"
-        )
-
-        with (
-            patch.object(manager, "load", return_value=service),
-            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
-            patch.object(manager, "claim_on_chain_from_safe", return_value=0),
-            patch(
-                "operate.services.manage.get_staking_contract",
-                return_value=_STAKING,
-            ),
-            pytest.raises(RuntimeError, match="unstake reverted"),
-        ):
-            manager._unstake_service_on_chain_from_safe_unlocked(
-                service_config_id="sc-test-id",
-                chain=_CHAIN,
-                staking_program_id="polygon_beta_4",
-            )
+        with pytest.raises(RuntimeError, match="unstake reverted"):
+            self._unstake(tmp_path, settle_side_effect=RuntimeError("unstake reverted"))

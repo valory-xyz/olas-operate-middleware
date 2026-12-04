@@ -2597,7 +2597,10 @@ class ServiceManager:
             chain_config.chain_data.token == NON_EXISTENT_TOKEN
             or chain_config.chain_data.multisig == ZERO_ADDRESS
         ):
-            self.logger.info("Service is not minted or Safe not deployed.")
+            self.logger.info(
+                f"Not claiming for {service_config_id} on {chain}: "
+                "service is not minted or Safe not deployed."
+            )
             return 0
 
         self.logger.info(
@@ -2613,8 +2616,8 @@ class ServiceManager:
         )
         if staking_contract is None:
             self.logger.warning(
-                "No staking contract found for the "
-                f"{current_staking_program=}. Not claiming the rewards."
+                f"Not claiming for {service_config_id} on {chain}: no staking "
+                f"contract found for the {current_staking_program=}."
             )
             return 0
 
