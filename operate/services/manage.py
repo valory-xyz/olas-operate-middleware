@@ -2576,7 +2576,7 @@ class ServiceManager:
             )
         except Exception as e:  # pylint: disable=broad-except
             self.logger.error(
-                f"Failed to claim staking rewards for {service_config_id} on {chain}. "
+                f"Failed to claim or sweep staking rewards for {service_config_id} on {chain}. "
                 f"Exception {e}: {traceback.format_exc()}"
             )
 

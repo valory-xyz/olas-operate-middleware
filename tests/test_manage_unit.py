@@ -2606,6 +2606,17 @@ class TestClaimOnChainFromSafe:
         assert amount == 0
         sweep.assert_not_called()
 
+    def test_skipped_claim_logs_the_service_and_chain(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A claim skipped for lack of a stored reward names the service and chain."""
+        with caplog.at_level(logging.INFO, logger="test"):
+            self._run(tmp_path, logs=[], claimable=False)
+
+        assert "No stored staking rewards to claim for sc-test-id on gnosis" in (
+            caplog.text
+        )
+
     def test_reverted_claim_raises_and_sweeps_nothing(self, tmp_path: Path) -> None:
         """settle() raises on a reverted claim, so nothing is swept."""
         sftxb = MagicMock()
@@ -4131,7 +4142,7 @@ class TestChainTransactionLock:
 
 
 class TestUnstakeAfterClaim:
-    """Tests for the claim that runs before _unstake_service_on_chain_from_safe_unlocked."""
+    """Tests that _unstake_service_on_chain_from_safe_unlocked unstakes even when its claim fails."""
 
     def _unstake(
         self, tmp_path: Path, claim_side_effect: t.Any
@@ -4162,7 +4173,7 @@ class TestUnstakeAfterClaim:
     @pytest.mark.parametrize(
         "claim_error",
         [RuntimeError("ZeroValue()"), ConnectionError("rpc down")],
-        ids=["claim-reverts", "stored-reward-read-fails"],
+        ids=["claim-reverts", "claim-raises-connection-error"],
     )
     def test_unstake_goes_on_after_a_failed_claim(
         self, tmp_path: Path, claim_error: Exception

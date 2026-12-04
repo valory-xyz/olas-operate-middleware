@@ -255,6 +255,10 @@ class GnosisSafeTransaction:
         return t.cast(TxReceipt, receipt)
 
 
+#: Position of ``reward`` in the ``getServiceInfo`` tuple.
+SERVICE_INFO_REWARD_INDEX = 4
+
+
 class StakingManager:
     """Helper class for staking a service."""
 
@@ -436,7 +440,10 @@ class StakingManager:
 
     def stored_rewards(self, staking_contract: str, service_id: int) -> int:
         """Return the service's checkpointed reward on the staking contract (getServiceInfo().reward)."""
-        return t.cast(int, self.service_info(staking_contract, service_id)[4])
+        return t.cast(
+            int,
+            self.service_info(staking_contract, service_id)[SERVICE_INFO_REWARD_INDEX],
+        )
 
     def service_info(
         self, staking_contract: str, service_id: int
