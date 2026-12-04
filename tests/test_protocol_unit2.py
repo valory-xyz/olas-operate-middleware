@@ -602,17 +602,18 @@ class TestStakingManagerStoredRewards:
         assert result == 42
         service_info.assert_called_once_with(_STAKING_CONTRACT, 3)
 
-    def test_an_unstaked_service_has_no_stored_reward(self) -> None:
-        """A service not in the contract has a zeroed getServiceInfo, so nothing is claimable."""
-        mgr = StakingManager(chain=OperateChain.GNOSIS)
-        zeroed = [ZERO_ADDRESS, ZERO_ADDRESS, [], 0, 0, 0]
+    def test_a_zero_stored_reward_is_not_claimable(self) -> None:
+        """Only the reward field decides claimability; tsStart and inactivity do not."""
+        cu = _make_chain_util()
+        info = [ZERO_ADDRESS, ZERO_ADDRESS, [], 1000, 0, 7]
 
-        with patch.object(mgr, "service_info", return_value=zeroed):
-            result = mgr.stored_rewards(
-                staking_contract=_STAKING_CONTRACT, service_id=3
-            )
+        with (
+            patch.object(cu, "_patch"),
+            patch.object(StakingManager, "service_info", return_value=info),
+        ):
+            result = cu.staking_rewards_claimable(_STAKING_CONTRACT, service_id=3)
 
-        assert result == 0
+        assert result is False
 
 
 # ---------------------------------------------------------------------------
