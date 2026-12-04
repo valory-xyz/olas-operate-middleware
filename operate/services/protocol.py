@@ -434,16 +434,9 @@ class StakingManager:
         available_rewards = instance.functions.availableRewards().call()
         return available_rewards
 
-    def claimable_rewards(
-        self, staking_contract: str, service_id: int
-    ) -> int:  # pragma: no cover
-        """Get the claimable staking rewards on the staking contract"""
-        instance = self.staking_ctr.get_instance(
-            ledger_api=self.ledger_api,
-            contract_address=staking_contract,
-        )
-        claimable_rewards = instance.functions.calculateStakingReward(service_id).call()
-        return claimable_rewards
+    def stored_rewards(self, staking_contract: str, service_id: int) -> int:
+        """Return the service's checkpointed reward on the staking contract (getServiceInfo().reward)."""
+        return t.cast(int, self.service_info(staking_contract, service_id)[4])
 
     def service_info(
         self, staking_contract: str, service_id: int
@@ -1131,15 +1124,15 @@ class _ChainUtil:
         return available_rewards > 0
 
     def staking_rewards_claimable(self, staking_contract: str, service_id: int) -> bool:
-        """Check if there are claimable staking rewards on the staking contract"""
+        """Return True when the service's stored reward is above zero."""
         self._patch()
-        claimable_rewards = StakingManager(
+        stored_rewards = StakingManager(
             chain=OperateChain(self.chain_type.value),
-        ).claimable_rewards(
+        ).stored_rewards(
             staking_contract=staking_contract,
             service_id=service_id,
         )
-        return claimable_rewards > 0
+        return stored_rewards > 0
 
     def staking_status(self, service_id: int, staking_contract: str) -> StakingState:
         """Stake the service"""
