@@ -101,6 +101,8 @@ At a durable level:
 - claim flows are service-aware and custody-aware,
 - claimed value is folded back into the wider wallet and funding model.
 
+A claim is sent only when the staking contract holds a stored (checkpointed) reward for the service; a reward earned since the last checkpoint is claimed on a later run. The claim that runs before an unstake or a terminate, and each service's claim in the background claim of all services, is best-effort: a failure is logged and the flow goes on. A reward the unstake itself pays out after a failed claim stays in the Agent Safe.
+
 So reward handling is part of service maintenance, not an unrelated wallet action.
 
 ## Staking lifecycle constraints
@@ -118,7 +120,7 @@ This is why the middleware includes dedicated claim, terminate, unstake, and res
 ## Retired staking programs
 
 `RETIRED_STAKING_PROGRAMS` in `operate/ledger/profiles.py` lists the programs Pearl no longer stakes on. The frontend must mark the same programs retired.
-- The funding job checks every service once right after login, then every `RETIRED_STAKING_CHECK_INTERVAL_SECONDS` (`operate/services/funding_manager.py`). A service whose current on-chain program is retired is unstaked once it has been staked for the program's minimum staking period, even when the reward pool is empty. The unstake claims first and swaps no owners. A running deployment is not stopped.
+- The funding job checks every service once right after login, then every `RETIRED_STAKING_CHECK_INTERVAL_SECONDS` (`operate/services/funding_manager.py`). A service whose current on-chain program is retired is unstaked once it has been staked for the program's minimum staking period, even when the reward pool is empty. The unstake claims first, without letting a failed claim stop it, and swaps no owners. A running deployment is not stopped.
 - An unstake that fails, for example for lack of gas, is logged and retried on the next check. A check that finds the chain's transaction lock held skips that service until the next check.
 - A staked deploy is refused with `RetiredStakingProgramError` (HTTP 409) before any transaction when its current on-chain program or its target is retired, by id or contract address. A `no_staking` target is never refused: the deploy starts the agent without re-registering it, and unstakes it once its minimum staking period is over. A service on a retired program switches once the funding job has unstaked it, with its next deploy on a live target.
 
