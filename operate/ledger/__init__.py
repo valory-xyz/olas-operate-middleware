@@ -43,17 +43,17 @@ CHAINS = [
     Chain.SOLANA,
 ]
 
-ARBITRUM_ONE_RPC = os.environ.get("ARBITRUM_ONE_RPC", "https://arb1.arbitrum.io/rpc")
-BASE_RPC = os.environ.get("BASE_RPC", "https://mainnet.base.org")
-CELO_RPC = os.environ.get("CELO_RPC", "https://proxy.autonolas.tech/mech/celo-rpc")
-ETHEREUM_RPC = os.environ.get("ETHEREUM_RPC", "https://ethereum.publicnode.com")
-GNOSIS_RPC = os.environ.get("GNOSIS_RPC", "https://gnosis-rpc.publicnode.com")
+PEARL_RPC_PROXY = "https://proxy.autonolas.tech/pearl"
+
+ARBITRUM_ONE_RPC = os.environ.get("ARBITRUM_ONE_RPC", f"{PEARL_RPC_PROXY}/arbitrum-rpc")
+BASE_RPC = os.environ.get("BASE_RPC", f"{PEARL_RPC_PROXY}/base-rpc")
+CELO_RPC = os.environ.get("CELO_RPC", f"{PEARL_RPC_PROXY}/celo-rpc")
+ETHEREUM_RPC = os.environ.get("ETHEREUM_RPC", f"{PEARL_RPC_PROXY}/ethereum-rpc")
+GNOSIS_RPC = os.environ.get("GNOSIS_RPC", f"{PEARL_RPC_PROXY}/gnosis-rpc")
 MODE_RPC = os.environ.get("MODE_RPC", "https://mainnet.mode.network")
-OPTIMISM_RPC = os.environ.get("OPTIMISM_RPC", "https://mainnet.optimism.io")
-POLYGON_RPC = os.environ.get("POLYGON_RPC", "https://polygon-rpc.com")
-ROBINHOOD_RPC = os.environ.get(
-    "ROBINHOOD_RPC", "https://rpc.mainnet.chain.robinhood.com"
-)
+OPTIMISM_RPC = os.environ.get("OPTIMISM_RPC", f"{PEARL_RPC_PROXY}/optimism-rpc")
+POLYGON_RPC = os.environ.get("POLYGON_RPC", f"{PEARL_RPC_PROXY}/polygon-rpc")
+ROBINHOOD_RPC = os.environ.get("ROBINHOOD_RPC", f"{PEARL_RPC_PROXY}/robinhood-rpc")
 SOLANA_RPC = os.environ.get("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
 
 

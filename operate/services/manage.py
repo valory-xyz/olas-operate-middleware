@@ -61,7 +61,7 @@ from operate.exceptions import (
     RetiredStakingProgramError,
 )
 from operate.keys import KeysManager
-from operate.ledger import UnsupportedChainError, get_default_rpc
+from operate.ledger import CHAINS, UnsupportedChainError, get_default_rpc
 from operate.ledger.profiles import (
     CONTRACTS,
     DECOUPLED_ACTIVITY_CHECKERS,
@@ -206,6 +206,15 @@ def _refuse_retired_staking_programs(
             raise RetiredStakingProgramError(
                 staking_program_id=t.cast(str, staking_program_id)
             )
+
+
+def _ledger_rpc_env_vars(ledger_config: LedgerConfig) -> t.Dict[str, str]:
+    """The agent's `*_LEDGER_RPC` values: the service's rpc on its chain, defaults elsewhere."""
+    env = {
+        f"{chain.value.upper()}_LEDGER_RPC": get_default_rpc(chain) for chain in CHAINS
+    }
+    env[f"{ledger_config.chain.value.upper()}_LEDGER_RPC"] = ledger_config.rpc
+    return env
 
 
 class ServiceManager:
@@ -652,17 +661,7 @@ class ServiceManager:
 
             env_var_to_value.update(
                 {
-                    "ARBITRUM_ONE_LEDGER_RPC": get_default_rpc(Chain.ARBITRUM_ONE),
-                    "BASE_LEDGER_RPC": get_default_rpc(Chain.BASE),
-                    "CELO_LEDGER_RPC": get_default_rpc(Chain.CELO),
-                    "ETHEREUM_LEDGER_RPC": get_default_rpc(Chain.ETHEREUM),
-                    "GNOSIS_LEDGER_RPC": get_default_rpc(Chain.GNOSIS),
-                    "MODE_LEDGER_RPC": get_default_rpc(Chain.MODE),
-                    "OPTIMISM_LEDGER_RPC": get_default_rpc(Chain.OPTIMISM),
-                    "POLYGON_LEDGER_RPC": get_default_rpc(Chain.POLYGON),
-                    "ROBINHOOD_LEDGER_RPC": get_default_rpc(Chain.ROBINHOOD),
-                    "SOLANA_LEDGER_RPC": get_default_rpc(Chain.SOLANA),
-                    f"{chain.upper()}_LEDGER_RPC": ledger_config.rpc,
+                    **_ledger_rpc_env_vars(ledger_config),
                     "STAKING_CONTRACT_ADDRESS": target_staking_params.get(
                         "staking_contract"
                     ),

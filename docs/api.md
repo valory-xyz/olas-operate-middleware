@@ -2278,6 +2278,8 @@ Update a service configuration. Use `PUT` for full updates and `PATCH` for parti
 }
 ```
 
+For a chain the service already has, an entry in the template's `configurations` updates that chain's `user_params` and, when it carries `rpc`, its `ledger_config.rpc`. Its on-chain data (instances, token, multisig) is kept.
+
 **Response (Success - 200):**
 
 ```json

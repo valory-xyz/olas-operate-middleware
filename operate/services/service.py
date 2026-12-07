@@ -1402,9 +1402,10 @@ class Service(LocalResource):
         ledger_configs = ServiceHelper(path=self.package_absolute_path).ledger_configs()
         for chain, new_config in service_template.get("configurations", {}).items():
             if chain in self.chain_configs:
-                # The template is providing a chain configuration that already
-                # exists in this service - update only the user parameters.
-                # This is to avoid losing on-chain data like safe, token, etc.
+                # Existing chain: keep its on-chain data (instances, token, multisig).
+                if new_config.get("rpc"):
+                    self.chain_configs[chain].ledger_config.rpc = new_config["rpc"]
+
                 if partial_update:
                     config = self.chain_configs[chain].chain_data.user_params.json
                     config.update(new_config)
