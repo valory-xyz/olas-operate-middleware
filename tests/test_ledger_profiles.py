@@ -268,6 +268,37 @@ class TestRetiredStakingPrograms:
                     "omenstrat_v",
                     "omenstrat_vi",
                     "omenstrat_vii",
+                    "quickstart_beta_hobbyist",
+                    "quickstart_beta_hobbyist_2",
+                    "quickstart_beta_expert",
+                    "quickstart_beta_expert_2",
+                    "quickstart_beta_expert_3",
+                    "quickstart_beta_expert_4",
+                    "quickstart_beta_expert_5",
+                    "quickstart_beta_expert_6",
+                    "quickstart_beta_expert_7",
+                    "quickstart_beta_expert_8",
+                    "quickstart_beta_expert_9",
+                    "quickstart_beta_expert_10",
+                    "quickstart_beta_expert_11",
+                    "quickstart_beta_expert_12",
+                    "quickstart_beta_expert_15_mech_marketplace",
+                    "quickstart_beta_expert_16_mech_marketplace",
+                    "quickstart_beta_expert_17_mech_marketplace",
+                    "quickstart_beta_expert_18_mech_marketplace",
+                    "quickstart_beta_mech_marketplace_expert_1",
+                    "quickstart_beta_mech_marketplace_expert_2",
+                    "quickstart_beta_mech_marketplace_expert_3",
+                    "quickstart_beta_mech_marketplace_expert_4",
+                    "quickstart_beta_mech_marketplace_expert_5",
+                    "quickstart_beta_mech_marketplace_expert_6",
+                    "quickstart_beta_mech_marketplace_expert_7",
+                    "quickstart_beta_mech_marketplace_expert_8",
+                    "quickstart_beta_mech_marketplace_expert_9",
+                    "quickstart_beta_mech_marketplace_expert_10",
+                    "quickstart_beta_mech_marketplace_expert_11",
+                    "quickstart_beta_mech_marketplace_expert_12",
+                    "quickstart_beta_mech_marketplace_expert_13",
                 }
             ),
             Chain.POLYGON: frozenset(
@@ -298,12 +329,24 @@ class TestRetiredStakingPrograms:
                     "basius_i",
                     "basius_ii",
                     "basius_iii",
+                    "meme_base_alpha_2",
+                    "agents_fun_1",
                     "agents_fun_2",
                     "agents_fun_3",
                     "pett_ai_agent_2",
+                    "pett_ai_agent_3",
+                    "pett_ai_agent_4",
                 }
             ),
-            Chain.MODE: frozenset({"optimus_alpha", "modius_alpha"}),
+            Chain.MODE: frozenset(
+                {
+                    "optimus_alpha",
+                    "modius_alpha",
+                    "modius_alpha_2",
+                    "modius_alpha_3",
+                    "modius_alpha_4",
+                }
+            ),
         }
 
     @pytest.mark.parametrize(
@@ -335,7 +378,10 @@ class TestRetiredStakingPrograms:
             (Chain.GNOSIS, "pearl_beta_mech_marketplace_8", True),
             (Chain.GNOSIS, "omenstrat_vii", True),
             (Chain.GNOSIS, "omenstrat_viii", False),
-            (Chain.GNOSIS, "quickstart_beta_expert_1", False),
+            (Chain.GNOSIS, "quickstart_beta_hobbyist", True),
+            (Chain.GNOSIS, "quickstart_beta_expert_18_mech_marketplace", True),
+            (Chain.GNOSIS, "quickstart_beta_mech_marketplace_expert_13", True),
+            (Chain.GNOSIS, "mech_marketplace", False),
             (Chain.POLYGON, "polygon_beta_3", True),
             (Chain.POLYGON, "polystrat_vi", True),
             (Chain.POLYGON, "polystrat_vii", False),
@@ -345,13 +391,18 @@ class TestRetiredStakingPrograms:
             (Chain.OPTIMISM, "optimus_iv", False),
             (Chain.BASE, "basius_iii", True),
             (Chain.BASE, "basius_iv", False),
-            (Chain.BASE, "agents_fun_1", False),
+            (Chain.BASE, "agents_fun_1", True),
             (Chain.BASE, "agents_fun_3", True),
             (Chain.BASE, "pett_ai_agent_2", True),
-            (Chain.BASE, "pett_ai_agent_3", False),
+            (Chain.BASE, "pett_ai_agent_3", True),
+            (Chain.BASE, "pett_ai_agent_4", True),
+            (Chain.BASE, "meme_base_alpha_2", True),
+            (Chain.BASE, "meme_base_beta", False),
+            (Chain.BASE, "pett_ai_agent_1", False),
             (Chain.MODE, "modius_alpha", True),
             (Chain.MODE, "optimus_alpha", True),
-            (Chain.MODE, "modius_alpha_2", False),
+            (Chain.MODE, "modius_alpha_2", True),
+            (Chain.MODE, "modius_alpha_4", True),
             (Chain.GNOSIS, None, False),
             # Retired, but on another chain.
             (Chain.POLYGON, "omenstrat_i", False),
@@ -376,6 +427,15 @@ class TestRetiredStakingPrograms:
         """A retired program given by its contract address is retired too."""
         assert STAKING[Chain.GNOSIS]["omenstrat_vii"].lower() == address.lower()
         assert is_retired_staking_program(Chain.GNOSIS, address) is True
+
+    def test_matches_a_retired_quickstart_program_by_its_address(self) -> None:
+        """Quickstart's custom contract option cannot reach a retired quickstart_beta_* program."""
+        assert (
+            is_retired_staking_program(
+                Chain.GNOSIS, "0x1E90522b45c771DCF5f79645B9e96551d2ECaF62"
+            )
+            is True
+        )
 
     def test_a_retired_address_counts_only_on_its_own_chain(self) -> None:
         """Another chain's retired program address is not retired here."""
