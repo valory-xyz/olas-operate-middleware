@@ -430,12 +430,8 @@ class TestRetiredStakingPrograms:
 
     def test_matches_a_retired_quickstart_program_by_its_address(self) -> None:
         """Quickstart's custom contract option cannot reach a retired quickstart_beta_* program."""
-        assert (
-            is_retired_staking_program(
-                Chain.GNOSIS, "0x1E90522b45c771DCF5f79645B9e96551d2ECaF62"
-            )
-            is True
-        )
+        address = STAKING[Chain.GNOSIS]["quickstart_beta_mech_marketplace_expert_2"]
+        assert is_retired_staking_program(Chain.GNOSIS, address) is True
 
     def test_a_retired_address_counts_only_on_its_own_chain(self) -> None:
         """Another chain's retired program address is not retired here."""

@@ -1913,6 +1913,13 @@ class TestRefuseRetiredStakingPrograms:
             # Withdrawal-only: the app PATCHes the target to `no_staking`.
             ("omenstrat_iii", NO_STAKING_PROGRAM_ID, None),
             ("omenstrat_iii", None, None),
+            # Pre-0.4.0 Quickstart programs.
+            (None, "quickstart_beta_expert_2", "quickstart_beta_expert_2"),
+            (
+                "quickstart_beta_mech_marketplace_expert_2",
+                "omenstrat_viii",
+                "quickstart_beta_mech_marketplace_expert_2",
+            ),
         ],
         ids=[
             "live",
@@ -1920,6 +1927,8 @@ class TestRefuseRetiredStakingPrograms:
             "retired-current",
             "no-staking",
             "no-target",
+            "retired-quickstart-target",
+            "retired-quickstart-current",
         ],
     )
     def test_refuses_a_staked_deploy_on_a_retired_program(

@@ -839,13 +839,17 @@ class TestMaybeCreateMasterEoa:
 class TestRefuseRetiredOrExit:
     """Tests for _refuse_retired_or_exit, run before any funding."""
 
+    @pytest.mark.parametrize(
+        "program_id",
+        ["quickstart_beta_expert_2", "agents_fun_1", "modius_alpha_2"],
+    )
     def test_retired_program_exits_1_naming_it(
-        self, capsys: pytest.CaptureFixture
+        self, program_id: str, capsys: pytest.CaptureFixture
     ) -> None:
         """A retired program ends the quickstart with the fix to run."""
         manager = MagicMock()
         manager.refuse_retired_staking_programs.side_effect = (
-            RetiredStakingProgramError(staking_program_id="optimus_alpha_2")
+            RetiredStakingProgramError(staking_program_id=program_id)
         )
 
         with pytest.raises(SystemExit) as exc_info:
@@ -853,7 +857,7 @@ class TestRefuseRetiredOrExit:
 
         assert exc_info.value.code == 1
         out = capsys.readouterr().out
-        assert "Staking program optimus_alpha_2 is retired." in out
+        assert f"Staking program {program_id} is retired." in out
         assert "operate reset-staking" in out
         manager.refuse_retired_staking_programs.assert_called_once_with(
             service_config_id="sc-1"
