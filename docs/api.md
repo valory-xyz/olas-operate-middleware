@@ -1119,14 +1119,17 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 ### `PUT /api/wallet/safe`
 
-Update safe settings, such as backup owner.
+Update safe settings, such as backup owner. Omitting `backup_owner` removes the current one.
+
+`password` is always required: a missing one is a `400`, a wrong one a `401`.
 
 **Request Body:**
 
 ```json
 {
   "chain": "gnosis",
-  "backup_owner": "0x..."
+  "backup_owner": "0x...",
+  "password": "your_password"
 }
 ```
 
@@ -1201,23 +1204,9 @@ Update safe settings, such as backup owner.
 #### Bulk path: `chain: "all"`
 
 When `chain` is `"all"` the call sets the **canonical backup owner** across every chain
-where the Master Safe exists.  Two sub-cases apply:
+where the Master Safe exists. `password` is required.
 
-| Sub-case | When | Password required? |
-|----------|------|--------------------|
-| **Add** | `canonical_backup_owner` is `null` (first time) | No |
-| **Update** | `canonical_backup_owner` is already set | Yes |
-
-**Request Body (Add — first time, no password):**
-
-```json
-{
-  "chain": "all",
-  "backup_owner": "0xNewBackupAddress"
-}
-```
-
-**Request Body (Update — canonical already set, password required):**
+**Request Body:**
 
 ```json
 {
@@ -1244,11 +1233,11 @@ where the Master Safe exists.  Two sub-cases apply:
 }
 ```
 
-**Response (Missing password for Update - 400):**
+**Response (Missing password - 400):**
 
 ```json
 {
-  "error": "'password' is required to update the canonical backup wallet."
+  "error": "'password' is required."
 }
 ```
 
