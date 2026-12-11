@@ -19,6 +19,7 @@
 
 """Constants."""
 
+import re
 from pathlib import Path
 
 from web3 import Web3
@@ -121,6 +122,10 @@ MECH_ACTIVITY_CHECKER_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/a
 SERVICE_REGISTRY_TOKEN_UTILITY_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/open-autonomy/refs/tags/v0.18.4/packages/valory/contracts/service_registry_token_utility/build/ServiceRegistryTokenUtility.json"  # nosec
 MECH_AGENT_FACTORY_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/autonolas-marketplace/main/abis/0.8.25/AgentFactory.json"
 NO_STAKING_PROGRAM_ID = "no_staking"
+# GitHub owners whose agent releases are accepted in a service template.
+AGENT_RELEASE_PUBLISHERS = frozenset({"valory-xyz"})
+# A release's repository name and tag are single path segments of plain characters.
+AGENT_RELEASE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 DEPLOYMENT_START_TRIES_NUM = 3
 IPFS_CHECK_URL = "https://gateway.autonolas.tech/ipfs/bafybeigcllaxn4ycjjvika3zd6eicksuriez2wtg67gx7pamhcazl3tv54/echo/README.md"
