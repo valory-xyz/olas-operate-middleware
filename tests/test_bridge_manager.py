@@ -463,6 +463,68 @@ class TestBridgeManagerRaiseIfInvalid:
                 requests_params
             )  # pylint: disable=protected-access
 
+    @staticmethod
+    def _bridge_params(to_address: t.Optional[str]) -> t.List[t.Dict]:
+        return [
+            {
+                "from": {
+                    "chain": "gnosis",
+                    "address": "0x" + "1" * 40,
+                    "token": "0x" + "0" * 40,
+                },
+                "to": {
+                    "chain": "base",
+                    "address": to_address,
+                    "token": "0x" + "0" * 40,
+                    "amount": 100,
+                },
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        "to_address",
+        [
+            pytest.param("0x" + "f" * 40, id="other-address"),
+            pytest.param("0x" + "2" * 40, id="safe-on-another-chain"),
+            pytest.param(None, id="missing"),
+        ],
+    )
+    def test_raises_for_destination_outside_own_wallets(
+        self, tmp_path: Path, to_address: t.Optional[str]
+    ) -> None:
+        """The destination must be the Master EOA or Master Safe on the destination chain."""
+        manager = _make_bridge_manager(tmp_path)
+        mock_wallet = MagicMock()
+        mock_wallet.address = "0x" + "1" * 40
+        mock_wallet.safes = {Chain.GNOSIS: "0x" + "2" * 40}
+        manager.wallet_manager.load.return_value = mock_wallet
+
+        with pytest.raises(ValueError, match="'to' address"):
+            manager._raise_if_invalid(  # pylint: disable=protected-access
+                self._bridge_params(to_address)
+            )
+
+    @pytest.mark.parametrize(
+        "to_address",
+        [
+            pytest.param("0x" + "1" * 40, id="master-eoa"),
+            pytest.param("0x" + "3" * 40, id="master-safe-on-destination"),
+        ],
+    )
+    def test_accepts_destination_in_own_wallets(
+        self, tmp_path: Path, to_address: str
+    ) -> None:
+        """Bridging into the Master EOA or the destination chain's Master Safe is allowed."""
+        manager = _make_bridge_manager(tmp_path)
+        mock_wallet = MagicMock()
+        mock_wallet.address = "0x" + "1" * 40
+        mock_wallet.safes = {Chain.GNOSIS: "0x" + "2" * 40, Chain.BASE: "0x" + "3" * 40}
+        manager.wallet_manager.load.return_value = mock_wallet
+
+        manager._raise_if_invalid(  # pylint: disable=protected-access
+            self._bridge_params(to_address)
+        )
+
 
 # ---------------------------------------------------------------------------
 # TestBridgeManagerExecuteBundle

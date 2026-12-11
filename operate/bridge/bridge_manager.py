@@ -434,6 +434,16 @@ class BridgeManager:
                     f"Invalid input: 'from' address {from_address} does not match Master EOA nor Master Safe on chain {Chain(from_chain).name}."
                 )
 
+            to_chain = params["to"]["chain"]
+            to_address = params["to"]["address"]
+            to_wallet = self.wallet_manager.load(Chain(to_chain).ledger_type)
+            if to_address is None or not (
+                to_address in (to_wallet.address, to_wallet.safes.get(Chain(to_chain)))
+            ):
+                raise ValueError(
+                    f"Invalid input: 'to' address {to_address} does not match Master EOA nor Master Safe on chain {Chain(to_chain).name}."
+                )
+
     def bridge_refill_requirements(
         self, requests_params: t.List[t.Dict], force_update: bool = False
     ) -> t.Dict:

@@ -2864,7 +2864,7 @@ Get bridge refill requirements for cross-chain transactions.
       },
       "to": {
         "chain": "gnosis",
-        "address": "0x...",
+        "address": "0x<Master EOA or Master Safe>",
         "token": "0x0000000000000000000000000000000000000000",
         "amount": "1000000000000000000"
       }
@@ -2874,7 +2874,7 @@ Get bridge refill requirements for cross-chain transactions.
 }
 ```
 
-`from.address` must be the Master EOA or the Master Safe on `from.chain`.
+`from.address` must be the Master EOA or the Master Safe on `from.chain`, and `to.address` the Master EOA or the Master Safe on `to.chain`.
 
 **Response (Success - 200):**
 
