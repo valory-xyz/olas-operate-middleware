@@ -2169,105 +2169,16 @@ class TestServiceRoutes:
 
 
 class TestWithdrawAndTerminateRoutes:
-    """Cover _withdraw_onchain and _terminate_and_withdraw routes."""
+    """Cover the service withdraw routes."""
 
-    def test_withdraw_onchain_not_logged_in(self) -> None:
-        """Cover line 1349."""
+    def test_onchain_withdraw_route_is_not_served(self) -> None:
+        """The deprecated on-chain withdraw route is not served."""
         m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_withdraw_onchain_not_found(self) -> None:
-        """Cover line 1354."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
                 resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
             assert resp.status_code == HTTPStatus.NOT_FOUND
-
-    def test_withdraw_onchain_missing_address(self) -> None:
-        """Cover lines 1357-1362: withdrawal_address missing."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_withdraw_onchain_success(self) -> None:
-        """Cover lines 1364-1414: full withdraw flow."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.home_chain = "gnosis"
-        svc.chain_configs = {"gnosis": MagicMock()}
-        svc.chain_configs["gnosis"].ledger_config.rpc = "http://localhost"
-        m.service_manager.return_value.load.return_value = svc
-        wallet_mock = MagicMock()
-        wallet_mock.address = "0xeoa"
-        wallet_mock.safes = {Chain.GNOSIS: "0xsafe"}
-        m.wallet_manager.load.return_value = wallet_mock
-        m.service_manager.return_value.wallet_manager = m.wallet_manager
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_withdraw_onchain_exception(self) -> None:
-        """Cover lines 1407-1412: exception in withdraw → INTERNAL_SERVER_ERROR."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        m.service_manager.return_value.load.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_withdraw_onchain_insufficient_funds(self) -> None:
-        """_withdraw_onchain returns structured 400 on InsufficientFundsException."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.chain_configs = {"gnosis": MagicMock()}
-        svc.home_chain = "gnosis"
-        m.service_manager.return_value.load.return_value = svc
-        m.service_manager.return_value.terminate_service_on_chain_from_safe.side_effect = InsufficientFundsException(
-            "no gas for gnosis", chain="gnosis"
-        )
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-            body = resp.json()
-            assert body["error_code"] == "INSUFFICIENT_SIGNER_GAS"
-            assert body["chain"] == "gnosis"
-            assert body["prefill_amount_wei"] == str(
-                DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS]
-            )
 
     def test_terminate_and_withdraw_not_logged_in(self) -> None:
         """Cover line 1421."""
