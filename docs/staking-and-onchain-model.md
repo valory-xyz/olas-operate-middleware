@@ -119,7 +119,8 @@ This is why the middleware includes dedicated claim, terminate, unstake, and res
 
 ## Retired staking programs
 
-`RETIRED_STAKING_PROGRAMS` in `operate/ledger/profiles.py` lists the programs Pearl no longer stakes on. The frontend must mark the same programs retired.
+`RETIRED_STAKING_PROGRAMS` in `operate/ledger/profiles.py` lists the programs Pearl no longer stakes on. The Pearl app's CI fails when a program both it and this list know is retired on one side only, checked against the middleware version the app pins.
+- Quickstart keeps retired ids in `QS_STAKING_PROGRAMS` so existing configs still load; its staking menu leaves them out, and a run of a service staked in one is refused with a hint to run `operate reset-staking`.
 - The funding job checks every service once right after login, then every `RETIRED_STAKING_CHECK_INTERVAL_SECONDS` (`operate/services/funding_manager.py`). A service whose current on-chain program is retired is unstaked once it has been staked for the program's minimum staking period, even when the reward pool is empty. The unstake claims first and swaps no owners. A running deployment is not stopped.
 - An unstake that fails, for example for lack of gas, is logged and retried on the next check. A check that finds the chain's transaction lock held skips that service until the next check.
 - A staked deploy is refused with `RetiredStakingProgramError` (HTTP 409) before any transaction when its current on-chain program or its target is retired, by id or contract address. A `no_staking` target is never refused: the deploy starts the agent without re-registering it, and unstakes it once its minimum staking period is over. A service on a retired program switches once the funding job has unstaked it, with its next deploy on a live target.

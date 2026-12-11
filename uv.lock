@@ -1846,7 +1846,7 @@ wheels = [
 
 [[package]]
 name = "olas-operate-middleware"
-version = "0.15.62"
+version = "0.15.63"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

@@ -48,11 +48,9 @@ from operate.quickstart.reset_password import reset_password
 from operate.quickstart.reset_staking import reset_staking
 from operate.quickstart.run_service import (
     CUSTOM_PROGRAM_ID,
-    DEPRECATED_QS_STAKING_PROGRAMS,
     QS_STAKING_PROGRAMS,
     _ask_funds_from_requirements,
     _deploy_onchain_or_exit,
-    _deprecated_program_warning,
     _maybe_create_master_eoa,
     _refuse_retired_or_exit,
     _staking_menu_program_ids,
@@ -395,37 +393,6 @@ class TestQuickstartConfigFromJson:
 # ============================================================
 # Tests for operate/quickstart/run_service.py
 # ============================================================
-
-
-class TestDeprecatedProgramWarning:
-    """Tests for _deprecated_program_warning."""
-
-    def test_not_deprecated_returns_true(self) -> None:
-        """Non-deprecated program returns True without prompting."""
-        result = _deprecated_program_warning("optimus_alpha_2")
-        assert result is True
-
-    @patch("operate.quickstart.run_service.ask_yes_or_no", return_value=True)
-    @patch("operate.quickstart.run_service.print_box")
-    def test_deprecated_user_proceeds(
-        self, mock_box: MagicMock, mock_ask: MagicMock
-    ) -> None:
-        """Deprecated program with user agreeing returns True."""
-        deprecated_id = next(iter(DEPRECATED_QS_STAKING_PROGRAMS))
-        result = _deprecated_program_warning(deprecated_id)
-        assert result is True
-        mock_box.assert_called_once()
-        mock_ask.assert_called_once()
-
-    @patch("operate.quickstart.run_service.ask_yes_or_no", return_value=False)
-    @patch("operate.quickstart.run_service.print_box")
-    def test_deprecated_user_declines(
-        self, mock_box: MagicMock, mock_ask: MagicMock
-    ) -> None:
-        """Deprecated program with user declining returns False."""
-        deprecated_id = next(iter(DEPRECATED_QS_STAKING_PROGRAMS))
-        result = _deprecated_program_warning(deprecated_id)
-        assert result is False
 
 
 class TestAskConfirmPassword:
@@ -872,13 +839,17 @@ class TestMaybeCreateMasterEoa:
 class TestRefuseRetiredOrExit:
     """Tests for _refuse_retired_or_exit, run before any funding."""
 
+    @pytest.mark.parametrize(
+        "program_id",
+        ["quickstart_beta_expert_2", "agents_fun_1", "modius_alpha_2"],
+    )
     def test_retired_program_exits_1_naming_it(
-        self, capsys: pytest.CaptureFixture
+        self, program_id: str, capsys: pytest.CaptureFixture
     ) -> None:
         """A retired program ends the quickstart with the fix to run."""
         manager = MagicMock()
         manager.refuse_retired_staking_programs.side_effect = (
-            RetiredStakingProgramError(staking_program_id="optimus_alpha_2")
+            RetiredStakingProgramError(staking_program_id=program_id)
         )
 
         with pytest.raises(SystemExit) as exc_info:
@@ -886,7 +857,7 @@ class TestRefuseRetiredOrExit:
 
         assert exc_info.value.code == 1
         out = capsys.readouterr().out
-        assert "Staking program optimus_alpha_2 is retired." in out
+        assert f"Staking program {program_id} is retired." in out
         assert "operate reset-staking" in out
         manager.refuse_retired_staking_programs.assert_called_once_with(
             service_config_id="sc-1"
@@ -954,7 +925,11 @@ class TestRunServiceRefusesBeforeFunding:
 
 
 # Their only programs are retired and no live one replaces them yet.
-_NO_LIVE_PROGRAM = {(Chain.MODE, "modius")}
+_NO_LIVE_PROGRAM = {
+    (Chain.MODE, "modius"),
+    (Chain.GNOSIS, "trader"),
+    (Chain.BASE, "memeooorr"),
+}
 
 
 class TestStakingMenuProgramIds:
