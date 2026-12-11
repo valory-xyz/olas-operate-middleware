@@ -1114,6 +1114,24 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
+    def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
+        """Return an error response unless the request carries the account password.
+
+        Safe owner changes are confirmed with the account password.
+        """
+        password = data.get("password") if isinstance(data, dict) else None
+        if not password:
+            return JSONResponse(
+                content={"error": "'password' is required."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        if not operate.user_account.is_valid(password=password):
+            return JSONResponse(
+                content={"error": MSG_INVALID_PASSWORD},
+                status_code=HTTPStatus.UNAUTHORIZED,
+            )
+        return None
+
     @app.post("/api/wallet/safe")
     async def _create_safe(  # pylint: disable=too-many-return-statements
         request: Request,
@@ -1186,8 +1204,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         chain_value = data["chain"]
         manager = operate.wallet_manager
 
+        error = _password_error(data)
+        if error is not None:
+            return error
+
         if chain_value == "all":
-            # Bulk path: Add (first time, no password) or Update (canonical set, password required).
             backup_owner_raw = data.get("backup_owner")
             if not backup_owner_raw:
                 return JSONResponse(
@@ -1197,7 +1218,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                     status_code=HTTPStatus.BAD_REQUEST,
                 )
 
-            # Load wallet first so we can determine whether this is Add or Update.
             if not manager.exists(ledger_type=LedgerType.ETHEREUM):
                 return JSONResponse(
                     content={"error": "No Master EOA found."},
@@ -1205,22 +1225,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
 
             wallet = manager.load(ledger_type=LedgerType.ETHEREUM)
-
-            # Password is only required for Update (canonical already set).
-            if wallet.canonical_backup_owner is not None:
-                password = data.get("password")
-                if not password:
-                    return JSONResponse(
-                        content={
-                            "error": "'password' is required to update the canonical backup wallet."
-                        },
-                        status_code=HTTPStatus.BAD_REQUEST,
-                    )
-                if not operate.user_account.is_valid(password=password):
-                    return JSONResponse(
-                        content={"error": MSG_INVALID_PASSWORD},
-                        status_code=HTTPStatus.UNAUTHORIZED,
-                    )
 
             # Use web3 from any chain ledger api to checksum the address.
             sample_chain = next(iter(wallet.safes)) if wallet.safes else None

@@ -1185,8 +1185,12 @@ class TestUpdateSafeRoute:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
+                )
             assert resp.status_code == HTTPStatus.BAD_REQUEST
+            assert resp.json() == {"error": "No Master EOA found for this chain."}
 
     def test_update_backup_owner_success(self) -> None:
         """Update backup owner success."""
@@ -1204,7 +1208,11 @@ class TestUpdateSafeRoute:
             with TestClient(app) as c:
                 resp = c.put(
                     "/api/wallet/safe",
-                    json={"chain": "gnosis", "backup_owner": "0xbackup"},
+                    json={
+                        "chain": "gnosis",
+                        "backup_owner": "0xbackup",
+                        "password": _TEST_PW_CORRECT,
+                    },
                 )
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["backup_owner_updated"] is True
@@ -1221,7 +1229,10 @@ class TestUpdateSafeRoute:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
+                )
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["backup_owner_updated"] is False
 
@@ -3390,33 +3401,10 @@ class TestPutSafeAllChains:
     """Tests for PUT /api/wallet/safe with chain='all'."""
 
     def test_put_safe_all_chains_add_success(self) -> None:
-        """Add (canonical not set): succeeds without a password."""
+        """Add (canonical not set) with the password succeeds."""
         m = _make_mock_operate_with_wallet()
         wallet_mock = m.wallet_manager.load.return_value
         # Simulate checksum returning the same address
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
-        )
-        wallet_mock.canonical_backup_owner = None  # not yet set
-
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
-                # Add flow: no password sent
-                resp = c.put(
-                    "/api/wallet/safe",
-                    json={"chain": "all", "backup_owner": BACKUP_ADDR},
-                )
-        assert resp.status_code == HTTPStatus.OK
-        body = resp.json()
-        assert body["canonical_backup_owner"] == BACKUP_ADDR
-        assert "results" in body
-        assert "all_succeeded" in body
-
-    def test_put_safe_all_chains_add_with_password_also_succeeds(self) -> None:
-        """Add flow optionally accepts a password without erroring."""
-        m = _make_mock_operate_with_wallet()
-        wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
             BACKUP_ADDR
         )
@@ -3430,10 +3418,29 @@ class TestPutSafeAllChains:
                     json={
                         "chain": "all",
                         "backup_owner": BACKUP_ADDR,
-                        "password": "pass",  # nosec — extra field; ignored for Add
+                        "password": _TEST_PW_CORRECT,
                     },
                 )
         assert resp.status_code == HTTPStatus.OK
+        body = resp.json()
+        assert body["canonical_backup_owner"] == BACKUP_ADDR
+        assert "results" in body
+        assert "all_succeeded" in body
+
+    def test_put_safe_all_chains_add_requires_password(self) -> None:
+        """Add (canonical not set): a missing password returns 400 and changes nothing."""
+        m = _make_mock_operate_with_wallet()
+        wallet_mock = m.wallet_manager.load.return_value
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app, raise_server_exceptions=False) as c:
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "all", "backup_owner": BACKUP_ADDR},
+                )
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        wallet_mock.update_backup_owner.assert_not_called()
+        wallet_mock.store.assert_not_called()
 
     def test_put_safe_all_chains_update_requires_password(self) -> None:
         """Update (canonical already set): missing password returns 400."""
@@ -3527,7 +3534,11 @@ class TestPutSafeAllChains:
             with TestClient(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
-                    json={"chain": "gnosis", "backup_owner": BACKUP_ADDR},
+                    json={
+                        "chain": "gnosis",
+                        "backup_owner": BACKUP_ADDR,
+                        "password": _TEST_PW_CORRECT,
+                    },
                 )
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -4626,3 +4637,66 @@ class TestChatRoute:
         assert resp.status_code == HTTPStatus.CONFLICT
         assert resp.content == b""
         assert "content-type" not in resp.headers
+
+
+OWNER_CHANGE_REQUESTS = [
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "gnosis", "backup_owner": BACKUP_ADDR},
+        id="single-chain-set-backup-owner",
+    ),
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "gnosis"},
+        id="single-chain-remove-backup-owner",
+    ),
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "all", "backup_owner": BACKUP_ADDR},
+        id="all-chains-set-backup-owner",
+    ),
+]
+
+
+class TestOwnerChangesRequirePassword:
+    """Backup owner changes are confirmed with the account password."""
+
+    @staticmethod
+    def _assert_nothing_changed(m: MagicMock) -> None:
+        wallet_mock = m.wallet_manager.load.return_value
+        wallet_mock.update_backup_owner.assert_not_called()
+        wallet_mock.store.assert_not_called()
+
+    @pytest.mark.parametrize(("method", "path", "body"), OWNER_CHANGE_REQUESTS)
+    @pytest.mark.parametrize(
+        ("password", "is_valid", "expected_status"),
+        [
+            pytest.param(None, True, HTTPStatus.BAD_REQUEST, id="missing"),
+            pytest.param("", True, HTTPStatus.BAD_REQUEST, id="empty"),
+            pytest.param("wrong", False, HTTPStatus.UNAUTHORIZED, id="wrong"),
+        ],
+    )
+    def test_refused_without_valid_password(  # pylint: disable=too-many-arguments
+        self,
+        method: str,
+        path: str,
+        body: dict,
+        password: Optional[str],
+        is_valid: bool,
+        expected_status: HTTPStatus,
+    ) -> None:
+        """A missing, empty or wrong password is refused before any owner change."""
+        m = _make_mock_operate_with_wallet()
+        m.user_account.is_valid.return_value = is_valid
+        request_body = dict(body)
+        if password is not None:
+            request_body["password"] = password
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app, raise_server_exceptions=False) as c:
+                resp = getattr(c, method)(path, json=request_body)
+        assert resp.status_code == expected_status
+        self._assert_nothing_changed(m)
