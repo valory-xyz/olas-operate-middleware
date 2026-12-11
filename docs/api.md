@@ -2556,59 +2556,6 @@ Stop a running service deployment locally.
 }
 ```
 
-### `[DEPRECATED] POST /api/v2/service/{service_config_id}/onchain/withdraw`
-
-Withdraw all funds from a service and terminate it on-chain. This includes terminating the service on-chain and draining both the Master Safe and master signer.
-
-**Request Body:**
-
-```json
-{
-  "withdrawal_address": "0x..."
-}
-```
-
-**Response (Success - 200):**
-
-```json
-{
-  "error": null,
-  "message": "Withdrawal successful"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Missing withdrawal address - 400):**
-
-```json
-{
-  "error": "'withdrawal_address' is required"
-}
-```
-
-**Response (Withdrawal failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs."
-}
-```
-
 ### `POST /api/v2/service/{service_config_id}/terminate_and_withdraw`
 
 Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe.
