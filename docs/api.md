@@ -2046,6 +2046,8 @@ Get service refill requirements.
 
 Create a new service.
 
+`agent_release` must name a supported agent release (published by `valory-xyz`); otherwise the response is a `400`.
+
 **Request Body:**
 
 ```json
@@ -2200,6 +2202,8 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 ### `PUT /api/v2/service/{service_config_id}` <br /> `PATCH /api/v2/service/{service_config_id}`
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
+
+If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`); otherwise the response is a `400`.
 
 **Request Body:**
 

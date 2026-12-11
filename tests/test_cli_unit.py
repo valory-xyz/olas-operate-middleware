@@ -82,6 +82,13 @@ _TEST_PW_OLDPASS123 = "old" + "pass" + "123"
 _TEST_PW_NEWPASS456 = "new" + "pass" + "456"
 _TEST_PW_CORRECT = "corr" + "ect"
 
+VALORY_TEMPLATE = {
+    "name": "test",
+    "agent_release": {
+        "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.1.0"}
+    },
+}
+
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -1852,7 +1859,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.OK
 
     def test_create_service_package_download_failure(self) -> None:
@@ -1864,7 +1871,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.BAD_GATEWAY
             body = resp.json()
             assert body["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
@@ -1879,7 +1886,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             assert resp.json() == {"error": "bad template"}
 
@@ -4700,3 +4707,134 @@ class TestOwnerChangesRequirePassword:
                 resp = getattr(c, method)(path, json=request_body)
         assert resp.status_code == expected_status
         self._assert_nothing_changed(m)
+
+
+def _release(
+    owner: Any = "valory-xyz", name: Any = "trader", version: Any = "v0.1.22-trader"
+) -> dict:
+    """Return a service template whose agent release names the given repository."""
+    return {
+        "agent_release": {
+            "repository": {"owner": owner, "name": name, "version": version}
+        }
+    }
+
+
+class TestAgentReleasePublisher:
+    """Service templates may only name agent releases from a known publisher."""
+
+    @staticmethod
+    def _operate() -> MagicMock:
+        m = _make_mock_operate()
+        m.password = "pass"  # nosec B105
+        m.service_manager.return_value.exists.return_value = True
+        m.service_manager.return_value.create.return_value.json = {"ok": True}
+        m.service_manager.return_value.update.return_value.json = {"ok": True}
+        return m
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release("someone-else"), id="other-owner"),
+            pytest.param(_release("valory-xyz-fork"), id="lookalike-owner"),
+            pytest.param(_release(""), id="empty-owner"),
+            pytest.param(_release(None), id="null-owner"),
+            pytest.param(_release(["valory-xyz"]), id="non-string-owner"),
+            pytest.param(
+                {"agent_release": {"repository": "valory-xyz"}}, id="bad-repo"
+            ),
+            pytest.param({"agent_release": None}, id="null-release"),
+            pytest.param({"name": "no-release"}, id="missing-release"),
+            pytest.param(_release(name="../other/repo"), id="name-traversal"),
+            pytest.param(_release(name=".."), id="name-dot-dot"),
+            pytest.param(_release(name="trader/x"), id="name-slash"),
+            pytest.param(_release(name="%2e%2e"), id="name-encoded"),
+            pytest.param(_release(name=""), id="name-empty"),
+            pytest.param(_release(name=None), id="name-null"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-traversal",
+            ),
+            pytest.param(_release(version=".hidden"), id="version-leading-dot"),
+            pytest.param(_release(version="v1 "), id="version-space"),
+            pytest.param(_release(version=1), id="version-non-string"),
+        ],
+    )
+    def test_create_refuses_unknown_publisher(self, template: dict) -> None:
+        """Create refuses a template without a known publisher and creates nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    def test_create_refuses_non_object_template(self) -> None:
+        """A template that is not a JSON object is refused."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=["valory-xyz"])
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release("someone-else"), id="other-owner"),
+            pytest.param({"agent_release": None}, id="null-release"),
+            pytest.param(_release(name="../other/repo"), id="name-traversal"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-traversal",
+            ),
+        ],
+    )
+    def test_update_refuses_unknown_publisher(
+        self, method: str, template: dict
+    ) -> None:
+        """Update refuses a template naming an unknown publisher and changes nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)("/api/v2/service/svc1", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release(), id="valory-xyz"),
+            pytest.param(_release("Valory-XYZ"), id="owner-case"),
+            pytest.param(
+                _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
+            ),
+            pytest.param(_release(name="meme_ooorr", version="v0.1.2-a.b"), id="dots"),
+        ],
+    )
+    def test_create_accepts_known_publisher(self, template: dict) -> None:
+        """A known publisher with a plain repository name and tag is accepted."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.create.assert_called_once()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_without_release_is_accepted(self, method: str) -> None:
+        """An update that does not touch the agent release keeps working."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1", json={"env_variables": {}}
+                )
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.update.assert_called_once()

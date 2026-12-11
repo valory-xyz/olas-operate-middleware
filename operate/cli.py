@@ -57,6 +57,8 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
+    AGENT_RELEASE_PART,
+    AGENT_RELEASE_PUBLISHERS,
     AGENT_RUNNER_PREFIX,
     DEPLOYMENT_DIR,
     FEED_PAGE_LIMIT_DEFAULT,
@@ -1745,12 +1747,51 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
+    def _agent_release_error(
+        template: t.Any, required: bool
+    ) -> t.Optional[JSONResponse]:
+        """Return an error response unless the template's agent release has a known publisher."""
+        if not isinstance(template, dict):
+            return JSONResponse(
+                content={"error": "Service template must be a JSON object."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        if "agent_release" not in template and not required:
+            return None
+        agent_release = template.get("agent_release")
+        repository = (
+            agent_release.get("repository") if isinstance(agent_release, dict) else None
+        )
+        if not isinstance(repository, dict):
+            repository = {}
+        owner, name, version = (
+            repository.get(key) for key in ("owner", "name", "version")
+        )
+        if not (
+            isinstance(owner, str)
+            and owner.lower() in AGENT_RELEASE_PUBLISHERS
+            and all(
+                isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
+                for part in (name, version)
+            )
+        ):
+            return JSONResponse(
+                content={
+                    "error": "'agent_release' must name a supported agent release."
+                },
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        return None
+
     @app.post("/api/v2/service")
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         template = await request.json()
+        error = _agent_release_error(template, required=True)
+        if error is not None:
+            return error
         manager = operate.service_manager()
         try:
             output = manager.create(service_template=template)
@@ -1867,6 +1908,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
+        error = _agent_release_error(template, required=False)
+        if error is not None:
+            return error
         allow_different_service_public_id = template.get(
             "allow_different_service_public_id", False
         )
