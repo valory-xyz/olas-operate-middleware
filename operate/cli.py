@@ -90,6 +90,7 @@ from operate.funding_run.manager import (
     FundingRunNotFoundError,
 )
 from operate.keys import KeysManager
+from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import (
@@ -1783,13 +1784,44 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
         return None
 
+    def _service_rpc_error(template: t.Dict) -> t.Optional[JSONResponse]:
+        """Return an error response unless each chain RPC in the template is that chain's configured RPC."""
+        configurations = template.get("configurations", {})
+        if not isinstance(configurations, dict):
+            return JSONResponse(
+                content={"error": "'configurations' must be a JSON object."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        for chain, config in configurations.items():
+            rpc = config.get("rpc") if isinstance(config, dict) else None
+            if rpc is None or rpc == "":
+                continue
+            try:
+                expected: t.Optional[str] = get_default_rpc(Chain(chain))
+            except (KeyError, ValueError):
+                expected = None
+            if (
+                expected is None
+                or not isinstance(rpc, str)
+                or rpc.rstrip("/") != expected.rstrip("/")
+            ):
+                return JSONResponse(
+                    content={
+                        "error": f"'configurations.{chain}.rpc' must be the RPC configured for that chain."
+                    },
+                    status_code=HTTPStatus.BAD_REQUEST,
+                )
+        return None
+
     @app.post("/api/v2/service")
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         template = await request.json()
-        error = _agent_release_error(template, required=True)
+        error = _agent_release_error(template, required=True) or _service_rpc_error(
+            template
+        )
         if error is not None:
             return error
         manager = operate.service_manager()
@@ -1908,7 +1940,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
-        error = _agent_release_error(template, required=False)
+        error = _agent_release_error(template, required=False) or _service_rpc_error(
+            template
+        )
         if error is not None:
             return error
         allow_different_service_public_id = template.get(

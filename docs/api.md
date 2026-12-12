@@ -1121,7 +1121,7 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 Update safe settings, such as backup owner. Omitting `backup_owner` removes the current one.
 
-`password` is always required: a missing one is a `400`, a wrong one a `401`.
+`password` is required: a missing one is a `400`, a wrong one a `401`.
 
 **Request Body:**
 
@@ -2046,7 +2046,7 @@ Get service refill requirements.
 
 Create a new service.
 
-`agent_release` must name a supported agent release (published by `valory-xyz`); otherwise the response is a `400`.
+`agent_release` must name a supported agent release (published by `valory-xyz`), and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
 **Request Body:**
 
@@ -2203,7 +2203,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
-If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`); otherwise the response is a `400`.
+If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`). Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
 **Request Body:**
 

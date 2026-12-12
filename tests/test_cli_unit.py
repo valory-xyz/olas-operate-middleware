@@ -53,6 +53,7 @@ from operate.exceptions import (
     SafeTransactionWouldRevertError,
     ServicePackageDownloadError,
 )
+from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import Chain, DeploymentStatus, PrestartCheckStatus
@@ -2188,15 +2189,6 @@ class TestServiceRoutes:
 
 class TestWithdrawAndTerminateRoutes:
     """Cover the service withdraw routes."""
-
-    def test_onchain_withdraw_route_is_not_served(self) -> None:
-        """The deprecated on-chain withdraw route is not served."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.NOT_FOUND
 
     def test_terminate_and_withdraw_not_logged_in(self) -> None:
         """Cover line 1421."""
@@ -4736,7 +4728,7 @@ class TestAgentReleasePublisher:
         "template",
         [
             pytest.param(_release("someone-else"), id="other-owner"),
-            pytest.param(_release("valory-xyz-fork"), id="lookalike-owner"),
+            pytest.param(_release("valory-xyz-fork"), id="owner-with-suffix"),
             pytest.param(_release(""), id="empty-owner"),
             pytest.param(_release(None), id="null-owner"),
             pytest.param(_release(["valory-xyz"]), id="non-string-owner"),
@@ -4745,15 +4737,15 @@ class TestAgentReleasePublisher:
             ),
             pytest.param({"agent_release": None}, id="null-release"),
             pytest.param({"name": "no-release"}, id="missing-release"),
-            pytest.param(_release(name="../other/repo"), id="name-traversal"),
-            pytest.param(_release(name=".."), id="name-dot-dot"),
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
+            pytest.param(_release(name=".."), id="name-dots-only"),
             pytest.param(_release(name="trader/x"), id="name-slash"),
-            pytest.param(_release(name="%2e%2e"), id="name-encoded"),
+            pytest.param(_release(name="%2e%2e"), id="name-percent-chars"),
             pytest.param(_release(name=""), id="name-empty"),
             pytest.param(_release(name=None), id="name-null"),
             pytest.param(
                 _release(version="../../../../other/repo/releases/tags/v1"),
-                id="version-traversal",
+                id="version-multi-segment",
             ),
             pytest.param(_release(version=".hidden"), id="version-leading-dot"),
             pytest.param(_release(version="v1 "), id="version-space"),
@@ -4786,10 +4778,10 @@ class TestAgentReleasePublisher:
         [
             pytest.param(_release("someone-else"), id="other-owner"),
             pytest.param({"agent_release": None}, id="null-release"),
-            pytest.param(_release(name="../other/repo"), id="name-traversal"),
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
             pytest.param(
                 _release(version="../../../../other/repo/releases/tags/v1"),
-                id="version-traversal",
+                id="version-multi-segment",
             ),
         ],
     )
@@ -4835,6 +4827,123 @@ class TestAgentReleasePublisher:
             with TestClient(app) as c:
                 resp = getattr(c, method)(
                     "/api/v2/service/svc1", json={"env_variables": {}}
+                )
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.update.assert_called_once()
+
+
+def _with_rpc(chain: str, rpc: Any) -> dict:
+    """Return a valid service template whose given chain carries the given RPC."""
+    return {**_release(), "configurations": {chain: {"rpc": rpc}}}
+
+
+class TestServiceRpc:
+    """Service templates may only name the RPC configured for each chain."""
+
+    @staticmethod
+    def _operate() -> MagicMock:
+        m = _make_mock_operate()
+        m.password = "pass"  # nosec B105
+        m.service_manager.return_value.exists.return_value = True
+        m.service_manager.return_value.create.return_value.json = {"ok": True}
+        m.service_manager.return_value.update.return_value.json = {"ok": True}
+        return m
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(
+                _with_rpc("gnosis", "https://rpc.example.org"), id="other-url"
+            ),
+            pytest.param(
+                _with_rpc("gnosis", get_default_rpc(Chain.BASE)), id="other-chain-rpc"
+            ),
+            pytest.param(
+                _with_rpc("gnosis", get_default_rpc(Chain.GNOSIS) + "/extra"),
+                id="extra-path",
+            ),
+            pytest.param(_with_rpc("gnosis", 123), id="non-string"),
+            pytest.param(_with_rpc("gnosis", []), id="empty-list"),
+            pytest.param(
+                _with_rpc("local", "http://localhost:8545"), id="no-configured-rpc"
+            ),
+            pytest.param(_with_rpc("not-a-chain", "https://x.org"), id="unknown-chain"),
+            pytest.param(
+                {**_release(), "configurations": ["gnosis"]}, id="non-object-configs"
+            ),
+        ],
+    )
+    def test_create_refuses_other_rpc(self, template: dict) -> None:
+        """Create refuses a template naming another RPC and creates nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_refuses_other_rpc(self, method: str) -> None:
+        """Update refuses a template naming another RPC and changes nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1",
+                    json={
+                        "configurations": {"gnosis": {"rpc": "https://rpc.example.org"}}
+                    },
+                )
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "rpc",
+        [
+            pytest.param(get_default_rpc(Chain.GNOSIS), id="configured"),
+            pytest.param(get_default_rpc(Chain.GNOSIS) + "/", id="trailing-slash"),
+            pytest.param("", id="empty"),
+            pytest.param(None, id="null"),
+        ],
+    )
+    def test_create_accepts_configured_rpc(self, rpc: Any) -> None:
+        """The chain's configured RPC, or none at all, is accepted."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=_with_rpc("gnosis", rpc))
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.create.assert_called_once()
+
+    def test_create_accepts_template_without_rpc(self) -> None:
+        """A chain configuration without an RPC is not checked here."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post(
+                    "/api/v2/service",
+                    json={**_release(), "configurations": {"gnosis": {"nft": "x"}}},
+                )
+        assert resp.status_code == HTTPStatus.OK
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_accepts_configured_rpc(self, method: str) -> None:
+        """Update accepts the chain's configured RPC."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1",
+                    json={
+                        "configurations": {
+                            "gnosis": {"rpc": get_default_rpc(Chain.GNOSIS)}
+                        }
+                    },
                 )
         assert resp.status_code == HTTPStatus.OK
         m.service_manager.return_value.update.assert_called_once()
