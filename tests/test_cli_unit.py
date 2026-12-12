@@ -53,6 +53,7 @@ from operate.exceptions import (
     SafeTransactionWouldRevertError,
     ServicePackageDownloadError,
 )
+from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import Chain, DeploymentStatus, PrestartCheckStatus
@@ -81,6 +82,13 @@ _TEST_PW_SHORT_OLD = "ol" + "d"
 _TEST_PW_OLDPASS123 = "old" + "pass" + "123"
 _TEST_PW_NEWPASS456 = "new" + "pass" + "456"
 _TEST_PW_CORRECT = "corr" + "ect"
+
+VALORY_TEMPLATE = {
+    "name": "test",
+    "agent_release": {
+        "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.1.0"}
+    },
+}
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -1185,8 +1193,12 @@ class TestUpdateSafeRoute:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
+                )
             assert resp.status_code == HTTPStatus.BAD_REQUEST
+            assert resp.json() == {"error": "No Master EOA found for this chain."}
 
     def test_update_backup_owner_success(self) -> None:
         """Update backup owner success."""
@@ -1204,7 +1216,11 @@ class TestUpdateSafeRoute:
             with TestClient(app) as c:
                 resp = c.put(
                     "/api/wallet/safe",
-                    json={"chain": "gnosis", "backup_owner": "0xbackup"},
+                    json={
+                        "chain": "gnosis",
+                        "backup_owner": "0xbackup",
+                        "password": _TEST_PW_CORRECT,
+                    },
                 )
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["backup_owner_updated"] is True
@@ -1221,7 +1237,10 @@ class TestUpdateSafeRoute:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
+                )
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["backup_owner_updated"] is False
 
@@ -1841,7 +1860,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.OK
 
     def test_create_service_package_download_failure(self) -> None:
@@ -1853,7 +1872,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.BAD_GATEWAY
             body = resp.json()
             assert body["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
@@ -1868,7 +1887,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app) as c:
-                resp = c.post("/api/v2/service", json={"name": "test"})
+                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             assert resp.json() == {"error": "bad template"}
 
@@ -2169,105 +2188,7 @@ class TestServiceRoutes:
 
 
 class TestWithdrawAndTerminateRoutes:
-    """Cover _withdraw_onchain and _terminate_and_withdraw routes."""
-
-    def test_withdraw_onchain_not_logged_in(self) -> None:
-        """Cover line 1349."""
-        m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_withdraw_onchain_not_found(self) -> None:
-        """Cover line 1354."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = False
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.NOT_FOUND
-
-    def test_withdraw_onchain_missing_address(self) -> None:
-        """Cover lines 1357-1362: withdrawal_address missing."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post("/api/v2/service/svc1/onchain/withdraw", json={})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_withdraw_onchain_success(self) -> None:
-        """Cover lines 1364-1414: full withdraw flow."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.home_chain = "gnosis"
-        svc.chain_configs = {"gnosis": MagicMock()}
-        svc.chain_configs["gnosis"].ledger_config.rpc = "http://localhost"
-        m.service_manager.return_value.load.return_value = svc
-        wallet_mock = MagicMock()
-        wallet_mock.address = "0xeoa"
-        wallet_mock.safes = {Chain.GNOSIS: "0xsafe"}
-        m.wallet_manager.load.return_value = wallet_mock
-        m.service_manager.return_value.wallet_manager = m.wallet_manager
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_withdraw_onchain_exception(self) -> None:
-        """Cover lines 1407-1412: exception in withdraw → INTERNAL_SERVER_ERROR."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        m.service_manager.return_value.load.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_withdraw_onchain_insufficient_funds(self) -> None:
-        """_withdraw_onchain returns structured 400 on InsufficientFundsException."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.chain_configs = {"gnosis": MagicMock()}
-        svc.home_chain = "gnosis"
-        m.service_manager.return_value.load.return_value = svc
-        m.service_manager.return_value.terminate_service_on_chain_from_safe.side_effect = InsufficientFundsException(
-            "no gas for gnosis", chain="gnosis"
-        )
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app) as c:
-                resp = c.post(
-                    "/api/v2/service/svc1/onchain/withdraw",
-                    json={"withdrawal_address": "0xrecipient"},
-                )
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-            body = resp.json()
-            assert body["error_code"] == "INSUFFICIENT_SIGNER_GAS"
-            assert body["chain"] == "gnosis"
-            assert body["prefill_amount_wei"] == str(
-                DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS]
-            )
+    """Cover the service withdraw routes."""
 
     def test_terminate_and_withdraw_not_logged_in(self) -> None:
         """Cover line 1421."""
@@ -3479,33 +3400,10 @@ class TestPutSafeAllChains:
     """Tests for PUT /api/wallet/safe with chain='all'."""
 
     def test_put_safe_all_chains_add_success(self) -> None:
-        """Add (canonical not set): succeeds without a password."""
+        """Add (canonical not set) with the password succeeds."""
         m = _make_mock_operate_with_wallet()
         wallet_mock = m.wallet_manager.load.return_value
         # Simulate checksum returning the same address
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
-        )
-        wallet_mock.canonical_backup_owner = None  # not yet set
-
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
-                # Add flow: no password sent
-                resp = c.put(
-                    "/api/wallet/safe",
-                    json={"chain": "all", "backup_owner": BACKUP_ADDR},
-                )
-        assert resp.status_code == HTTPStatus.OK
-        body = resp.json()
-        assert body["canonical_backup_owner"] == BACKUP_ADDR
-        assert "results" in body
-        assert "all_succeeded" in body
-
-    def test_put_safe_all_chains_add_with_password_also_succeeds(self) -> None:
-        """Add flow optionally accepts a password without erroring."""
-        m = _make_mock_operate_with_wallet()
-        wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
             BACKUP_ADDR
         )
@@ -3519,10 +3417,29 @@ class TestPutSafeAllChains:
                     json={
                         "chain": "all",
                         "backup_owner": BACKUP_ADDR,
-                        "password": "pass",  # nosec — extra field; ignored for Add
+                        "password": _TEST_PW_CORRECT,
                     },
                 )
         assert resp.status_code == HTTPStatus.OK
+        body = resp.json()
+        assert body["canonical_backup_owner"] == BACKUP_ADDR
+        assert "results" in body
+        assert "all_succeeded" in body
+
+    def test_put_safe_all_chains_add_requires_password(self) -> None:
+        """Add (canonical not set): a missing password returns 400 and changes nothing."""
+        m = _make_mock_operate_with_wallet()
+        wallet_mock = m.wallet_manager.load.return_value
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app, raise_server_exceptions=False) as c:
+                resp = c.put(
+                    "/api/wallet/safe",
+                    json={"chain": "all", "backup_owner": BACKUP_ADDR},
+                )
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        wallet_mock.update_backup_owner.assert_not_called()
+        wallet_mock.store.assert_not_called()
 
     def test_put_safe_all_chains_update_requires_password(self) -> None:
         """Update (canonical already set): missing password returns 400."""
@@ -3616,7 +3533,11 @@ class TestPutSafeAllChains:
             with TestClient(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
-                    json={"chain": "gnosis", "backup_owner": BACKUP_ADDR},
+                    json={
+                        "chain": "gnosis",
+                        "backup_owner": BACKUP_ADDR,
+                        "password": _TEST_PW_CORRECT,
+                    },
                 )
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -4715,3 +4636,314 @@ class TestChatRoute:
         assert resp.status_code == HTTPStatus.CONFLICT
         assert resp.content == b""
         assert "content-type" not in resp.headers
+
+
+OWNER_CHANGE_REQUESTS = [
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "gnosis", "backup_owner": BACKUP_ADDR},
+        id="single-chain-set-backup-owner",
+    ),
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "gnosis"},
+        id="single-chain-remove-backup-owner",
+    ),
+    pytest.param(
+        "put",
+        "/api/wallet/safe",
+        {"chain": "all", "backup_owner": BACKUP_ADDR},
+        id="all-chains-set-backup-owner",
+    ),
+]
+
+
+class TestOwnerChangesRequirePassword:
+    """Backup owner changes are confirmed with the account password."""
+
+    @staticmethod
+    def _assert_nothing_changed(m: MagicMock) -> None:
+        wallet_mock = m.wallet_manager.load.return_value
+        wallet_mock.update_backup_owner.assert_not_called()
+        wallet_mock.store.assert_not_called()
+
+    @pytest.mark.parametrize(("method", "path", "body"), OWNER_CHANGE_REQUESTS)
+    @pytest.mark.parametrize(
+        ("password", "is_valid", "expected_status"),
+        [
+            pytest.param(None, True, HTTPStatus.BAD_REQUEST, id="missing"),
+            pytest.param("", True, HTTPStatus.BAD_REQUEST, id="empty"),
+            pytest.param("wrong", False, HTTPStatus.UNAUTHORIZED, id="wrong"),
+        ],
+    )
+    def test_refused_without_valid_password(  # pylint: disable=too-many-arguments
+        self,
+        method: str,
+        path: str,
+        body: dict,
+        password: Optional[str],
+        is_valid: bool,
+        expected_status: HTTPStatus,
+    ) -> None:
+        """A missing, empty or wrong password is refused before any owner change."""
+        m = _make_mock_operate_with_wallet()
+        m.user_account.is_valid.return_value = is_valid
+        request_body = dict(body)
+        if password is not None:
+            request_body["password"] = password
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app, raise_server_exceptions=False) as c:
+                resp = getattr(c, method)(path, json=request_body)
+        assert resp.status_code == expected_status
+        self._assert_nothing_changed(m)
+
+
+def _release(
+    owner: Any = "valory-xyz", name: Any = "trader", version: Any = "v0.1.22-trader"
+) -> dict:
+    """Return a service template whose agent release names the given repository."""
+    return {
+        "agent_release": {
+            "repository": {"owner": owner, "name": name, "version": version}
+        }
+    }
+
+
+class TestAgentReleasePublisher:
+    """Service templates may only name agent releases from a known publisher."""
+
+    @staticmethod
+    def _operate() -> MagicMock:
+        m = _make_mock_operate()
+        m.password = "pass"  # nosec B105
+        m.service_manager.return_value.exists.return_value = True
+        m.service_manager.return_value.create.return_value.json = {"ok": True}
+        m.service_manager.return_value.update.return_value.json = {"ok": True}
+        return m
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release("someone-else"), id="other-owner"),
+            pytest.param(_release("valory-xyz-fork"), id="owner-with-suffix"),
+            pytest.param(_release(""), id="empty-owner"),
+            pytest.param(_release(None), id="null-owner"),
+            pytest.param(_release(["valory-xyz"]), id="non-string-owner"),
+            pytest.param(
+                {"agent_release": {"repository": "valory-xyz"}}, id="bad-repo"
+            ),
+            pytest.param({"agent_release": None}, id="null-release"),
+            pytest.param({"name": "no-release"}, id="missing-release"),
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
+            pytest.param(_release(name=".."), id="name-dots-only"),
+            pytest.param(_release(name="trader/x"), id="name-slash"),
+            pytest.param(_release(name="%2e%2e"), id="name-percent-chars"),
+            pytest.param(_release(name=""), id="name-empty"),
+            pytest.param(_release(name=None), id="name-null"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-multi-segment",
+            ),
+            pytest.param(_release(version=".hidden"), id="version-leading-dot"),
+            pytest.param(_release(version="v1 "), id="version-space"),
+            pytest.param(_release(version=1), id="version-non-string"),
+        ],
+    )
+    def test_create_refuses_unknown_publisher(self, template: dict) -> None:
+        """Create refuses a template without a known publisher and creates nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    def test_create_refuses_non_object_template(self) -> None:
+        """A template that is not a JSON object is refused."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=["valory-xyz"])
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release("someone-else"), id="other-owner"),
+            pytest.param({"agent_release": None}, id="null-release"),
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-multi-segment",
+            ),
+        ],
+    )
+    def test_update_refuses_unknown_publisher(
+        self, method: str, template: dict
+    ) -> None:
+        """Update refuses a template naming an unknown publisher and changes nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)("/api/v2/service/svc1", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release(), id="valory-xyz"),
+            pytest.param(_release("Valory-XYZ"), id="owner-case"),
+            pytest.param(
+                _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
+            ),
+            pytest.param(_release(name="meme_ooorr", version="v0.1.2-a.b"), id="dots"),
+        ],
+    )
+    def test_create_accepts_known_publisher(self, template: dict) -> None:
+        """A known publisher with a plain repository name and tag is accepted."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.create.assert_called_once()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_without_release_is_accepted(self, method: str) -> None:
+        """An update that does not touch the agent release keeps working."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1", json={"env_variables": {}}
+                )
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.update.assert_called_once()
+
+
+def _with_rpc(chain: str, rpc: Any) -> dict:
+    """Return a valid service template whose given chain carries the given RPC."""
+    return {**_release(), "configurations": {chain: {"rpc": rpc}}}
+
+
+class TestServiceRpc:
+    """Service templates may only name the RPC configured for each chain."""
+
+    @staticmethod
+    def _operate() -> MagicMock:
+        m = _make_mock_operate()
+        m.password = "pass"  # nosec B105
+        m.service_manager.return_value.exists.return_value = True
+        m.service_manager.return_value.create.return_value.json = {"ok": True}
+        m.service_manager.return_value.update.return_value.json = {"ok": True}
+        return m
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(
+                _with_rpc("gnosis", "https://rpc.example.org"), id="other-url"
+            ),
+            pytest.param(
+                _with_rpc("gnosis", get_default_rpc(Chain.BASE)), id="other-chain-rpc"
+            ),
+            pytest.param(
+                _with_rpc("gnosis", get_default_rpc(Chain.GNOSIS) + "/extra"),
+                id="extra-path",
+            ),
+            pytest.param(_with_rpc("gnosis", 123), id="non-string"),
+            pytest.param(_with_rpc("gnosis", []), id="empty-list"),
+            pytest.param(
+                _with_rpc("local", "http://localhost:8545"), id="no-configured-rpc"
+            ),
+            pytest.param(_with_rpc("not-a-chain", "https://x.org"), id="unknown-chain"),
+            pytest.param(
+                {**_release(), "configurations": ["gnosis"]}, id="non-object-configs"
+            ),
+        ],
+    )
+    def test_create_refuses_other_rpc(self, template: dict) -> None:
+        """Create refuses a template naming another RPC and creates nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=template)
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.create.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_refuses_other_rpc(self, method: str) -> None:
+        """Update refuses a template naming another RPC and changes nothing."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1",
+                    json={
+                        "configurations": {"gnosis": {"rpc": "https://rpc.example.org"}}
+                    },
+                )
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        m.service_manager.return_value.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "rpc",
+        [
+            pytest.param(get_default_rpc(Chain.GNOSIS), id="configured"),
+            pytest.param(get_default_rpc(Chain.GNOSIS) + "/", id="trailing-slash"),
+            pytest.param("", id="empty"),
+            pytest.param(None, id="null"),
+        ],
+    )
+    def test_create_accepts_configured_rpc(self, rpc: Any) -> None:
+        """The chain's configured RPC, or none at all, is accepted."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post("/api/v2/service", json=_with_rpc("gnosis", rpc))
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.create.assert_called_once()
+
+    def test_create_accepts_template_without_rpc(self) -> None:
+        """A chain configuration without an RPC is not checked here."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = c.post(
+                    "/api/v2/service",
+                    json={**_release(), "configurations": {"gnosis": {"nft": "x"}}},
+                )
+        assert resp.status_code == HTTPStatus.OK
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_accepts_configured_rpc(self, method: str) -> None:
+        """Update accepts the chain's configured RPC."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app) as c:
+                resp = getattr(c, method)(
+                    "/api/v2/service/svc1",
+                    json={
+                        "configurations": {
+                            "gnosis": {"rpc": get_default_rpc(Chain.GNOSIS)}
+                        }
+                    },
+                )
+        assert resp.status_code == HTTPStatus.OK
+        m.service_manager.return_value.update.assert_called_once()

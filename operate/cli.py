@@ -57,6 +57,8 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
+    AGENT_RELEASE_PART,
+    AGENT_RELEASE_PUBLISHERS,
     AGENT_RUNNER_PREFIX,
     DEPLOYMENT_DIR,
     FEED_PAGE_LIMIT_DEFAULT,
@@ -88,6 +90,7 @@ from operate.funding_run.manager import (
     FundingRunNotFoundError,
 )
 from operate.keys import KeysManager
+from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import (
@@ -1114,6 +1117,24 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
+    def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
+        """Return an error response unless the request carries the account password.
+
+        Safe owner changes are confirmed with the account password.
+        """
+        password = data.get("password") if isinstance(data, dict) else None
+        if not password:
+            return JSONResponse(
+                content={"error": "'password' is required."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        if not operate.user_account.is_valid(password=password):
+            return JSONResponse(
+                content={"error": MSG_INVALID_PASSWORD},
+                status_code=HTTPStatus.UNAUTHORIZED,
+            )
+        return None
+
     @app.post("/api/wallet/safe")
     async def _create_safe(  # pylint: disable=too-many-return-statements
         request: Request,
@@ -1186,8 +1207,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         chain_value = data["chain"]
         manager = operate.wallet_manager
 
+        error = _password_error(data)
+        if error is not None:
+            return error
+
         if chain_value == "all":
-            # Bulk path: Add (first time, no password) or Update (canonical set, password required).
             backup_owner_raw = data.get("backup_owner")
             if not backup_owner_raw:
                 return JSONResponse(
@@ -1197,7 +1221,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                     status_code=HTTPStatus.BAD_REQUEST,
                 )
 
-            # Load wallet first so we can determine whether this is Add or Update.
             if not manager.exists(ledger_type=LedgerType.ETHEREUM):
                 return JSONResponse(
                     content={"error": "No Master EOA found."},
@@ -1205,22 +1228,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
 
             wallet = manager.load(ledger_type=LedgerType.ETHEREUM)
-
-            # Password is only required for Update (canonical already set).
-            if wallet.canonical_backup_owner is not None:
-                password = data.get("password")
-                if not password:
-                    return JSONResponse(
-                        content={
-                            "error": "'password' is required to update the canonical backup wallet."
-                        },
-                        status_code=HTTPStatus.BAD_REQUEST,
-                    )
-                if not operate.user_account.is_valid(password=password):
-                    return JSONResponse(
-                        content={"error": MSG_INVALID_PASSWORD},
-                        status_code=HTTPStatus.UNAUTHORIZED,
-                    )
 
             # Use web3 from any chain ledger api to checksum the address.
             sample_chain = next(iter(wallet.safes)) if wallet.safes else None
@@ -1741,12 +1748,82 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
+    def _agent_release_error(
+        template: t.Any, required: bool
+    ) -> t.Optional[JSONResponse]:
+        """Return an error response unless the template's agent release has a known publisher."""
+        if not isinstance(template, dict):
+            return JSONResponse(
+                content={"error": "Service template must be a JSON object."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        if "agent_release" not in template and not required:
+            return None
+        agent_release = template.get("agent_release")
+        repository = (
+            agent_release.get("repository") if isinstance(agent_release, dict) else None
+        )
+        if not isinstance(repository, dict):
+            repository = {}
+        owner, name, version = (
+            repository.get(key) for key in ("owner", "name", "version")
+        )
+        if not (
+            isinstance(owner, str)
+            and owner.lower() in AGENT_RELEASE_PUBLISHERS
+            and all(
+                isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
+                for part in (name, version)
+            )
+        ):
+            return JSONResponse(
+                content={
+                    "error": "'agent_release' must name a supported agent release."
+                },
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        return None
+
+    def _service_rpc_error(template: t.Dict) -> t.Optional[JSONResponse]:
+        """Return an error response unless each chain RPC in the template is that chain's configured RPC."""
+        configurations = template.get("configurations", {})
+        if not isinstance(configurations, dict):
+            return JSONResponse(
+                content={"error": "'configurations' must be a JSON object."},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        for chain, config in configurations.items():
+            rpc = config.get("rpc") if isinstance(config, dict) else None
+            if rpc is None or rpc == "":
+                continue
+            try:
+                expected: t.Optional[str] = get_default_rpc(Chain(chain))
+            except (KeyError, ValueError):
+                expected = None
+            if (
+                expected is None
+                or not isinstance(rpc, str)
+                or rpc.rstrip("/") != expected.rstrip("/")
+            ):
+                return JSONResponse(
+                    content={
+                        "error": f"'configurations.{chain}.rpc' must be the RPC configured for that chain."
+                    },
+                    status_code=HTTPStatus.BAD_REQUEST,
+                )
+        return None
+
     @app.post("/api/v2/service")
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         template = await request.json()
+        error = _agent_release_error(template, required=True) or _service_rpc_error(
+            template
+        )
+        if error is not None:
+            return error
         manager = operate.service_manager()
         try:
             output = manager.create(service_template=template)
@@ -1863,6 +1940,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
+        error = _agent_release_error(template, required=False) or _service_rpc_error(
+            template
+        )
+        if error is not None:
+            return error
         allow_different_service_public_id = template.get(
             "allow_different_service_public_id", False
         )
@@ -1913,92 +1995,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             health_checker.forget_service(service_config_id=safe_id)
         logger.info(f"Cancelling funding job for {service_config_id}")
         return JSONResponse(content=deployment.json)
-
-    # TODO Deprecate
-    @service_router.post("/api/v2/service/{service_config_id}/onchain/withdraw")
-    async def _withdraw_onchain(
-        service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
-        request: Request,
-    ) -> JSONResponse:
-        """Withdraw all the funds from a service."""
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
-        service_manager = operate.service_manager()
-
-        if not service_manager.exists(service_config_id=service_config_id):
-            return service_not_found_error(service_config_id=service_config_id)
-
-        withdrawal_address = (await request.json()).get("withdrawal_address")
-        if withdrawal_address is None:
-            return JSONResponse(
-                content={"error": "'withdrawal_address' is required"},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-
-        try:
-            pause_all_services()
-            service = service_manager.load(service_config_id=service_config_id)
-
-            # terminate the service on chain
-            for chain, chain_config in service.chain_configs.items():
-                service_manager.terminate_service_on_chain_from_safe(
-                    service_config_id=service_config_id,
-                    chain=chain,
-                )
-                service_manager.drain(
-                    service_config_id=service_config_id,
-                    chain_str=chain,
-                    withdrawal_address=withdrawal_address,
-                )
-
-                # drain the Master Safe and master signer for the home chain
-                chain = Chain(service.home_chain)
-                master_wallet = service_manager.wallet_manager.load(
-                    ledger_type=chain.ledger_type
-                )
-
-                # drain the Master Safe
-                logger.info(
-                    f"Draining the Master Safe {master_wallet.safes[chain]} on chain {chain.value} (withdrawal address {withdrawal_address})."
-                )
-                master_wallet.drain(
-                    withdrawal_address=withdrawal_address,
-                    chain=chain,
-                    from_safe=True,
-                    rpc=chain_config.ledger_config.rpc,
-                )
-
-                # drain the master signer
-                logger.info(
-                    f"Draining the Master Signer {master_wallet.address} on chain {chain.value} (withdrawal address {withdrawal_address})."
-                )
-                master_wallet.drain(
-                    withdrawal_address=withdrawal_address,
-                    chain=chain,
-                    from_safe=False,
-                    rpc=chain_config.ledger_config.rpc,
-                )
-        except InsufficientFundsException as e:
-            logger.error(
-                f"Withdrawal failed. Insufficient funds: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to withdraw funds due to insufficient funds.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"Withdrawal failed: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                content={"error": "Failed to withdraw funds. Please check the logs."},
-            )
-
-        return JSONResponse(content={"error": None, "message": "Withdrawal successful"})
 
     @service_router.post("/api/v2/service/{service_config_id}/terminate_and_withdraw")
     async def _terminate_and_withdraw(

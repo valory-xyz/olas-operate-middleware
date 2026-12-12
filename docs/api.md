@@ -1119,14 +1119,17 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 ### `PUT /api/wallet/safe`
 
-Update safe settings, such as backup owner.
+Update safe settings, such as backup owner. Omitting `backup_owner` removes the current one.
+
+`password` is required: a missing one is a `400`, a wrong one a `401`.
 
 **Request Body:**
 
 ```json
 {
   "chain": "gnosis",
-  "backup_owner": "0x..."
+  "backup_owner": "0x...",
+  "password": "your_password"
 }
 ```
 
@@ -1201,23 +1204,9 @@ Update safe settings, such as backup owner.
 #### Bulk path: `chain: "all"`
 
 When `chain` is `"all"` the call sets the **canonical backup owner** across every chain
-where the Master Safe exists.  Two sub-cases apply:
+where the Master Safe exists. `password` is required.
 
-| Sub-case | When | Password required? |
-|----------|------|--------------------|
-| **Add** | `canonical_backup_owner` is `null` (first time) | No |
-| **Update** | `canonical_backup_owner` is already set | Yes |
-
-**Request Body (Add — first time, no password):**
-
-```json
-{
-  "chain": "all",
-  "backup_owner": "0xNewBackupAddress"
-}
-```
-
-**Request Body (Update — canonical already set, password required):**
+**Request Body:**
 
 ```json
 {
@@ -1244,11 +1233,11 @@ where the Master Safe exists.  Two sub-cases apply:
 }
 ```
 
-**Response (Missing password for Update - 400):**
+**Response (Missing password - 400):**
 
 ```json
 {
-  "error": "'password' is required to update the canonical backup wallet."
+  "error": "'password' is required."
 }
 ```
 
@@ -2057,6 +2046,8 @@ Get service refill requirements.
 
 Create a new service.
 
+`agent_release` must name a supported agent release (published by `valory-xyz`), and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
+
 **Request Body:**
 
 ```json
@@ -2211,6 +2202,8 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 ### `PUT /api/v2/service/{service_config_id}` <br /> `PATCH /api/v2/service/{service_config_id}`
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
+
+If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`). Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
 **Request Body:**
 
@@ -2556,59 +2549,6 @@ Stop a running service deployment locally.
 }
 ```
 
-### `[DEPRECATED] POST /api/v2/service/{service_config_id}/onchain/withdraw`
-
-Withdraw all funds from a service and terminate it on-chain. This includes terminating the service on-chain and draining both the Master Safe and master signer.
-
-**Request Body:**
-
-```json
-{
-  "withdrawal_address": "0x..."
-}
-```
-
-**Response (Success - 200):**
-
-```json
-{
-  "error": null,
-  "message": "Withdrawal successful"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Missing withdrawal address - 400):**
-
-```json
-{
-  "error": "'withdrawal_address' is required"
-}
-```
-
-**Response (Withdrawal failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs."
-}
-```
-
 ### `POST /api/v2/service/{service_config_id}/terminate_and_withdraw`
 
 Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe.
@@ -2928,7 +2868,7 @@ Get bridge refill requirements for cross-chain transactions.
       },
       "to": {
         "chain": "gnosis",
-        "address": "0x...",
+        "address": "0x<Master EOA or Master Safe>",
         "token": "0x0000000000000000000000000000000000000000",
         "amount": "1000000000000000000"
       }
@@ -2938,7 +2878,7 @@ Get bridge refill requirements for cross-chain transactions.
 }
 ```
 
-`from.address` must be the Master EOA or the Master Safe on `from.chain`.
+`from.address` must be the Master EOA or the Master Safe on `from.chain`, and `to.address` the Master EOA or the Master Safe on `to.chain`.
 
 **Response (Success - 200):**
 
