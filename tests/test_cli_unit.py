@@ -618,13 +618,8 @@ class TestCreateAppInfra:
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# 4. Route handlers
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
 class TestCors:
-    """CORS accepts only Pearl's local page origins."""
+    """CORS answers only http://localhost:<port> origins."""
 
     @pytest.mark.parametrize(
         ("origin", "allowed"),
@@ -638,7 +633,7 @@ class TestCors:
             ("https://evil.example", False),
         ],
     )
-    def test_interim_cors_allows_only_localhost(
+    def test_cors_allows_only_localhost_origins(
         self, origin: str, allowed: bool
     ) -> None:
         """Only http://localhost:<port> gets Access-Control-Allow-Origin."""
@@ -652,7 +647,7 @@ class TestCors:
             origin if allowed else None
         )
 
-    def test_interim_cors_allows_authorization_header(self) -> None:
+    def test_preflight_allows_authorization_header(self) -> None:
         """A preflight asking for authorization and content-type is allowed."""
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
@@ -672,6 +667,22 @@ class TestCors:
         assert "authorization" in allowed_headers
         assert "content-type" in allowed_headers
 
+    def test_preflight_refuses_unlisted_header(self) -> None:
+        """A preflight asking for a header outside the allow-list is refused."""
+        m = _make_mock_operate()
+        stack, app, _, _ = _open_app(m)
+        with stack:
+            with TestClient(app, raise_server_exceptions=False) as client:
+                resp = client.options(
+                    "/api/account",
+                    headers={
+                        "Origin": "http://localhost:3000",
+                        "Access-Control-Request-Method": "POST",
+                        "Access-Control-Request-Headers": "x-custom",
+                    },
+                )
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+
     def test_preflight_from_other_origin_is_refused(self) -> None:
         """A preflight from a non-localhost origin is refused."""
         m = _make_mock_operate()
@@ -688,8 +699,8 @@ class TestCors:
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "access-control-allow-origin" not in resp.headers
 
-    def test_pre_enforcement_ignores_token(self) -> None:
-        """A request carrying Authorization is served as before."""
+    def test_request_with_authorization_header_is_served(self) -> None:
+        """A request carrying any Authorization value is served normally."""
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -702,7 +713,13 @@ class TestCors:
                     },
                 )
         assert resp.status_code == HTTPStatus.OK
+        assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
         assert resp.json()["name"] == "Operate HTTP server"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 4. Route handlers
+# ═══════════════════════════════════════════════════════════════════════════════
 
 
 class TestKillShutdownApiRoutes:

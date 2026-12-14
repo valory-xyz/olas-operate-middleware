@@ -6,7 +6,7 @@ Most endpoints require authentication. Users must first create an account and lo
 
 ## Cross-origin requests
 
-Browser requests are accepted only from `http://localhost:<port>` origins. CORS preflights may ask for the `Authorization` and `Content-Type` request headers.
+CORS response headers are sent only to `http://localhost:<port>` origins, so browsers let only those pages read responses or send preflighted requests. Preflights may ask for the `Authorization` and `Content-Type` request headers.
 
 ## Error Handling
 
