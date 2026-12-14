@@ -629,6 +629,8 @@ class TestCors:
             ("http://127.0.0.1:3000", False),
             ("https://localhost:3000", False),
             ("http://localhost", False),
+            ("http://localhost:", False),
+            ("http://localhost:abc", False),
             ("http://localhost:3000.evil.example", False),
             ("https://evil.example", False),
         ],
