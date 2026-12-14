@@ -51,6 +51,11 @@ from operate.bridge.bridge_manager import (
 )
 from operate.bridge.providers.provider import ProviderRequest, ProviderRequestStatus
 from operate.constants import ZERO_ADDRESS
+from operate.exceptions import (
+    BackupOwnerChangedError,
+    BackupOwnerError,
+    BackupOwnerNotLinkedError,
+)
 from operate.funding_run.models import (
     CompletedOnboardRun,
     FUNDING_RUN_PREFIX,
@@ -116,6 +121,7 @@ MESSAGE_MONITOR_FAILED = "Unable to check the deposit or refresh the quote."
 # only logged.
 MESSAGE_QUOTE_FAILED = "Couldn't get a quote"
 MESSAGE_TRANSFER_FAILED = "Couldn't finish the transfer"
+MESSAGE_SAFE_CREATION_FAILED = "Couldn't create your Pearl Wallet"
 # Conservative destination gas budgets for the Safe step, priced at the
 # current gas price when quoting.
 SAFE_CREATION_GAS = 1_000_000
@@ -398,6 +404,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 raise FundingRunError("Invalid 'service_config_id'.")
         if backup_owner is not None and not Web3.is_address(backup_owner):
             raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
+        if (
+            run_mode != FundingRunMode.SIGNER_GAS
+            and destination not in self._wallet().safes
+        ):
+            # Stored resolved, so the Safe step can tell if the linked one changed.
+            backup_owner = self._wallet().resolve_new_safe_backup_owner(backup_owner)
 
         with self._locked():
             current = self.active_run()
@@ -760,6 +772,11 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                         self._reset_requests(run, run.requests_of(step))
                 if step.status == FundingStepStatus.FAILED:
                     self._reset_step(step)
+            if (
+                run.error
+                and run.error.get("error_code") == BackupOwnerChangedError.error_code
+            ):
+                run.backup_owner = self._wallet().canonical_backup_owner
             run.sending_request_ids = []
             run.error = None
             run.status = FundingRunStatus.PROCESSING
@@ -1318,7 +1335,13 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _has_step(run: FundingRun, step_id: str) -> bool:
         return any(step.id == step_id for step in run.steps)
 
-    def _fail(self, run: FundingRun, step: FundingRunStep, detail: str) -> None:
+    def _fail(
+        self,
+        run: FundingRun,
+        step: FundingRunStep,
+        detail: str,
+        error_code: t.Optional[str] = None,
+    ) -> None:
         step.status = FundingStepStatus.FAILED
         step.message = detail
         step.finished_at = _now()
@@ -1327,10 +1350,17 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         if not step.visible:
             visible = [s for s in run.steps[: run.steps.index(step)] if s.visible]
             reported = visible[-1] if visible else step
-        run.error = {
+        error = {
             "step_id": reported.id,
-            "message": self._failure_message(run, step),
+            "message": (
+                MESSAGE_SAFE_CREATION_FAILED
+                if error_code
+                else self._failure_message(run, step)
+            ),
         }
+        if error_code:
+            error["error_code"] = error_code
+        run.error = error
         run.status = FundingRunStatus.FAILED
         self._store(run)
         self.logger.error(f"[FUNDING RUN] {run.id} step {step.id} failed: {detail}")
@@ -1387,6 +1417,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 continue
             if step.kind == FundingStepKind.CLEAR_DELEGATION:
                 break  # never blocks completion
+            error_code = None
             try:
                 if step.kind in SOURCE_LEG_KINDS:
                     self._advance_source_leg(run)
@@ -1394,6 +1425,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                     self._advance_swap(run, step)
                 elif step.kind == FundingStepKind.SAFE_AND_TRANSFER:
                     self._advance_safe(run, step)
+            except BackupOwnerError as e:
+                step.status = FundingStepStatus.FAILED
+                step.message = str(e)
+                error_code = e.error_code
             except Exception as e:  # pylint: disable=broad-except
                 # Surface it as a retryable failure: left uncaught, the step
                 # would sit in PROCESSING with no error and no way out.
@@ -1408,7 +1443,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 (s for s in run.steps if s.status == FundingStepStatus.FAILED), None
             )
             if failed is not None and failed.kind != FundingStepKind.CLEAR_DELEGATION:
-                self._fail(run, failed, failed.message or "Step failed.")
+                self._fail(
+                    run,
+                    failed,
+                    failed.message or "Step failed.",
+                    error_code if failed is step else None,
+                )
             self._store(run)
             return
 
@@ -1664,9 +1704,15 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         step.status = FundingStepStatus.PROCESSING
         step.started_at = _now()
         self._store(run)
-        result = self._wallet().create_safe_and_transfer_excess(
-            chain=destination, backup_owner=run.backup_owner
-        )
+        wallet = self._wallet()
+        try:
+            result = wallet.create_safe_and_transfer_excess(
+                chain=destination, backup_owner=run.backup_owner
+            )
+        except BackupOwnerNotLinkedError as e:
+            if wallet.canonical_backup_owner is None:
+                raise
+            raise BackupOwnerChangedError(str(e)) from e
         if (
             result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
             or result["transfer_errors"]
@@ -1900,6 +1946,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 ),
             },
             "service_config_id": run.service_config_id,
+            "backup_owner": run.backup_owner,
             "quote": quote,
             "quote_message": run.quote_message,
             "to_receive": [
