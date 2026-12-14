@@ -34,6 +34,15 @@ Its stable role is to:
 - provide a safer coordination point for moving assets toward service-level custody,
 - support backup/recovery-aware ownership arrangements.
 
+A new master safe only gets the linked backup owner (`canonical_backup_owner`).
+With none linked, it gets a backup owner already on an existing master safe:
+the one sent, or the one every existing master safe shares when none is sent.
+Anything else is refused with an `error_code`, and a master safe whose owners
+cannot be read refuses the request rather than accept it. This holds for
+`POST /api/wallet/safe` and for the funding run's Safe step; Quickstart calls
+`create_safe` directly and is not checked. See
+[`POST /api/wallet/safe`](api.md#post-apiwalletsafe).
+
 ### Service-level custody
 Each service operates with its own custody boundary.
 
@@ -189,6 +198,13 @@ end up; quoting, monitoring and execution are shared:
    the USDC gas allowance stays behind, or for a native source twice its
    quoted gas, in case gas costs more at send time. A retry re-sweeps against
    the current balance.
+
+   The run stores the backup owner its Master Safe will get when it is
+   created, and the Safe step checks it again before creating the Safe. If
+   another backup owner was linked meanwhile, the step fails with
+   `BACKUP_OWNER_CHANGED` and a retry adopts the linked one; if none is linked
+   and the run's is on no existing master safe, it fails with
+   `BACKUP_OWNER_NOT_LINKED` until that one is linked.
 
 Routing reuses the bridge providers through `BridgeManager.quote_requests`,
 which never touches the Transak/bridge flow's cached bundle. One run exists at
