@@ -633,7 +633,7 @@ class TestCors:
             ("https://evil.example", False),
         ],
     )
-    def test_cors_allows_only_localhost_origins(
+    def test_interim_cors_allows_only_localhost(
         self, origin: str, allowed: bool
     ) -> None:
         """Only http://localhost:<port> gets Access-Control-Allow-Origin."""
@@ -647,7 +647,7 @@ class TestCors:
             origin if allowed else None
         )
 
-    def test_preflight_allows_authorization_header(self) -> None:
+    def test_interim_cors_allows_authorization_header(self) -> None:
         """A preflight asking for authorization and content-type is allowed."""
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
@@ -699,7 +699,7 @@ class TestCors:
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "access-control-allow-origin" not in resp.headers
 
-    def test_request_with_authorization_header_is_served(self) -> None:
+    def test_pre_enforcement_ignores_token(self) -> None:
         """A request carrying any Authorization value is served normally."""
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
