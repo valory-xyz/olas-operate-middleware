@@ -515,6 +515,37 @@ class TestBackupOwner:
         with pytest.raises(FundingRunConflictError):
             _safe_only_run(env)
 
+    def test_refused_create_run_keeps_the_waiting_run(self, tmp_path: Path) -> None:
+        """A create refused for its backup owner neither replaces nor cancels the waiting run."""
+        env = Env(tmp_path)
+        waiting = _deposit_run(env)
+        assert waiting.status == FundingRunStatus.AWAITING_DEPOSIT
+        env.wallet.resolve_new_safe_backup_owner.side_effect = (
+            BackupOwnerNotLinkedError("on no existing Safe")
+        )
+
+        with pytest.raises(BackupOwnerNotLinkedError):
+            _deposit_run(env, source_token=NATIVE)
+
+        active = env.manager.active_run()
+        assert active is not None
+        assert active.id == waiting.id
+        assert active.status == FundingRunStatus.AWAITING_DEPOSIT
+
+    def test_create_run_reports_a_deposit_conflict_before_checking_the_backup_owner(
+        self, tmp_path: Path
+    ) -> None:
+        """A waiting run holding a deposit is a conflict, even while Safe owners can't be read."""
+        env = Env(tmp_path)
+        _deposit_run(env)
+        env.balances[(Chain.BASE, BASE_USDC)] = 1
+        env.wallet.resolve_new_safe_backup_owner.side_effect = (
+            BackupOwnerCheckFailedError("rpc down")
+        )
+
+        with pytest.raises(FundingRunConflictError, match="received a deposit"):
+            _deposit_run(env, source_token=NATIVE)
+
     def test_create_run_stores_resolved_backup_owner(self, tmp_path: Path) -> None:
         """With none sent, the run stores the backup owner its Safe will get."""
         env = Env(tmp_path)
