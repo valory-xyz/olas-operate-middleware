@@ -570,6 +570,27 @@ class TestBackupOwner:
             "error_code": "BACKUP_OWNER_CHANGED",
         }
 
+    def test_safe_step_refusal_after_visible_steps_keeps_the_safe_copy(
+        self, tmp_path: Path
+    ) -> None:
+        """A refusal behind visible steps is reported on the last one, as the Safe's."""
+        env = Env(tmp_path)
+        run = _funded(env)
+        _all_succeed(env)
+        env.wallet.create_safe_and_transfer_excess.side_effect = (
+            BackupOwnerNotLinkedError("on no existing Safe")
+        )
+
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+
+        last_visible = [s for s in run.steps if s.visible][-1]
+        assert last_visible.kind != FundingStepKind.SAFE_AND_TRANSFER
+        assert run.error == {
+            "step_id": last_visible.id,
+            "message": MESSAGE_SAFE_CREATION_FAILED,
+            "error_code": "BACKUP_OWNER_NOT_LINKED",
+        }
+
     def test_retry_adopts_linked_backup_owner(self, tmp_path: Path) -> None:
         """Retry after a changed backup owner creates the Safe with the linked one."""
         env = Env(tmp_path)
