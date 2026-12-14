@@ -29,6 +29,7 @@ import pytest
 from autonomy.chain.exceptions import ChainInteractionError, ChainTimeoutError
 from eth_account import Account
 from eth_account.messages import encode_typed_data
+from web3 import Web3
 from web3.exceptions import TimeExhausted
 
 from operate.constants import (
@@ -37,6 +38,11 @@ from operate.constants import (
     CLEAR_DELEGATION_TIMEOUT,
     MSG_SAFE_CREATED_TRANSFER_FAILED,
     ZERO_ADDRESS,
+)
+from operate.exceptions import (
+    BackupOwnerCheckFailedError,
+    BackupOwnerInvalidError,
+    BackupOwnerNotLinkedError,
 )
 from operate.funding_run.manager import LOCK_TIMEOUT
 from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
@@ -2788,6 +2794,7 @@ class TestCreateSafeAndTransferExcess:
     ) -> None:
         """Everything above DEFAULT_EOA_TOPUPS moves; the reserve stays."""
         wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = BACKUP_ADDR
         reserve = DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS]
 
         def _create(chain: Chain, backup_owner: t.Optional[str]) -> str:
@@ -2809,12 +2816,13 @@ class TestCreateSafeAndTransferExcess:
             from_safe=False,
         )
         mock_transfer.create_safe.assert_called_once_with(
-            chain=Chain.GNOSIS, backup_owner=BACKUP_ADDR.upper()
+            chain=Chain.GNOSIS, backup_owner=Web3.to_checksum_address(BACKUP_ADDR)
         )
 
     def test_creation_failure_is_reported(self, tmp_path: Path) -> None:
         """A failed Safe creation yields SAFE_CREATION_FAILED and no transfers."""
         wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = BACKUP_ADDR
 
         result, mock_transfer = self._run(
             wallet, balances={}, create_safe=RuntimeError("boom")
@@ -2854,6 +2862,7 @@ class TestCreateSafeAndTransferExcess:
     def test_new_safe_with_failed_transfer_is_reported(self, tmp_path: Path) -> None:
         """Safe created but the funding transfer failed: SAFE_CREATED_TRANSFER_FAILED."""
         wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = BACKUP_ADDR
         reserve = DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS]
 
         def _create(chain: Chain, backup_owner: t.Optional[str]) -> str:
@@ -2883,6 +2892,182 @@ class TestCreateSafeAndTransferExcess:
 
         assert result["status"] == CreateSafeStatus.SAFE_EXISTS_ALREADY_FUNDED
         mock_transfer.assert_not_called()
+
+
+LINKED = Web3.to_checksum_address(BACKUP_ADDR)
+OTHER = Web3.to_checksum_address("0x" + "e" * 40)
+OTHER_SAFE = "0x" + "f" * 40
+
+
+class TestNewSafeBackupOwner:
+    """Which backup owner a new Master Safe gets, through create_safe_and_transfer_excess."""
+
+    @staticmethod
+    def _create(
+        wallet: EthereumMasterWallet,
+        backup_owner: t.Optional[str],
+        owners: t.Any = None,
+        chain: Chain = Chain.GNOSIS,
+    ) -> t.Tuple[t.Dict, MagicMock]:
+        """Create a Safe on `chain`; `owners` maps Safe -> owners, or is a side effect."""
+
+        def _get_owners(ledger_api: t.Any, safe: str) -> t.List[str]:
+            if isinstance(owners, Exception):
+                raise owners
+            return list((owners or {})[safe])
+
+        def _create_safe(chain: Chain, backup_owner: t.Optional[str]) -> str:
+            wallet.safes[chain] = SAFE_ADDR
+            return "0xcreate"
+
+        with (
+            patch.object(wallet, "ledger_api", return_value=MagicMock()),
+            patch("operate.wallet.master.get_owners", side_effect=_get_owners),
+            patch(
+                "operate.wallet.master.get_assets_balances",
+                side_effect=lambda **kw: {a: {} for a in kw["addresses"]},
+            ),
+            patch.object(wallet, "transfer", return_value="0xtx"),
+            patch.object(wallet, "create_safe", side_effect=_create_safe) as cs,
+        ):
+            result = wallet.create_safe_and_transfer_excess(
+                chain=chain, backup_owner=backup_owner
+            )
+        return result, cs
+
+    @pytest.mark.parametrize("sent", [BACKUP_ADDR, LINKED, LINKED.lower()])
+    def test_create_safe_accepts_linked_backup_owner(
+        self, tmp_path: Path, sent: str
+    ) -> None:
+        """The linked backup owner, in any casing, is accepted."""
+        wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = LINKED
+
+        _, create_safe = self._create(wallet, sent)
+
+        create_safe.assert_called_once_with(chain=Chain.GNOSIS, backup_owner=LINKED)
+
+    def test_create_safe_defaults_to_linked_backup_owner(self, tmp_path: Path) -> None:
+        """With none sent, the Safe gets the linked backup owner."""
+        wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = LINKED
+
+        _, create_safe = self._create(wallet, None)
+
+        create_safe.assert_called_once_with(chain=Chain.GNOSIS, backup_owner=LINKED)
+
+    def test_create_safe_refuses_unlinked_backup_owner(self, tmp_path: Path) -> None:
+        """Another backup owner than the linked one is refused before any transaction."""
+        wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = LINKED
+
+        with pytest.raises(BackupOwnerNotLinkedError):
+            self._create(wallet, OTHER)
+
+    def test_create_safe_accepts_backup_owner_of_existing_safe(
+        self, tmp_path: Path
+    ) -> None:
+        """With none linked, a backup owner of any existing Safe is accepted."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.BASE: OTHER_SAFE, Chain.OPTIMISM: SAFE_ADDR}
+        )
+        owners = {OTHER_SAFE: [EOA_ADDR, OTHER], SAFE_ADDR: [EOA_ADDR, LINKED]}
+
+        _, create_safe = self._create(wallet, OTHER.lower(), owners)
+
+        create_safe.assert_called_once_with(chain=Chain.GNOSIS, backup_owner=OTHER)
+
+    def test_create_safe_refuses_backup_owner_not_on_existing_safes(
+        self, tmp_path: Path
+    ) -> None:
+        """With none linked, a backup owner on no existing Safe is refused."""
+        wallet = _make_wallet(tmp_path, safes={Chain.BASE: OTHER_SAFE})
+
+        with pytest.raises(BackupOwnerNotLinkedError):
+            self._create(wallet, OTHER, {OTHER_SAFE: [EOA_ADDR, LINKED]})
+
+    def test_create_safe_uses_shared_backup_owner(self, tmp_path: Path) -> None:
+        """With none linked or sent, the backup owner every Safe shares is used."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.BASE: OTHER_SAFE, Chain.OPTIMISM: SAFE_ADDR}
+        )
+        owners = {OTHER_SAFE: [EOA_ADDR, LINKED], SAFE_ADDR: [LINKED, EOA_ADDR]}
+
+        _, create_safe = self._create(wallet, None, owners)
+
+        create_safe.assert_called_once_with(chain=Chain.GNOSIS, backup_owner=LINKED)
+
+    @pytest.mark.parametrize(
+        "owners",
+        [
+            pytest.param(
+                {OTHER_SAFE: [EOA_ADDR, LINKED], SAFE_ADDR: [EOA_ADDR, OTHER]},
+                id="safes_disagree",
+            ),
+            pytest.param(
+                {OTHER_SAFE: [EOA_ADDR, LINKED], SAFE_ADDR: [EOA_ADDR]},
+                id="one_safe_without_backup",
+            ),
+            pytest.param({}, id="no_safes"),
+        ],
+    )
+    def test_create_safe_refuses_without_shared_backup_owner(
+        self, tmp_path: Path, owners: t.Dict[str, t.List[str]]
+    ) -> None:
+        """With none linked or sent and no single shared backup owner, it is refused."""
+        safes = dict(zip([Chain.BASE, Chain.OPTIMISM], owners))
+        wallet = _make_wallet(tmp_path, safes=safes)
+
+        with pytest.raises(BackupOwnerNotLinkedError):
+            self._create(wallet, None, owners)
+
+    @pytest.mark.parametrize("sent", [None, OTHER])
+    def test_create_safe_fails_closed_when_owners_unreadable(
+        self, tmp_path: Path, sent: t.Optional[str]
+    ) -> None:
+        """An unreadable Safe owner list refuses the request; nothing is created."""
+        wallet = _make_wallet(tmp_path, safes={Chain.BASE: OTHER_SAFE})
+
+        with pytest.raises(BackupOwnerCheckFailedError):
+            self._create(wallet, sent, ConnectionError("rpc down"))
+
+        assert Chain.GNOSIS not in wallet.safes
+
+    def test_create_safe_existing_safe_skips_backup_owner_check(
+        self, tmp_path: Path
+    ) -> None:
+        """A chain that already has a Safe ignores backup_owner and creates nothing."""
+        wallet = _make_wallet(tmp_path, safes={Chain.GNOSIS: SAFE_ADDR})
+        wallet.canonical_backup_owner = LINKED
+
+        result, create_safe = self._create(
+            wallet, OTHER, RuntimeError("owners must not be read")
+        )
+
+        create_safe.assert_not_called()
+        assert result["safe"] == SAFE_ADDR
+
+    @pytest.mark.parametrize("sent", ["not-an-address", EOA_ADDR])
+    def test_create_safe_refuses_master_eoa_backup_owner(
+        self, tmp_path: Path, sent: str
+    ) -> None:
+        """A sent backup owner that is not an address, or is the Master EOA, is invalid."""
+        wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = LINKED
+
+        with pytest.raises(BackupOwnerInvalidError):
+            self._create(wallet, sent)
+
+    @pytest.mark.parametrize("stored", ["not-an-address", EOA_ADDR])
+    def test_resolver_refuses_invalid_stored_backup_owner(
+        self, tmp_path: Path, stored: str
+    ) -> None:
+        """A stored linked backup owner that cannot back a Safe is refused as invalid."""
+        wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = stored
+
+        with pytest.raises(BackupOwnerInvalidError):
+            wallet.resolve_new_safe_backup_owner(None)
 
 
 # ---------------------------------------------------------------------------
@@ -3099,6 +3284,7 @@ class TestCeloNativeErc20Face:
     def test_new_safe_excess_moves_celo_only_as_native(self, tmp_path: Path) -> None:
         """Creating a Celo Safe moves the EOA's excess CELO once, as native."""
         wallet = _make_wallet(tmp_path)
+        wallet.canonical_backup_owner = BACKUP_ADDR
         reserve = DEFAULT_EOA_TOPUPS[Chain.CELO][ZERO_ADDRESS]
 
         def _balances(**kwargs: t.Any) -> t.Dict:
