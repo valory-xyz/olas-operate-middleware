@@ -78,6 +78,8 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.exceptions import (
+    BackupOwnerError,
+    BackupOwnerInvalidError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
@@ -1172,15 +1174,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         transfer_excess_assets = (
             str(data.get("transfer_excess_assets", "false")).lower() == "true"
         )
-        result = wallet.create_safe_and_transfer_excess(
-            chain=chain,
-            backup_owner=data.get("backup_owner"),
-            initial_funds=(
-                None
-                if transfer_excess_assets
-                else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
-            ),
-        )
+        try:
+            result = wallet.create_safe_and_transfer_excess(
+                chain=chain,
+                backup_owner=data.get("backup_owner"),
+                initial_funds=(
+                    None
+                    if transfer_excess_assets
+                    else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
+                ),
+            )
+        except BackupOwnerError as e:
+            logger.warning(f"POST /api/wallet/safe refused ({e.error_code}): {e}")
+            return JSONResponse(content=e.to_response_body(), status_code=e.http_status)
         return JSONResponse(content=result, status_code=HTTPStatus.OK)
 
     @app.put("/api/wallet/safe")
@@ -1235,7 +1241,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 ledger_api = wallet.ledger_api(chain=sample_chain)
                 backup_owner = ledger_api.api.to_checksum_address(backup_owner_raw)
             else:
-                backup_owner = backup_owner_raw
+                try:
+                    backup_owner = wallet.checked_backup_owner(backup_owner_raw)
+                except BackupOwnerInvalidError as e:
+                    logger.warning(f"PUT /api/wallet/safe refused: {e}")
+                    return JSONResponse(
+                        content=e.to_response_body(), status_code=e.http_status
+                    )
 
             # Guard: trying to set the same address that is already canonical.
             if (
@@ -2292,6 +2304,17 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         The body carries a fixed message per status: exception text can
         embed provider or RPC detail, so it goes to the log only.
         """
+        if isinstance(e, BackupOwnerError):
+            logger.warning(f"Funding run refused ({e.error_code}): {e}")
+            message = (
+                "Invalid funding run request."
+                if e.http_status == HTTPStatus.BAD_REQUEST
+                else e.public_message
+            )
+            return JSONResponse(
+                content={"error": message, "error_code": e.error_code},
+                status_code=e.http_status,
+            )
         for error_type, status, message in (
             (FundingRunError, HTTPStatus.BAD_REQUEST, "Invalid funding run request."),
             (FundingRunNotFoundError, HTTPStatus.NOT_FOUND, "Funding run not found."),

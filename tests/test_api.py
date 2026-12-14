@@ -40,6 +40,11 @@ from operate.constants import (
     OPERATE,
     ZERO_ADDRESS,
 )
+from operate.exceptions import (
+    BackupOwnerCheckFailedError,
+    BackupOwnerError,
+    BackupOwnerNotLinkedError,
+)
 from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
@@ -1133,6 +1138,44 @@ class TestFundingRunRoutes:
             )
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json() == {"error": "Invalid funding run request."}
+
+    @pytest.mark.parametrize(
+        ("error", "status", "message"),
+        [
+            pytest.param(
+                BackupOwnerNotLinkedError("0xabc is on no existing Safe."),
+                HTTPStatus.BAD_REQUEST,
+                "Invalid funding run request.",
+                id="not_linked",
+            ),
+            pytest.param(
+                BackupOwnerCheckFailedError("rpc detail"),
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                BackupOwnerCheckFailedError.public_message,
+                id="check_failed",
+            ),
+        ],
+    )
+    def test_create_backup_owner_refusal_carries_error_code(
+        self,
+        client: TestClient,
+        error: BackupOwnerError,
+        status: HTTPStatus,
+        message: str,
+    ) -> None:
+        """A refused backup owner keeps the fixed text per status and adds its code."""
+        with mock.patch("operate.cli.FundingRunManager.create_run", side_effect=error):
+            response = client.post(
+                "/api/funding_run",
+                json={
+                    "mode": "onboard",
+                    "source": {"chain": "base", "token": ZERO_ADDRESS},
+                    "destination": {"chain": "polygon"},
+                    "service_config_id": "sc-1",
+                },
+            )
+        assert response.status_code == status
+        assert response.json() == {"error": message, "error_code": error.error_code}
 
     def test_create_conflict_is_409(self, client: TestClient) -> None:
         """A second run while one is processing is refused."""
