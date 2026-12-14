@@ -111,7 +111,7 @@ class RetiredStakingProgramError(Exception):
 
 
 class BackupOwnerError(Exception):
-    """A new Master Safe cannot get the requested backup owner; the text is for the log."""
+    """A backup owner was refused; the text is for the log."""
 
     error_code: t.ClassVar[str]
     public_message: t.ClassVar[str]

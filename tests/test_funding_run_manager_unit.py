@@ -43,6 +43,7 @@ from operate.bridge.providers.provider import (
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import (
     BackupOwnerCheckFailedError,
+    BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
 )
 from operate.funding_run.manager import (
@@ -476,6 +477,44 @@ class TestBackupOwner:
 
         assert env.manager.active_run() is None
 
+    def test_create_run_refuses_invalid_backup_owner_of_new_safe(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-address for a run that creates the Safe is left to the backup owner check."""
+        env = Env(tmp_path)
+        env.wallet.resolve_new_safe_backup_owner.side_effect = BackupOwnerInvalidError(
+            "not an address"
+        )
+
+        with pytest.raises(BackupOwnerInvalidError):
+            _safe_only_run(env, backup_owner="not-an-address")
+
+        env.wallet.resolve_new_safe_backup_owner.assert_called_once_with(
+            "not-an-address"
+        )
+
+    def test_create_run_without_new_safe_rejects_non_address(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-address is still a plain invalid request when no Safe is created."""
+        env = Env(tmp_path, safes={Chain.POLYGON: SAFE})
+
+        with pytest.raises(FundingRunError):
+            _safe_only_run(env, backup_owner="not-an-address")
+
+    def test_create_run_reports_a_conflict_before_checking_the_backup_owner(
+        self, tmp_path: Path
+    ) -> None:
+        """A run already processing is a conflict, even while Safe owners can't be read."""
+        env = Env(tmp_path)
+        _safe_only_run(env)
+        env.wallet.resolve_new_safe_backup_owner.side_effect = (
+            BackupOwnerCheckFailedError("rpc down")
+        )
+
+        with pytest.raises(FundingRunConflictError):
+            _safe_only_run(env)
+
     def test_create_run_stores_resolved_backup_owner(self, tmp_path: Path) -> None:
         """With none sent, the run stores the backup owner its Safe will get."""
         env = Env(tmp_path)
@@ -499,7 +538,7 @@ class TestBackupOwner:
             {POLYGON_OLAS: 0}, {}
         )
 
-        env.manager.create_run(
+        run = env.manager.create_run(
             mode=mode,
             source_chain="base",
             source_token=BASE_USDC,
@@ -509,6 +548,8 @@ class TestBackupOwner:
         )
 
         env.wallet.resolve_new_safe_backup_owner.assert_not_called()
+        assert run.backup_owner is None
+        assert env.manager.run_json(run)["backup_owner"] is None
 
     def test_safe_step_fails_when_linked_backup_owner_changed(
         self, tmp_path: Path
@@ -535,12 +576,10 @@ class TestBackupOwner:
         run = _safe_only_run(env)
         env.wallet.canonical_backup_owner = LINKED
         create = env.wallet.create_safe_and_transfer_excess
-        ok = create.return_value
         create.side_effect = BackupOwnerNotLinkedError("not the linked one")
         run = env.tick_until(run, FundingRunStatus.FAILED)
 
         create.side_effect = None
-        create.return_value = ok
         run = env.manager.retry(run.id)
 
         assert run.backup_owner == LINKED
@@ -568,13 +607,11 @@ class TestBackupOwner:
         env = Env(tmp_path)
         run = _safe_only_run(env)
         create = env.wallet.create_safe_and_transfer_excess
-        ok = create.return_value
         create.side_effect = BackupOwnerNotLinkedError("on no existing Safe")
         run = env.tick_until(run, FundingRunStatus.FAILED)
 
         env.wallet.canonical_backup_owner = RUN_OWNER
         create.side_effect = None
-        create.return_value = ok
         run = env.manager.retry(run.id)
 
         assert run.backup_owner == RUN_OWNER
@@ -602,7 +639,6 @@ class TestBackupOwner:
         env = Env(tmp_path)
         run = _safe_only_run(env)
         create = env.wallet.create_safe_and_transfer_excess
-        ok = create.return_value
         create.side_effect = BackupOwnerCheckFailedError("rpc down")
 
         run = env.tick_until(run, FundingRunStatus.FAILED)
@@ -610,7 +646,6 @@ class TestBackupOwner:
         assert run.error is not None
         assert run.error["error_code"] == "BACKUP_OWNER_CHECK_FAILED"
         create.side_effect = None
-        create.return_value = ok
         run = env.manager.retry(run.id)
 
         assert run.backup_owner == RUN_OWNER
@@ -631,6 +666,25 @@ class TestBackupOwner:
 
         assert body["backup_owner"] == RUN_OWNER
         assert body["error"]["error_code"] == "BACKUP_OWNER_NOT_LINKED"
+
+    @pytest.mark.parametrize(
+        ("error", "logs_traceback"),
+        [
+            pytest.param(BackupOwnerCheckFailedError("rpc"), True, id="check_failed"),
+            pytest.param(BackupOwnerNotLinkedError("x"), False, id="not_linked"),
+        ],
+    )
+    def test_safe_step_logs_a_traceback_only_for_unreadable_owners(
+        self, tmp_path: Path, error: Exception, logs_traceback: bool
+    ) -> None:
+        """An unreadable owner list is logged with its traceback; a refusal is not."""
+        env = Env(tmp_path)
+        run = _safe_only_run(env)
+        env.wallet.create_safe_and_transfer_excess.side_effect = error
+
+        env.tick_until(run, FundingRunStatus.FAILED)
+
+        assert env.logger.exception.called is logs_traceback
 
     def test_run_without_error_code_loads(self, tmp_path: Path) -> None:
         """A failure other than a backup owner refusal carries no error_code."""
@@ -1775,12 +1829,6 @@ class TestTargets:
             },
             {"mode": "deposit", "destination_chain": "polygon", "source_chain": "celo"},
             {"mode": "nope", "destination_chain": "polygon"},
-            {
-                "mode": "deposit",
-                "destination_chain": "polygon",
-                "deposit_amounts": {NATIVE: 1},
-                "backup_owner": "not-an-address",
-            },
             {"mode": "deposit", "destination_chain": "polygon", "deposit_amounts": [1]},
             {
                 "mode": "deposit",

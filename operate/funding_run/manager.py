@@ -39,7 +39,6 @@ import typing as t
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from http import HTTPStatus
 from logging import Logger
 from pathlib import Path
 
@@ -54,6 +53,7 @@ from operate.bridge.providers.provider import ProviderRequest, ProviderRequestSt
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import (
     BackupOwnerChangedError,
+    BackupOwnerCheckFailedError,
     BackupOwnerError,
     BackupOwnerNotLinkedError,
 )
@@ -403,14 +403,16 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 service_config_id
             ):
                 raise FundingRunError("Invalid 'service_config_id'.")
-        if backup_owner is not None and not Web3.is_address(backup_owner):
-            raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
-        if (
+        creates_safe = (
             run_mode != FundingRunMode.SIGNER_GAS
             and destination not in self._wallet().safes
+        )
+        if (
+            not creates_safe
+            and backup_owner is not None
+            and not Web3.is_address(backup_owner)
         ):
-            # Stored resolved, so the Safe step can tell if the linked one changed.
-            backup_owner = self._wallet().resolve_new_safe_backup_owner(backup_owner)
+            raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
 
         with self._locked():
             current = self.active_run()
@@ -423,6 +425,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 )
             if current:
                 self._require_no_deposit(current)
+            # Stored resolved, so the Safe step can tell if the linked one changed.
+            backup_owner = (
+                self._wallet().resolve_new_safe_backup_owner(backup_owner)
+                if creates_safe
+                else None
+            )
 
             gross, net, netted = self._targets(
                 run_mode, destination, service_config_id, deposit_amounts
@@ -1353,11 +1361,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             reported = visible[-1] if visible else step
         error = {
             "step_id": reported.id,
-            "message": (
-                MESSAGE_SAFE_CREATION_FAILED
-                if error_code
-                else self._failure_message(run, step)
-            ),
+            "message": self._failure_message(run, step, error_code),
         }
         if error_code:
             error["error_code"] = error_code
@@ -1367,8 +1371,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         self.logger.error(f"[FUNDING RUN] {run.id} step {step.id} failed: {detail}")
 
     @staticmethod
-    def _failure_message(run: FundingRun, step: FundingRunStep) -> str:
+    def _failure_message(
+        run: FundingRun, step: FundingRunStep, error_code: t.Optional[str] = None
+    ) -> str:
         """User-facing copy for a failed step."""
+        if step.kind == FundingStepKind.SAFE_AND_TRANSFER and error_code:
+            return MESSAGE_SAFE_CREATION_FAILED
         if step.message == MESSAGE_AWAITING_CONFIRMATION:
             return MESSAGE_AWAITING_CONFIRMATION
         destination = Chain(run.destination_chain)
@@ -1427,7 +1435,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 elif step.kind == FundingStepKind.SAFE_AND_TRANSFER:
                     self._advance_safe(run, step)
             except BackupOwnerError as e:
-                if e.http_status != HTTPStatus.BAD_REQUEST:
+                if isinstance(e, BackupOwnerCheckFailedError):
                     self.logger.exception(
                         f"[FUNDING RUN] {run.id} step {step.id} raised"
                     )

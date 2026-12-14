@@ -2964,6 +2964,29 @@ class TestNewSafeBackupOwner:
         with pytest.raises(BackupOwnerNotLinkedError):
             self._create(wallet, OTHER)
 
+    def test_create_safe_linked_backup_owner_wins_over_existing_safes(
+        self, tmp_path: Path
+    ) -> None:
+        """With one linked, a backup owner found only on an existing Safe is refused."""
+        wallet = _make_wallet(tmp_path, safes={Chain.BASE: OTHER_SAFE})
+        wallet.canonical_backup_owner = LINKED
+
+        with pytest.raises(BackupOwnerNotLinkedError):
+            self._create(wallet, OTHER, {OTHER_SAFE: [EOA_ADDR, OTHER]})
+
+        assert Chain.GNOSIS not in wallet.safes
+
+    def test_create_safe_with_linked_backup_owner_reads_no_safe_owners(
+        self, tmp_path: Path
+    ) -> None:
+        """With one linked, unreadable Safe owners do not stop the Safe."""
+        wallet = _make_wallet(tmp_path, safes={Chain.BASE: OTHER_SAFE})
+        wallet.canonical_backup_owner = LINKED
+
+        _, create_safe = self._create(wallet, None, ConnectionError("rpc down"))
+
+        create_safe.assert_called_once_with(chain=Chain.GNOSIS, backup_owner=LINKED)
+
     def test_create_safe_accepts_backup_owner_of_existing_safe(
         self, tmp_path: Path
     ) -> None:
@@ -3008,6 +3031,7 @@ class TestNewSafeBackupOwner:
                 {OTHER_SAFE: [EOA_ADDR, LINKED], SAFE_ADDR: [EOA_ADDR]},
                 id="one_safe_without_backup",
             ),
+            pytest.param({OTHER_SAFE: [LINKED]}, id="master_eoa_not_an_owner"),
             pytest.param({}, id="no_safes"),
         ],
     )
