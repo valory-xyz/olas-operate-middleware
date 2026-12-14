@@ -111,11 +111,7 @@ class RetiredStakingProgramError(Exception):
 
 
 class BackupOwnerError(Exception):
-    """A new Master Safe cannot get the requested backup owner.
-
-    The exception text carries detail for the log; `public_message` is what
-    the API returns.
-    """
+    """A new Master Safe cannot get the requested backup owner; the text is for the log."""
 
     error_code: t.ClassVar[str]
     public_message: t.ClassVar[str]

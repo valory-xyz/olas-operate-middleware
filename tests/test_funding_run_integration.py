@@ -57,6 +57,8 @@ class TestFundingRunOnFork(OnFork):
         test_operate.wallet_manager.create(ledger_type=LedgerType.ETHEREUM)
         wallet = test_operate.wallet_manager.load(LedgerType.ETHEREUM)
         backup_owner = test_operate.keys_manager.create()
+        wallet.canonical_backup_owner = backup_owner
+        wallet.store()
         target = 10**18
         manager = test_operate.funding_run_manager
 

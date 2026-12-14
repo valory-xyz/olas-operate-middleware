@@ -61,6 +61,8 @@ from operate.wallet.master import CreateSafeStatus, EthereumMasterWallet
 
 from tests.conftest import OnFork, fork_add_balance, random_mnemonic
 
+BACKUP_OWNER = "0x" + "1" * 40
+
 
 @pytest.fixture
 def logged_in() -> bool:
@@ -398,6 +400,15 @@ def test_get_private_key(
 @pytest.mark.integration
 class TestWalletCreateSafe(OnFork):
     """Tests for wallet-related endpoints."""
+
+    @pytest.fixture(autouse=True)
+    def _linked_backup_owner(self, client: TestClient, password: str) -> None:
+        """Link the backup owner every new Safe in these tests gets."""
+        response = client.put(
+            "/api/wallet/safe",
+            json={"chain": "all", "backup_owner": BACKUP_OWNER, "password": password},
+        )
+        assert response.status_code == HTTPStatus.OK
 
     def _assert_safe_balances(
         self,

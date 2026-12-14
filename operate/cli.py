@@ -156,6 +156,7 @@ ACCOUNT_NOT_FOUND_ERROR = JSONResponse(
     content={"error": "User account not found."},
     status_code=HTTPStatus.NOT_FOUND,
 )
+MSG_INVALID_FUNDING_RUN = "Invalid funding run request."
 TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE = True
 
 logger = setup_logger(name="operate")
@@ -167,6 +168,14 @@ def service_not_found_error(service_config_id: str) -> JSONResponse:
         content={"error": f"Service {service_config_id} not found"},
         status_code=HTTPStatus.NOT_FOUND,
     )
+
+
+def _log_backup_owner_refusal(context: str, e: BackupOwnerError) -> None:
+    """Log a refused backup owner; an unreadable Safe is an error, with its traceback."""
+    if e.http_status == HTTPStatus.BAD_REQUEST:
+        logger.warning(f"{context} refused ({e.error_code}): {e}")
+    else:
+        logger.error(f"{context} failed ({e.error_code}): {e}", exc_info=e)
 
 
 async def forward_chat_to_agent(text: str, client_id: str) -> Response:
@@ -1185,7 +1194,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 ),
             )
         except BackupOwnerError as e:
-            logger.warning(f"POST /api/wallet/safe refused ({e.error_code}): {e}")
+            _log_backup_owner_refusal("POST /api/wallet/safe", e)
             return JSONResponse(content=e.to_response_body(), status_code=e.http_status)
         return JSONResponse(content=result, status_code=HTTPStatus.OK)
 
@@ -2305,9 +2314,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         embed provider or RPC detail, so it goes to the log only.
         """
         if isinstance(e, BackupOwnerError):
-            logger.warning(f"Funding run refused ({e.error_code}): {e}")
+            _log_backup_owner_refusal("Funding run", e)
             message = (
-                "Invalid funding run request."
+                MSG_INVALID_FUNDING_RUN
                 if e.http_status == HTTPStatus.BAD_REQUEST
                 else e.public_message
             )
@@ -2316,7 +2325,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=e.http_status,
             )
         for error_type, status, message in (
-            (FundingRunError, HTTPStatus.BAD_REQUEST, "Invalid funding run request."),
+            (FundingRunError, HTTPStatus.BAD_REQUEST, MSG_INVALID_FUNDING_RUN),
             (FundingRunNotFoundError, HTTPStatus.NOT_FOUND, "Funding run not found."),
             (
                 FundingRunConflictError,
@@ -2346,7 +2355,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         invalid_request = JSONResponse(
-            content={"error": "Invalid funding run request."},
+            content={"error": MSG_INVALID_FUNDING_RUN},
             status_code=HTTPStatus.BAD_REQUEST,
         )
         try:
@@ -2404,7 +2413,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         service_config_ids = request.query_params.getlist("service_config_id")
         if not service_config_ids:
             return JSONResponse(
-                content={"error": "Invalid funding run request."},
+                content={"error": MSG_INVALID_FUNDING_RUN},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
 

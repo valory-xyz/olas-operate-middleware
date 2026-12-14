@@ -581,6 +581,20 @@ class TestBackupOwner:
         env.tick_until(run, FundingRunStatus.COMPLETED)
         create.assert_called_with(chain=Chain.POLYGON, backup_owner=RUN_OWNER)
 
+    def test_safe_step_accepts_backup_owner_of_existing_safe(
+        self, tmp_path: Path
+    ) -> None:
+        """With none linked, a backup owner the Safe step accepts creates the Safe."""
+        env = Env(tmp_path)
+        run = _safe_only_run(env)
+
+        run = env.tick_until(run, FundingRunStatus.COMPLETED)
+
+        assert run.backup_owner == RUN_OWNER
+        env.wallet.create_safe_and_transfer_excess.assert_called_once_with(
+            chain=Chain.POLYGON, backup_owner=RUN_OWNER
+        )
+
     def test_safe_step_fails_closed_when_owners_unreadable(
         self, tmp_path: Path
     ) -> None:
@@ -597,9 +611,12 @@ class TestBackupOwner:
         assert run.error["error_code"] == "BACKUP_OWNER_CHECK_FAILED"
         create.side_effect = None
         create.return_value = ok
-        env.manager.retry(run.id)
+        run = env.manager.retry(run.id)
+
+        assert run.backup_owner == RUN_OWNER
         env.tick_until(run, FundingRunStatus.COMPLETED)
         assert create.call_count == 2
+        create.assert_called_with(chain=Chain.POLYGON, backup_owner=RUN_OWNER)
 
     def test_run_json_exposes_backup_owner_and_error_code(self, tmp_path: Path) -> None:
         """The run object carries backup_owner and the failed step's error_code."""
@@ -616,7 +633,7 @@ class TestBackupOwner:
         assert body["error"]["error_code"] == "BACKUP_OWNER_NOT_LINKED"
 
     def test_run_without_error_code_loads(self, tmp_path: Path) -> None:
-        """A failure without a code keeps the error shape it had."""
+        """A failure other than a backup owner refusal carries no error_code."""
         env = Env(tmp_path)
         run = _safe_only_run(env)
         env.wallet.create_safe_and_transfer_excess.side_effect = RuntimeError("rpc")

@@ -1577,11 +1577,7 @@ class EthereumMasterWallet(
         return backup_owners
 
     def resolve_new_safe_backup_owner(self, backup_owner: t.Optional[str]) -> str:
-        """Backup owner a new Safe must get; raises BackupOwnerError.
-
-        With a linked backup owner, only that one. Without, one already on an
-        existing Safe or, when none is requested, the one every Safe shares.
-        """
+        """Backup owner a new Safe must get; raises BackupOwnerError."""
         requested = (
             None if backup_owner is None else self.checked_backup_owner(backup_owner)
         )

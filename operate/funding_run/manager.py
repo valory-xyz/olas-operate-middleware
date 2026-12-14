@@ -39,6 +39,7 @@ import typing as t
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http import HTTPStatus
 from logging import Logger
 from pathlib import Path
 
@@ -1426,6 +1427,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 elif step.kind == FundingStepKind.SAFE_AND_TRANSFER:
                     self._advance_safe(run, step)
             except BackupOwnerError as e:
+                if e.http_status != HTTPStatus.BAD_REQUEST:
+                    self.logger.exception(
+                        f"[FUNDING RUN] {run.id} step {step.id} raised"
+                    )
                 step.status = FundingStepStatus.FAILED
                 step.message = str(e)
                 error_code = e.error_code
