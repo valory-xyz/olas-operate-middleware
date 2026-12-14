@@ -762,8 +762,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origin_regex=r"^http://localhost:\d+$",
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     @app.middleware("http")

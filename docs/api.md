@@ -4,6 +4,10 @@
 
 Most endpoints require authentication. Users must first create an account and log in to access protected resources.
 
+## Cross-origin requests
+
+Browser requests are accepted only from `http://localhost:<port>` origins. CORS preflights may ask for the `Authorization` and `Content-Type` request headers.
+
 ## Error Handling
 
 All endpoints return consistent error responses in JSON format:
