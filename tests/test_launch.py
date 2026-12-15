@@ -165,10 +165,6 @@ def _run_daemon(home: t.Optional[Path]) -> MagicMock:
     return steps
 
 
-def _step_order(steps: MagicMock) -> t.List[str]:
-    return [name for name, _, _ in steps.mock_calls if "." not in name]
-
-
 def test_daemon_reads_launch_config_before_starting() -> None:
     """With a bad launch config, ``operate daemon`` stops before touching stdin, the port or the app."""
     from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
@@ -197,7 +193,8 @@ def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
 
 def test_daemon_steps_run_in_order(tmp_path: Path) -> None:
     """Standard input is read, then detached, then the previous instance is stopped, then the app is built."""
-    assert _step_order(_run_daemon(tmp_path)) == [
+    steps = _run_daemon(tmp_path)
+    assert [name for name, _, _ in steps.mock_calls if "." not in name] == [
         "read_launch_config",
         "detach_stdin",
         "AppSingleInstance",
@@ -340,6 +337,19 @@ def test_preflight_refuses_unlisted_header() -> None:
             },
         )
     assert resp.status_code == HTTPStatus.BAD_REQUEST
+
+
+EMPTY_TOKEN_LAUNCH = LaunchConfig(token="", allowed_origin=ORIGIN)  # nosec B106
+
+
+def test_create_app_refuses_an_empty_token() -> None:
+    """``create_app`` refuses an empty launch token before building anything."""
+    from operate.cli import create_app  # pylint: disable=import-outside-toplevel
+
+    with patch("operate.cli.OperateApp") as operate_app:
+        with pytest.raises(ValueError, match="empty"):
+            create_app(launch=EMPTY_TOKEN_LAUNCH)
+    operate_app.assert_not_called()
 
 
 def test_empty_token_is_refused() -> None:

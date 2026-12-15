@@ -19,6 +19,7 @@
 
 """Tests for the checks each route declares."""
 
+import inspect
 import typing as t
 from http import HTTPStatus
 from unittest.mock import MagicMock
@@ -271,14 +272,20 @@ def test_public_route_is_served_without_an_account(method: str, path: str) -> No
     assert resp.json() not in FAILURE_BODIES
 
 
-def _post_logged_in(path: str, account_password: str, json_body: t.Any) -> t.Any:
+def _post_logged_in(
+    path: str,
+    account: t.Optional[MagicMock],
+    password: t.Optional[str] = PASSWORD_IN_USE,
+    **request: t.Any,
+) -> t.Any:
+    """POST ``request`` to ``path`` with ``account`` and the login ``password``."""
     m = _make_mock_operate()
-    m.user_account = _account(account_password)
-    m.password = PASSWORD_IN_USE
+    m.user_account = account
+    m.password = password
     stack, app, _, _ = _open_app(m)
     with stack:
         with launch_client(app, raise_server_exceptions=False) as client:
-            resp = client.post(path, json=json_body)
+            resp = client.post(path, **request)
     return resp, m
 
 
@@ -294,9 +301,11 @@ def test_password_in_body_is_the_current_password(path: str) -> None:
         "withdraw_assets": {"gnosis": {}},
     }
     accepted, accepted_operate = _post_logged_in(
-        path, new_password, {**request, "password": new_password}
+        path, _account(new_password), json={**request, "password": new_password}
     )
-    refused, _ = _post_logged_in(path, new_password, {"password": PASSWORD_IN_USE})
+    refused, _ = _post_logged_in(
+        path, _account(new_password), json={"password": PASSWORD_IN_USE}
+    )
     assert accepted.json() != FAILURE_RESPONSE[PASSWORD][1]
     accepted_operate.wallet_manager.load.assert_called()
     assert refused.status_code == HTTPStatus.UNAUTHORIZED
@@ -319,36 +328,22 @@ NON_STRING_PASSWORDS = [  # nosec B105
 )
 def test_password_in_body_must_be_a_string(path: str, body: t.Any) -> None:
     """A body without a string password gets the invalid-password answer."""
-    resp, _ = _post_logged_in(path, PASSWORD_IN_USE, body)
+    resp, _ = _post_logged_in(path, _account(), json=body)
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
 
 
-def _post_raw_logged_in(path: str, content: bytes, **state: t.Any) -> t.Any:
-    m = _make_mock_operate()
-    m.user_account = _account()
-    m.password = PASSWORD_IN_USE
-    for name, value in state.items():
-        setattr(m, name, value)
-    stack, app, _, _ = _open_app(m)
-    with stack:
-        with launch_client(app, raise_server_exceptions=False) as client:
-            return client.post(path, content=content)
-
-
 def test_malformed_body_gets_the_invalid_password_answer() -> None:
     """Logged in, a body that is not JSON gets 401, not an error."""
-    resp = _post_raw_logged_in("/api/wallet/withdraw", b"not json")
+    resp, _ = _post_logged_in("/api/wallet/withdraw", _account(), content=b"not json")
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
 
 
 def test_password_in_body_without_an_account_is_refused() -> None:
     """Logged in with no account, the password check refuses the request."""
-    resp = _post_raw_logged_in(
-        "/api/wallet/withdraw",
-        b'{"password": "the-password"}',
-        user_account=None,
+    resp, _ = _post_logged_in(
+        "/api/wallet/withdraw", None, json={"password": PASSWORD_IN_USE}
     )
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
@@ -356,12 +351,9 @@ def test_password_in_body_without_an_account_is_refused() -> None:
 
 def test_login_check_runs_before_the_body_is_read() -> None:
     """Logged out, a malformed body gets the login answer."""
-    m = _make_mock_operate()
-    m.user_account = _account()
-    stack, app, _, _ = _open_app(m)
-    with stack:
-        with launch_client(app, raise_server_exceptions=False) as client:
-            resp = client.post("/api/wallet/mnemonic", content=b"not json")
+    resp, _ = _post_logged_in(
+        "/api/wallet/mnemonic", _account(), password=None, content=b"not json"
+    )
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[LOGIN][1]
 
@@ -375,14 +367,25 @@ def test_login_check_runs_before_the_body_is_read() -> None:
 )
 def test_empty_password_counts_as_logged_in(path: str, expected: t.Any) -> None:
     """A set but empty password is logged in: logout routes refuse, login routes serve."""
-    m = _make_mock_operate()
-    m.user_account = _account()
-    m.password = ""  # nosec B105
-    stack, app, _, _ = _open_app(m)
-    with stack:
-        with launch_client(app, raise_server_exceptions=False) as client:
-            resp = client.post(path, json={"ledger_type": "ethereum"})
+    resp, _ = _post_logged_in(
+        path, _account(), password="", json={"ledger_type": "ethereum"}  # nosec B106
+    )
     if expected is None:
         assert resp.json() not in FAILURE_BODIES
     else:
         assert resp.json() == expected
+
+
+def test_operate_app_provides_what_the_checks_read() -> None:
+    """``OperateApp`` and ``UserAccount`` have the members ``Operate`` and ``Account`` declare."""
+    # pylint: disable=import-outside-toplevel
+    from operate.account.user import UserAccount
+    from operate.cli import OperateApp
+    from operate.operate_http.route_checks import Account, Operate
+
+    for name, member in vars(Operate).items():
+        if isinstance(member, property):
+            assert isinstance(getattr(OperateApp, name), property), name
+    assert list(inspect.signature(UserAccount.is_valid).parameters) == list(
+        inspect.signature(Account.is_valid).parameters
+    )
