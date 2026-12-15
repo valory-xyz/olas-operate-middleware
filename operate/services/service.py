@@ -29,6 +29,7 @@ import subprocess  # nosec
 import sys
 import tempfile
 import time
+import traceback
 import typing as t
 import uuid
 from copy import copy
@@ -142,6 +143,13 @@ AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_a
 logger = setup_logger("operate.services.service")
 
 
+def _has_files_outside_cid(path: Path) -> bool:
+    """Whether `path` holds files the package CID does not cover (`__pycache__`, `*.pyc`)."""
+    return any(
+        p.name == "__pycache__" or p.name.endswith(".pyc") for p in path.rglob("*")
+    )
+
+
 def download_verified(hash_id: str, target_dir: Path) -> Path:
     """Download a package into `target_dir`, replacing any same-named one only once its CID matches."""
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -153,6 +161,10 @@ def download_verified(hash_id: str, target_dir: Path) -> Path:
         if cid != hash_id:
             raise PackageCidMismatchError(
                 f"Downloaded package hashes to {cid}, not {hash_id}."
+            )
+        if _has_files_outside_cid(package_temp_path):
+            raise PackageCidMismatchError(
+                f"Downloaded package {hash_id} holds files its CID does not cover."
             )
         target_path = target_dir / package_temp_path.name
         if target_path.exists():
@@ -662,17 +674,11 @@ class Deployment(LocalResource):
         self.status = DeploymentStatus.BUILT
         self.store()
 
-    def _build_host(  # pragma: no cover
-        self,
-        keys: t.List[t.Dict],
-        force: bool = True,
-        chain: t.Optional[str] = None,
-        with_tm: bool = True,
-    ) -> None:
-        """Build host depployment."""
+    def _clear_host_build(self, force: bool) -> bool:
+        """Stop and remove an existing host build when `force` is set; whether a build should follow."""
         build = self.path / DEPLOYMENT_DIR
         if build.exists() and not force:
-            return
+            return False
 
         if build.exists() and force:
             stop_host_deployment(build_dir=build)
@@ -693,7 +699,16 @@ class Deployment(LocalResource):
                 )
                 time.sleep(3)
                 shutil.rmtree(build)
+        return True
 
+    def _build_host(  # pragma: no cover
+        self,
+        keys: t.List[t.Dict],
+        chain: t.Optional[str] = None,
+        with_tm: bool = True,
+    ) -> None:
+        """Build host depployment."""
+        build = self.path / DEPLOYMENT_DIR
         service = Service.load(path=self.path)
         if service.helper.config.number_of_agents > 1:
             raise RuntimeError(
@@ -802,13 +817,15 @@ class Deployment(LocalResource):
                     "SSL_CERT_PATH": str(ssl_cert_path),
                 }
             )
+            # Stopped here, not in the child, so the deployment manager's state stays in this process.
+            if not self._clear_host_build(force=force):
+                return
             self._build_host_in_child_process(
                 env={**os.environ, **service.env_variables_as_environment()},
                 keys=[
                     keys_manager.get(address).json
                     for address in service.agent_addresses
                 ],
-                force=force,
                 chain=chain,
                 with_tm=service.agent_release["is_aea"],
             )
@@ -824,13 +841,14 @@ class Deployment(LocalResource):
         process.start()
         sender.close()
         try:
-            error = receiver.recv()
+            error, child_traceback = receiver.recv()
         except EOFError:
-            error = None
+            error, child_traceback = None, None
         finally:
             receiver.close()
             process.join()
         if error is not None:
+            logger.error(f"Host build failed in the child process:\n{child_traceback}")
             raise error
         if process.exitcode != 0:
             raise RuntimeError(f"Host build exited with code {process.exitcode}.")
@@ -1487,8 +1505,7 @@ class Service(LocalResource):
 
         Note that this method modifies os.environ. Consider if you need a backup of os.environ before using this method.
         """
-        for env_var, attributes in self.env_variables.items():
-            os.environ[env_var] = str(attributes.get("value", ""))
+        os.environ.update(self.env_variables_as_environment())
 
     def update_env_variables_values(
         self, env_var_to_value: t.Dict[str, t.Any], except_if_undefined: bool = False
@@ -1664,6 +1681,7 @@ def _run_host_build(  # pragma: no cover
 ) -> None:
     """Child-process entry point of a host build; sends back `None` or the raised error."""
     error: t.Optional[BaseException] = None
+    child_traceback: t.Optional[str] = None
     try:
         os.environ.clear()
         os.environ.update(env)
@@ -1672,9 +1690,10 @@ def _run_host_build(  # pragma: no cover
         )
     except Exception as e:  # pylint: disable=broad-except
         error = e
+        child_traceback = traceback.format_exc()
     try:
         pickle.dumps(error)
     except Exception:  # pylint: disable=broad-except
         error = RuntimeError(f"{type(error).__name__}: {error}")
-    sender.send(error)
+    sender.send((error, child_traceback))
     sender.close()

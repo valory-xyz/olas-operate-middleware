@@ -48,11 +48,6 @@ Prioritized by production risk. Only items with verified impact are listed.
 
 ### B. Data Integrity Fixes
 
-#### B1. Package deleted before new IPFS download succeeds
-**File:** `operate/services/service.py:1196-1206`
-**Issue:** In `update()`, old package is `shutil.rmtree()`'d before `IPFSTool().download()` — if download fails, old package is gone and state is corrupted.
-**Fix:** Download to temp location first, then swap. Or: keep old package until new download confirmed.
-
 #### B2. Unsafe global `os.environ["CUSTOM_CHAIN_RPC"]` mutation
 **File:** `operate/services/manage.py` (7+ locations: lines 350, 654, 1332, 1670, 2394, 2597, 2699)
 **Issue:** Global env var set before each chain operation. Not thread-safe — concurrent operations on different chains use wrong RPC. Code has `# TODO fix this` comments.

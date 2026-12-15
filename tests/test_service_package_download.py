@@ -31,7 +31,7 @@ from operate.services.service import Service, ServiceHelper, download_verified
 from tests.test_service_unit2 import _make_service
 
 PACKAGES_DIR = Path(__file__).parent / "packages"
-# The registry CID of the trader_pearl service package in PACKAGES_DIR.
+# The CID the registry publishes for the trader_pearl package; recomputed, not derived here.
 TRADER_PEARL_CID = "bafybeieoktxkvuyih37jud4cq7jpdtkzjtzmn53agkx4qyw2paxtbpfazy"
 OTHER_CID = "bafybeidicxsruh3r4a2xarawzan6ocwyvpn3ofv42po5kxf7x6ck7kn22u"
 
@@ -122,5 +122,48 @@ def test_update_replaces_package_once_verified(tmp_path: Path, ipfs: t.Any) -> N
         )
 
     assert not old_package.exists()
+    assert (service.path / "trader_pearl" / "service.yaml").exists()
+    assert Service.load(service.path).hash == TRADER_PEARL_CID
+
+
+@pytest.mark.parametrize("extra", ["__pycache__/module.cpython-314.pyc", "stray.pyc"])
+def test_download_rejects_files_outside_cid(tmp_path: Path, extra: str) -> None:
+    """A download carrying files its CID does not cover is rejected."""
+
+    def _serve_with_extra(hash_id: str, target_dir: t.Union[str, Path]) -> str:
+        path = Path(_serve_fixture(hash_id, target_dir))
+        (path / extra).parent.mkdir(parents=True, exist_ok=True)
+        (path / extra).write_bytes(b"not covered")
+        return str(path)
+
+    with patch("operate.services.service.IPFSTool") as tool:
+        tool.return_value.download.side_effect = _serve_with_extra
+        with pytest.raises(PackageCidMismatchError, match="does not cover"):
+            download_verified(TRADER_PEARL_CID, tmp_path)
+
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("package_path", ["trader_pearl", ""])
+def test_update_keeps_the_package_it_downloaded(
+    tmp_path: Path, ipfs: t.Any, package_path: str
+) -> None:
+    """An update to a same-named package, or with no stored package path, keeps the new package and the service."""
+    service = _make_service(tmp_path, package_path=package_path)
+    if package_path:
+        shutil.copytree(PACKAGES_DIR / "trader_pearl", service.path / package_path)
+
+    with (
+        patch.object(
+            Service, "service_public_id", return_value="valory/trader_pearl:0.1.0"
+        ),
+        patch.object(ServiceHelper, "ledger_configs", return_value={}),
+    ):
+        service.update(
+            {"hash": TRADER_PEARL_CID},
+            allow_different_service_public_id=True,
+            partial_update=True,
+        )
+
     assert (service.path / "trader_pearl" / "service.yaml").exists()
     assert Service.load(service.path).hash == TRADER_PEARL_CID

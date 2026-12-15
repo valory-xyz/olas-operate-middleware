@@ -22,6 +22,8 @@
 import json
 import multiprocessing
 import os
+import shutil
+import sys
 import time
 import typing as t
 from pathlib import Path
@@ -1028,18 +1030,42 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
+            patch.object(depl, "_clear_host_build", return_value=True) as mock_clear,
             patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
             depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
 
+        mock_clear.assert_called_once_with(force=True)
         mock_child.assert_called_once_with(
             env={**os.environ, "TEMPLATE": "1"},
             keys=[{"address": _AGENT_ADDR}],
-            force=True,
             chain=None,
             with_tm=is_aea,
         )
         mock_service.consume_env_variables.assert_not_called()
+
+    def test_build_host_keeps_existing_build_without_force(
+        self, tmp_path: Path
+    ) -> None:
+        """build(force=False) keeps an existing host build and starts no child."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+        mock_service = self._make_mock_service()
+
+        with (
+            patch("operate.services.service.Service.load", return_value=mock_service),
+            patch(
+                "operate.services.service.create_ssl_certificate",
+                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+            ),
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
+        ):
+            depl.build(keys_manager=MagicMock(), force=False)
+
+        mock_stop.assert_not_called()
+        mock_child.assert_not_called()
+        assert (tmp_path / DEPLOYMENT_DIR).exists()
 
     def test_build_docker_restores_env(self, tmp_path: Path) -> None:
         """build() in docker mode restores os.environ after the build."""
@@ -1131,6 +1157,64 @@ def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
     os._exit(3)  # pylint: disable=protected-access
 
 
+class TestClearHostBuild:
+    """Deployment._clear_host_build stops and removes a build in this process."""
+
+    def test_no_build_dir_builds(self, tmp_path: Path) -> None:
+        """With no build dir, a build follows and nothing is stopped."""
+        depl = Deployment.new(path=tmp_path)
+
+        with patch("operate.services.service.stop_host_deployment") as mock_stop:
+            assert depl._clear_host_build(force=False) is True
+
+        mock_stop.assert_not_called()
+
+    def test_force_stops_and_removes_build(self, tmp_path: Path) -> None:
+        """With force, the running deployment is stopped and the build dir removed."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+
+        with (
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
+            patch("operate.services.service.time.sleep"),
+            patch.object(depl, "copy_previous_agent_run_logs") as mock_copy,
+        ):
+            assert depl._clear_host_build(force=True) is True
+
+        mock_stop.assert_called_once_with(build_dir=tmp_path / DEPLOYMENT_DIR)
+        mock_copy.assert_called_once_with()
+        assert not (tmp_path / DEPLOYMENT_DIR).exists()
+
+    def test_force_survives_log_copy_and_first_removal_failures(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed log copy is logged, and a failed first removal is retried."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+        real_rmtree = shutil.rmtree
+        attempts: t.List[Path] = []
+
+        def _flaky_rmtree(path: Path) -> None:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise OSError("busy")
+            real_rmtree(path)
+
+        with (
+            patch("operate.services.service.stop_host_deployment"),
+            patch("operate.services.service.time.sleep"),
+            patch.object(
+                depl, "copy_previous_agent_run_logs", side_effect=OSError("full")
+            ),
+            patch("operate.services.service.shutil.rmtree", side_effect=_flaky_rmtree),
+        ):
+            assert depl._clear_host_build(force=True) is True
+
+        assert len(attempts) == 2
+        assert not (tmp_path / DEPLOYMENT_DIR).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs the fork start method")
 class TestHostBuildChildProcess:
     """The host build runs in a child process."""
 
@@ -1185,13 +1269,18 @@ class TestHostBuildChildProcess:
         assert depl.status == DeploymentStatus.BUILT
 
     def test_host_build_error_reaches_caller(self, tmp_path: Path) -> None:
-        """A failing build raises the child's error, and the environment stays unchanged."""
+        """A failing build raises the child's error, logs its traceback, and leaves the environment unchanged."""
         environment = dict(os.environ)
 
-        with pytest.raises(ValueError, match="cannot build sc-test"):
+        with (
+            patch("operate.services.service.logger") as mock_logger,
+            pytest.raises(ValueError, match="cannot build sc-test"),
+        ):
             self._build(tmp_path, _fake_host_build_failing)
 
         assert dict(os.environ) == environment
+        logged = mock_logger.error.call_args.args[0]
+        assert "_fake_host_build_failing" in logged
 
     def test_host_build_unpicklable_error_reaches_caller(self, tmp_path: Path) -> None:
         """An error that cannot cross processes arrives as a RuntimeError naming it."""

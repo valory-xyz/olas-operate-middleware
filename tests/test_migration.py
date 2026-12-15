@@ -654,6 +654,7 @@ class TestMigrateServiceVersionMigrationPaths:
             )
 
         assert result is True
+        assert mock_pkg.exists()
         updated = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
         # multisig should have been replaced (no longer "0xm")
         assert updated["chain_configs"]["gnosis"]["chain_data"]["multisig"] != "0xm"
@@ -721,7 +722,7 @@ class TestMigrateServiceVersionMigrationPaths:
     def test_migrate_service_service_path_in_final_cleanup_and_rmtree(
         self, tmp_path: Path
     ) -> None:
-        """Test final cleanup uses service_path (lines 410-411) and removes existing pkg dir (line 416)."""
+        """Test final cleanup uses service_path and removes the existing package dir once the new one is downloaded."""
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
 
         service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v8sptest"
@@ -742,7 +743,6 @@ class TestMigrateServiceVersionMigrationPaths:
             json.dumps(config_data), encoding="utf-8"
         )
 
-        # A pre-existing package dir is removed once the new one is downloaded
         existing_pkg = service_dir / "trader_pearl"
         existing_pkg.mkdir()
 
@@ -755,7 +755,6 @@ class TestMigrateServiceVersionMigrationPaths:
             )
 
         assert result is True
-        # The old existing package dir should have been removed (line 416)
         assert not existing_pkg.exists()
 
 

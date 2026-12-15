@@ -147,7 +147,10 @@ def _stored_env_spec(service: "Service") -> EnvSpec:
         if provision_type == ServiceEnvProvisionType.FIXED:
             spec[name] = t.cast(
                 FixedEnv,
-                {"provision_type": "fixed", "value": attributes.get("value", "")},
+                {
+                    "provision_type": ServiceEnvProvisionType.FIXED.value,
+                    "value": attributes.get("value", ""),
+                },
             )
         else:
             spec[name] = t.cast(
@@ -219,7 +222,7 @@ class ServiceAllowlist:
             ) from e
         for entry in data["services"]:
             for name, spec in entry["env_variables"].items():
-                if spec["provision_type"] == "fixed" and (
+                if spec["provision_type"] == ServiceEnvProvisionType.FIXED.value and (
                     ("value" in spec) == ("value_by_chain" in spec)
                 ):
                     raise ServiceAllowlistError(

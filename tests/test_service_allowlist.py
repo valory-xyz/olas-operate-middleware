@@ -23,7 +23,7 @@ import json
 import typing as t
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -639,6 +639,40 @@ class TestUpdate:
             _stored_service(),
         )
 
+    def test_update_checks_connect_value_against_stored_home_chain(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """On update, a per-chain fixed value is the one for the stored home chain."""
+        service = _stored_service(
+            service_hash=CONNECT_HASH,
+            agent_release=CONNECT_RELEASE,
+            env_variables={},
+            home_chain="polygon",
+        )
+
+        allowlist.check_update(
+            {
+                "env_variables": {
+                    "FUND_REQUIREMENTS": _var(
+                        "fixed", CONNECT_FUND_REQUIREMENTS["polygon"]
+                    )
+                }
+            },
+            service,
+        )
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_update(
+                {
+                    "home_chain": "gnosis",
+                    "env_variables": {
+                        "FUND_REQUIREMENTS": _var(
+                            "fixed", CONNECT_FUND_REQUIREMENTS["gnosis"]
+                        )
+                    },
+                },
+                service,
+            )
+
     def test_update_accepts_rpc_refresh(self, allowlist: ServiceAllowlist) -> None:
         """An RPC-only PATCH passes, for listed and no-longer-listed hashes."""
         template = {"configurations": {"gnosis": {"rpc": "https://rpc"}}}
@@ -742,3 +776,32 @@ class TestApi:
 
         assert response.status_code == 200
         client.manager.update.assert_called_once()
+
+
+def test_manager_create_skips_allowlist(tmp_path: Path) -> None:
+    """ServiceManager.create, as Quickstart calls it, does not check the allowlist."""
+    # pylint: disable-next=import-outside-toplevel
+    from operate.services.manage import ServiceManager
+
+    manager = ServiceManager(
+        path=tmp_path,
+        keys_manager=MagicMock(),
+        wallet_manager=MagicMock(),
+        funding_manager=MagicMock(),
+        logger=MagicMock(),
+        skip_dependency_check=True,
+    )
+    new_service = MagicMock(agent_addresses=["0x" + "a" * 40])
+    with (
+        patch(
+            "operate.services.service_allowlist.ServiceAllowlist.check_create",
+            side_effect=AssertionError("allowlist checked"),
+        ),
+        patch(
+            "operate.services.manage.Service.new", return_value=new_service
+        ) as service_new,
+    ):
+        service = manager.create(_trader_create(hash="bafybeiquickstartonly"))
+
+    assert service is new_service
+    service_new.assert_called_once()
