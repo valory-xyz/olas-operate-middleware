@@ -518,6 +518,25 @@ async def test_chunked_body_reads_empty_as_an_object(
     assert [message["body"] for message in received] == expected
 
 
+async def test_disconnect_is_passed_on_unchanged() -> None:
+    """A message that is not part of the body reaches the route as sent."""
+    disconnect = {"type": "http.disconnect"}
+    received: t.List[t.Any] = []
+
+    async def inner(_scope: t.Any, receive: t.Any, _send: t.Any) -> None:
+        received.append(await receive())
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "headers": [(b"content-type", b"application/json")],
+    }
+    await JsonWritesMiddleware(inner)(
+        scope, AsyncMock(return_value=disconnect), AsyncMock()
+    )
+    assert received == [disconnect]
+
+
 # ── Stopping a previous instance ──────────────────────────────────────────────
 
 
