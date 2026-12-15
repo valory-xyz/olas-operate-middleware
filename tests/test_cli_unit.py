@@ -1174,7 +1174,7 @@ class TestCreateSafeRoute:
         wallet_mock.create_safe_and_transfer_excess.side_effect = error
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
-        with stack:
+        with stack, patch("operate.cli.logger") as mock_logger:
             with TestClient(app) as client:
                 resp = client.post(
                     "/api/wallet/safe", json={"chain": "gnosis", "backup_owner": "0x1"}
@@ -1184,6 +1184,14 @@ class TestCreateSafeRoute:
             "error": error.public_message,
             "error_code": error.error_code,
         }
+        refusal_logs = [
+            c for c in mock_logger.method_calls if error.error_code in str(c)
+        ]
+        if status == HTTPStatus.BAD_REQUEST:
+            assert [c[0] for c in refusal_logs] == ["warning"]
+        else:
+            assert [c[0] for c in refusal_logs] == ["error"]
+            assert refusal_logs[0].kwargs["exc_info"] is error
 
 
 class TestUpdateSafeRoute:

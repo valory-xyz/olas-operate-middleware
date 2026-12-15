@@ -118,7 +118,7 @@ class BackupOwnerError(Exception):
     http_status: t.ClassVar[HTTPStatus] = HTTPStatus.BAD_REQUEST
 
     def to_response_body(self) -> t.Dict:
-        """Return the full response body, `error` included."""
+        """Response body for this refusal."""
         return {"error": self.public_message, "error_code": self.error_code}
 
 

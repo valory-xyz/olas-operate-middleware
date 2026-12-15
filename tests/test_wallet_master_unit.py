@@ -2935,7 +2935,9 @@ class TestNewSafeBackupOwner:
             )
         return result, cs
 
-    @pytest.mark.parametrize("sent", [BACKUP_ADDR, LINKED, LINKED.lower()])
+    @pytest.mark.parametrize(
+        "sent", [LINKED, LINKED.lower(), "0x" + LINKED[2:].upper()]
+    )
     def test_create_safe_accepts_linked_backup_owner(
         self, tmp_path: Path, sent: str
     ) -> None:

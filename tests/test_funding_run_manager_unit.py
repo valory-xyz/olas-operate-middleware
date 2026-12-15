@@ -496,7 +496,7 @@ class TestBackupOwner:
     def test_create_run_without_new_safe_rejects_non_address(
         self, tmp_path: Path
     ) -> None:
-        """A non-address is still a plain invalid request when no Safe is created."""
+        """A non-address is a plain invalid request when no Safe is created."""
         env = Env(tmp_path, safes={Chain.POLYGON: SAFE})
 
         with pytest.raises(FundingRunError):
@@ -669,6 +669,24 @@ class TestBackupOwner:
         assert run.backup_owner == RUN_OWNER
         env.tick_until(run, FundingRunStatus.COMPLETED)
         create.assert_called_with(chain=Chain.POLYGON, backup_owner=RUN_OWNER)
+
+    def test_retry_after_not_linked_keeps_the_run_backup_owner(
+        self, tmp_path: Path
+    ) -> None:
+        """Only a changed backup owner is replaced on retry; another one linked fails as changed."""
+        env = Env(tmp_path)
+        run = _safe_only_run(env)
+        create = env.wallet.create_safe_and_transfer_excess
+        create.side_effect = BackupOwnerNotLinkedError("on no existing Safe")
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+
+        env.wallet.canonical_backup_owner = LINKED
+        run = env.manager.retry(run.id)
+
+        assert run.backup_owner == RUN_OWNER
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+        assert run.error is not None
+        assert run.error["error_code"] == "BACKUP_OWNER_CHANGED"
 
     def test_safe_step_accepts_backup_owner_of_existing_safe(
         self, tmp_path: Path

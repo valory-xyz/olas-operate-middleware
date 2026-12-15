@@ -1253,7 +1253,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 try:
                     backup_owner = wallet.checked_backup_owner(backup_owner_raw)
                 except BackupOwnerInvalidError as e:
-                    logger.warning(f"PUT /api/wallet/safe refused: {e}")
+                    _log_backup_owner_refusal("PUT /api/wallet/safe", e)
                     return JSONResponse(
                         content=e.to_response_body(), status_code=e.http_status
                     )
