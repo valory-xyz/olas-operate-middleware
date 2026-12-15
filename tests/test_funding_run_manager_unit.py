@@ -548,6 +548,24 @@ class TestBackupOwner:
         with pytest.raises(FundingRunConflictError):
             _safe_only_run(env)
 
+    @pytest.mark.parametrize(
+        "amounts",
+        [
+            pytest.param({POLYGON_OLAS: -1}, id="negative"),
+            pytest.param({POLYGON_OLAS: "x"}, id="not_a_number"),
+            pytest.param({NATIVE: 0, "0x" + "9" * 40: 1}, id="unsupported_token"),
+        ],
+    )
+    def test_create_run_reports_a_conflict_before_checking_deposit_amounts(
+        self, tmp_path: Path, amounts: t.Dict[str, t.Any]
+    ) -> None:
+        """A run already processing is a conflict, whatever a deposit to a chain with no Safe asks for."""
+        env = Env(tmp_path)
+        _safe_only_run(env)
+
+        with pytest.raises(FundingRunConflictError):
+            _deposit_run(env, amounts=amounts)
+
     def test_refused_create_run_keeps_the_waiting_run(self, tmp_path: Path) -> None:
         """A create refused for its backup owner neither replaces nor cancels the waiting run."""
         env = Env(tmp_path)
@@ -670,6 +688,26 @@ class TestBackupOwner:
         assert run.backup_owner == LINKED
         env.tick_until(run, FundingRunStatus.COMPLETED)
         create.assert_called_with(chain=Chain.POLYGON, backup_owner=LINKED)
+
+    @pytest.mark.parametrize(
+        ("linked", "expected"), [(LINKED, LINKED), (None, RUN_OWNER)]
+    )
+    def test_retry_after_a_refused_backup_owner_takes_the_linked_one(
+        self, tmp_path: Path, linked: t.Optional[str], expected: str
+    ) -> None:
+        """Retry after INVALID takes the linked backup owner, and keeps the run's while none is linked."""
+        env = Env(tmp_path)
+        run = _safe_only_run(env)
+        create = env.wallet.create_safe_and_transfer_excess
+        create.side_effect = BackupOwnerInvalidError("not an address")
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+        assert run.error is not None
+        assert run.error["error_code"] == "BACKUP_OWNER_INVALID"
+
+        env.wallet.canonical_backup_owner = linked
+        run = env.manager.retry(run.id)
+
+        assert run.backup_owner == expected
 
     def test_safe_step_fails_when_backup_owner_not_linked(self, tmp_path: Path) -> None:
         """With none linked, a run whose backup owner is refused fails NOT_LINKED."""

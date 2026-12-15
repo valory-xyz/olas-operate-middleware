@@ -55,6 +55,7 @@ from operate.exceptions import (
     BackupOwnerChangedError,
     BackupOwnerCheckFailedError,
     BackupOwnerError,
+    BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
 )
 from operate.funding_run.models import (
@@ -403,6 +404,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 service_config_id
             ):
                 raise FundingRunError("Invalid 'service_config_id'.")
+        # Conflicts first, on every path.
+        with self._locked():
+            self._replaceable_run()
         # A deposit with nothing to add completes without a Safe step.
         creates_safe = destination not in self._wallet().safes and (
             run_mode == FundingRunMode.ONBOARD
@@ -419,9 +423,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
 
         if creates_safe:
-            # Conflicts first, then resolve unlocked: it reads Safe owners over RPC.
-            with self._locked():
-                self._replaceable_run()
+            # Resolved unlocked: it reads Safe owners over RPC.
             # Stored resolved, so the Safe step can tell if the linked one changed.
             backup_owner = self._wallet().resolve_new_safe_backup_owner(backup_owner)
         else:
@@ -792,11 +794,13 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                         self._reset_requests(run, run.requests_of(step))
                 if step.status == FundingStepStatus.FAILED:
                     self._reset_step(step)
-            if (
-                run.error
-                and run.error.get("error_code") == BackupOwnerChangedError.error_code
+            linked = self._wallet().canonical_backup_owner
+            error_code = run.error.get("error_code") if run.error else None
+            # A changed or refused backup owner gives way to the linked one.
+            if error_code == BackupOwnerChangedError.error_code or (
+                error_code == BackupOwnerInvalidError.error_code and linked
             ):
-                run.backup_owner = self._wallet().canonical_backup_owner
+                run.backup_owner = linked
             run.sending_request_ids = []
             run.error = None
             run.status = FundingRunStatus.PROCESSING
