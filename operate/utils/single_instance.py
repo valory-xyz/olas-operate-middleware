@@ -31,6 +31,8 @@ from typing import Callable, Optional
 import psutil
 import requests
 
+from operate.constants import kill_route
+
 
 class AppSingleInstance:
     """Ensure that only one instance of an application is running."""
@@ -51,8 +53,8 @@ class AppSingleInstance:
 
         :param port_number: the port the previous instance may hold.
         :param shutdown_endpoint: the endpoint tried first.
-        :param kill_file: the previous instance's kill file, read now, before
-            a new instance replaces it; its route is tried second.
+        :param kill_file: the previous instance's kill file, read now; its route
+            is tried second.
         """
         self.port_number = port_number
         self.shutdown_endpoint = shutdown_endpoint
@@ -68,10 +70,10 @@ class AppSingleInstance:
             secret = kill_file.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             return None
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             self.logger.warning(f"Cannot read the kill file {kill_file}: {e!r}")
             return None
-        return f"/{secret}" if secret else None
+        return kill_route(secret) if secret else None
 
     @staticmethod
     def is_port_in_use(port: int) -> bool:

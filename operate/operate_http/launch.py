@@ -122,7 +122,10 @@ class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
         :param app: the wrapped app.
         :param token: the launch token.
         :param token_free_path: the one path served to a GET without the token.
+        :raises ValueError: if ``token`` is empty.
         """
+        if not token:
+            raise ValueError("The launch token is empty.")
         self.app = app
         self._token = token.encode()
         self._token_free_path = token_free_path

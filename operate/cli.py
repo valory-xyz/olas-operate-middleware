@@ -71,12 +71,13 @@ from operate.constants import (
     MSG_INVALID_PASSWORD,
     MSG_NEW_PASSWORD_MISSING,
     OPERATE,
-    OPERATE_HOME,
     SERVICES_DIR,
     USER_JSON,
     VERSION_FILE,
     WALLETS_DIR,
     WALLET_RECOVERY_DIR,
+    kill_route,
+    operate_home,
 )
 from operate.exceptions import (
     RecoveryModuleNotEnabledError,
@@ -269,7 +270,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         home: t.Optional[Path] = None,
     ) -> None:
         """Initialize object."""
-        self._path = (home or OPERATE_HOME).resolve()
+        self._path = operate_home(home)
         self._services = self._path / SERVICES_DIR
         self._keys = self._path / KEYS_DIR
         self.setup()
@@ -573,7 +574,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     *,
     launch: LaunchConfig,
 ) -> FastAPI:
-    """Create FastAPI object, serving only requests that carry the launch token."""
+    """Create FastAPI object."""
     HEALTH_CHECKER_OFF = os.environ.get("HEALTH_CHECKER_OFF", "0") == "1"
     number_of_fails = int(
         os.environ.get(
@@ -773,7 +774,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     app.add_middleware(
         LaunchTokenMiddleware,
         token=launch["token"],
-        token_free_path=f"/{kill_endpoint}",
+        token_free_path=kill_route(kill_endpoint),
     )
     app.add_middleware(
         CORSMiddleware,
@@ -795,7 +796,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return response
 
     @app.get(
-        f"/{kill_endpoint}",
+        kill_route(kill_endpoint),
         dependencies=declares(
             RouteCheck.PUBLIC,
             reason="its path is the secret in the kill file",
@@ -2678,7 +2679,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
 
     # ---------------------------------------------------------------------------
-    # Fund recovery endpoints (unauthenticated — user has no Pearl account)
+    # Fund recovery endpoints
     # ---------------------------------------------------------------------------
 
     @app.post(
@@ -2690,9 +2691,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _fund_recovery_scan(request: Request) -> JSONResponse:
         """Scan for on-chain funds recoverable from a BIP-39 mnemonic.
-
-        This endpoint is intentionally unauthenticated: the user has lost their
-        .operate folder and has no Pearl account on this device.
 
         Security: the mnemonic is NEVER logged, persisted, or transmitted beyond
         the lifetime of this request.
@@ -2750,9 +2748,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _fund_recovery_execute(request: Request) -> JSONResponse:
         """Execute the full fund recovery sequence from a BIP-39 mnemonic.
-
-        This endpoint is intentionally unauthenticated: the user has lost their
-        .operate folder and has no Pearl account on this device.
 
         Security: the mnemonic and derived private key are NEVER logged,
         persisted, or transmitted beyond the lifetime of this request.
@@ -2869,7 +2864,7 @@ def _daemon(
     # Before create_app, which replaces the previous instance's kill file.
     if TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE:
         app_single_instance = AppSingleInstance(
-            port, kill_file=(home or OPERATE_HOME).resolve() / KILL_FILE
+            port, kill_file=operate_home(home) / KILL_FILE
         )
         app_single_instance.shutdown_previous_instance()
 
