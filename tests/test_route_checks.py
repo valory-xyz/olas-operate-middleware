@@ -19,22 +19,14 @@
 
 """Tests for the checks each route declares."""
 
-import json
 import typing as t
+from http import HTTPStatus
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.routing import APIRoute
 
-from operate.operate_http.route_checks import (
-    ACCOUNT_NOT_FOUND_ERROR,
-    INVALID_PASSWORD_ERROR,
-    RouteCheck,
-    USER_LOGGED_IN_ERROR,
-    USER_NOT_LOGGED_IN_ERROR,
-    declared_checks,
-    declares,
-)
+from operate.operate_http.route_checks import RouteCheck, declared_checks, declares
 
 from tests.constants import launch_client
 from tests.test_cli_unit import _make_mock_operate, _open_app
@@ -82,9 +74,19 @@ CHECKED_ROUTES: t.List[t.Tuple[str, str, t.Tuple[RouteCheck, ...]]] = [
 
 PASSWORD_IN_USE = "the-password"  # nosec B105
 
+
+def _account(password: str = PASSWORD_IN_USE) -> MagicMock:
+    """An account whose current password is ``password``."""
+    account = MagicMock()
+    account.is_valid.side_effect = lambda password_=None, **kw: (
+        kw.get("password", password_) == password
+    )
+    return account
+
+
 # For each check: the state that passes it, the state that fails it, and the answer.
 PASSING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
-    ACCOUNT: {"user_account": MagicMock()},
+    ACCOUNT: {"user_account": _account()},
     LOGIN: {"password": PASSWORD_IN_USE},
     LOGOUT: {"password": None},  # nosec B105
     PASSWORD: {"body_password": PASSWORD_IN_USE},
@@ -96,10 +98,13 @@ FAILING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     PASSWORD: {"body_password": "another-password"},  # nosec B105
 }
 FAILURE_RESPONSE = {
-    ACCOUNT: ACCOUNT_NOT_FOUND_ERROR,
-    LOGIN: USER_NOT_LOGGED_IN_ERROR,
-    LOGOUT: USER_LOGGED_IN_ERROR,
-    PASSWORD: INVALID_PASSWORD_ERROR,
+    ACCOUNT: (HTTPStatus.NOT_FOUND, {"error": "User account not found."}),
+    LOGIN: (HTTPStatus.UNAUTHORIZED, {"error": "User not logged in."}),
+    LOGOUT: (
+        HTTPStatus.FORBIDDEN,
+        {"error": "User must be logged out to perform this operation."},
+    ),
+    PASSWORD: (HTTPStatus.UNAUTHORIZED, {"error": "Password is not valid."}),
 }
 
 
@@ -188,8 +193,8 @@ def _cases() -> t.Iterator[t.Any]:
 def test_declared_checks_preserve_responses(
     method: str, path: str, checks: t.Tuple[RouteCheck, ...], failing: int
 ) -> None:
-    """A failing check answers as the route did before, after the checks that passed."""
-    state: t.Dict[str, t.Any] = {}
+    """A failing check answers with its error, after the checks before it passed."""
+    state: t.Dict[str, t.Any] = {"user_account": _account()}
     for check in checks[:failing]:
         state.update(PASSING_STATE[check])
     state.update(FAILING_STATE[checks[failing]])
@@ -203,6 +208,54 @@ def test_declared_checks_preserve_responses(
         with launch_client(app, raise_server_exceptions=False) as client:
             resp = client.request(method, path, json={"password": body_password})
 
-    expected = FAILURE_RESPONSE[checks[failing]]
-    assert resp.status_code == expected.status_code
-    assert resp.json() == json.loads(expected.body)
+    status, body = FAILURE_RESPONSE[checks[failing]]
+    assert resp.status_code == status
+    assert resp.json() == body
+
+
+def _post_logged_in(
+    path: str, account_password: str, json_body: t.Any = None, content: t.Any = None
+) -> t.Any:
+    m = _make_mock_operate()
+    m.user_account = _account(account_password)
+    m.password = PASSWORD_IN_USE
+    stack, app, _, _ = _open_app(m)
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            return client.post(path, json=json_body, content=content)
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/wallet/withdraw", "/api/wallet/private_key", "/api/wallet/mnemonic"]
+)
+def test_password_in_body_is_the_current_password(path: str) -> None:
+    """After a password change in this session, the new password is the one accepted."""
+    new_password = "the-new-password"  # nosec B105
+    accepted = _post_logged_in(path, new_password, {"password": new_password})
+    refused = _post_logged_in(path, new_password, {"password": PASSWORD_IN_USE})
+    assert accepted.json() != FAILURE_RESPONSE[PASSWORD][1]
+    assert refused.status_code == HTTPStatus.UNAUTHORIZED
+    assert refused.json() == FAILURE_RESPONSE[PASSWORD][1]
+
+
+NON_STRING_PASSWORDS = [{}, {"password": None}, {"password": 7}]  # nosec B105
+
+
+@pytest.mark.parametrize("body", NON_STRING_PASSWORDS)
+def test_password_in_body_must_be_a_string(body: t.Dict[str, t.Any]) -> None:
+    """A body without a string password gets the invalid-password answer."""
+    resp = _post_logged_in("/api/wallet/withdraw", PASSWORD_IN_USE, body)
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+
+
+def test_login_check_runs_before_the_body_is_read() -> None:
+    """Logged out, a malformed body gets the login answer."""
+    m = _make_mock_operate()
+    m.user_account = _account()
+    stack, app, _, _ = _open_app(m)
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            resp = client.post("/api/wallet/mnemonic", content=b"not json")
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert resp.json() == FAILURE_RESPONSE[LOGIN][1]

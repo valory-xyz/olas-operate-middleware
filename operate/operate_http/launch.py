@@ -65,11 +65,23 @@ def read_launch_config(
     :return: the launch config.
     """
     lines: t.List[str] = []
+    errors: t.List[BaseException] = []
+
+    def _read() -> None:
+        try:
+            lines.append(stream.readline())
+        except Exception as e:  # pylint: disable=broad-except
+            errors.append(e)
+
     # A thread, because select() cannot wait on a pipe on Windows.
-    reader = threading.Thread(target=lambda: lines.append(stream.readline()))
+    reader = threading.Thread(target=_read)
     reader.daemon = True
     reader.start()
     reader.join(timeout)
+    if errors:
+        raise SystemExit(
+            f"Could not read the launch config from stdin ({type(errors[0]).__name__})."
+        )
     if not lines:
         raise SystemExit(f"No launch config on stdin within {timeout:g} s.")
     try:
@@ -102,7 +114,7 @@ def detach_stdin() -> None:
 
 
 class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
-    """Answer 401 to any request without ``Authorization: Bearer <token>``."""
+    """Answer 401 to a request without ``Authorization: Bearer <token>``, except a GET of ``token_free_path``."""
 
     def __init__(self, app: ASGIApp, token: str, token_free_path: str) -> None:
         """Initialize the middleware.
@@ -122,7 +134,7 @@ class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Serve the request only when it carries the token."""
+        """Pass on the request when it carries the token or is exempt."""
         if (
             scope["type"] != "http"
             or (scope["method"] == "GET" and scope["path"] == self._token_free_path)

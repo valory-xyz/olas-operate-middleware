@@ -293,12 +293,12 @@ class TestOperateAppMissingCoverage:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 3. create_app(launch=TEST_LAUNCH_CONFIG) infrastructure — nested functions & middleware
+# 3. create_app() infrastructure — nested functions & middleware
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
 class TestCreateAppInfra:
-    """Cover nested functions inside create_app(launch=TEST_LAUNCH_CONFIG)."""
+    """Cover nested functions inside create_app()."""
 
     # ── HEALTH_CHECKER_OFF ────────────────────────────────────────────────────
 
@@ -857,6 +857,7 @@ class TestWalletRoutes:
         """Cover line 697: wrong password in _get_private_key → UNAUTHORIZED."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
+        m.user_account.is_valid.return_value = False
         m.password = "correct_pass"  # nosec B105
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -891,6 +892,7 @@ class TestWalletRoutes:
         """Cover line 724-727: password mismatch in _get_mnemonic."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
+        m.user_account.is_valid.return_value = False
         m.password = "correct"  # nosec B105
         stack, app, _, _ = _open_app(m)
         with stack:

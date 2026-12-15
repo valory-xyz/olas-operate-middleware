@@ -190,7 +190,7 @@ echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | pytho
 echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | operate daemon
 ```
 
-Every request then needs `Authorization: Bearer dev-token`, and every write a JSON `Content-Type`; see `docs/api.md#launch-config` and `#request-rules`. Write routes declare their checks with `declares()` (`operate/operate_http/route_checks.py`); `tests/test_route_checks.py` fails on a write route without one.
+Every request then needs `Authorization: Bearer dev-token`, and every write a JSON `Content-Type`; see `docs/api.md#launch-config` and `#request-rules`. Write routes declare their checks; see `docs/api.md#authentication`.
 
 ## Architecture
 

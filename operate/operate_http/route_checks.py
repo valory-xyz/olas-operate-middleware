@@ -87,14 +87,19 @@ async def _logout_required(request: Request) -> None:
 
 
 async def _password_in_body(request: Request) -> None:
-    """The body's ``password`` must be the logged-in user's."""
-    data = await request.json()
-    if data.get("password") != _operate(request).password:
+    """The body's ``password`` must be the account's current password."""
+    password = (await request.json()).get("password")
+    account = _operate(request).user_account
+    if (
+        not isinstance(password, str)
+        or account is None
+        or not account.is_valid(password=password)
+    ):
         raise RouteCheckFailed(INVALID_PASSWORD_ERROR)
 
 
 async def _public() -> None:
-    """Nothing to check."""
+    return
 
 
 _CHECKS: t.Dict[RouteCheck, t.Callable[..., t.Awaitable[None]]] = {

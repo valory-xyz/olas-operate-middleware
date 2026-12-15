@@ -56,18 +56,20 @@ class AppSingleInstance:
         """
         self.port_number = port_number
         self.shutdown_endpoint = shutdown_endpoint
-        self.kill_endpoint = self._read_kill_endpoint(kill_file)
         self.logger = logging.getLogger("app_single_instance")
         self.logger.setLevel(logging.DEBUG)
+        self.kill_endpoint = self._read_kill_endpoint(kill_file)
 
-    @staticmethod
-    def _read_kill_endpoint(kill_file: Optional[Path]) -> Optional[str]:
+    def _read_kill_endpoint(self, kill_file: Optional[Path]) -> Optional[str]:
         """The kill route named in ``kill_file``, if it names one."""
         if kill_file is None:
             return None
         try:
             secret = kill_file.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            self.logger.warning(f"Cannot read the kill file {kill_file}: {e!r}")
             return None
         return f"/{secret}" if secret else None
 

@@ -22,7 +22,7 @@ Each request passes these, in order, before its route runs:
 | JSON | `POST`, `PUT`, `PATCH` or `DELETE` without `Content-Type: application/json` (any `charset`) | `415 {"error": "Content-Type must be application/json."}` |
 | JSON | A JSON write with an empty body | The route reads `{}` |
 
-The only request served without the token is a `GET` of the kill route, whose path is the secret in `.operate/operate.kill`. `GET /shutdown` needs the token.
+The only request served without the token is a `GET` of the kill route, whose path is the secret in `operate.kill` in the operate home. `GET /shutdown` needs the token.
 
 ## Authentication
 

@@ -37,6 +37,7 @@ from starlette.testclient import TestClient
 from operate.operate_http.launch import (
     JsonWritesMiddleware,
     LaunchConfig,
+    detach_stdin,
     read_launch_config,
 )
 from operate.utils.single_instance import AppSingleInstance
@@ -117,6 +118,30 @@ def test_daemon_rejects_bad_launch_config(line: str) -> None:
     assert TOKEN not in str(raised.value)
 
 
+def test_unreadable_stdin_is_reported() -> None:
+    """A read error stops the daemon with the error's type, not the line."""
+    stream = MagicMock()
+    stream.readline.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, TOKEN)
+    with pytest.raises(SystemExit, match="UnicodeDecodeError") as raised:
+        read_launch_config(stream)
+    assert TOKEN not in str(raised.value)
+
+
+def test_detach_stdin_points_fd_0_at_the_null_device() -> None:
+    """Standard input is closed and fd 0 is replaced by the null device."""
+    with (
+        patch("operate.operate_http.launch.sys") as mock_sys,
+        patch("operate.operate_http.launch.os.open", return_value=42) as os_open,
+        patch("operate.operate_http.launch.os.dup2") as dup2,
+        patch("operate.operate_http.launch.os.close") as close,
+    ):
+        detach_stdin()
+    mock_sys.stdin.close.assert_called_once()
+    os_open.assert_called_once_with(os.devnull, os.O_RDONLY)
+    dup2.assert_called_once_with(42, 0)
+    close.assert_called_once_with(42)
+
+
 def test_daemon_reads_launch_config_before_starting() -> None:
     """``operate daemon`` stops before freeing the port or building the app."""
     from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
@@ -154,16 +179,38 @@ def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
     create_app.assert_called_once_with(home=tmp_path, launch=TEST_LAUNCH_CONFIG)
 
 
+def test_daemon_reads_the_kill_file_before_building_the_app(tmp_path: Path) -> None:
+    """The previous instance's kill file is read before create_app replaces it."""
+    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
+
+    order = MagicMock()
+    with (
+        patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+        patch("operate.cli.detach_stdin", order.detach_stdin),
+        patch("operate.cli.AppSingleInstance", order.AppSingleInstance),
+        patch("operate.cli.create_app", order.create_app),
+        patch("operate.cli.Server"),
+        patch("operate.cli.Config"),
+    ):
+        _daemon(
+            host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=tmp_path
+        )
+    called = [name for name, _, _ in order.mock_calls if "." not in name]
+    assert called == ["detach_stdin", "AppSingleInstance", "create_app"]
+
+
 def test_child_processes_do_not_inherit_stdin() -> None:
-    """After the line is read, a child process reads nothing from stdin."""
+    """After the line is read, a child process reads nothing from stdin, and the token is in no env."""
     script = (
         "import subprocess, sys\n"
         "from operate.operate_http.launch import detach_stdin, read_launch_config\n"
-        "read_launch_config(sys.stdin)\n"
+        "launch = read_launch_config(sys.stdin)\n"
         "detach_stdin()\n"
         "child = subprocess.run([sys.executable, '-c', "
         "'import sys; print(repr(sys.stdin.read()))'], capture_output=True, text=True)\n"
         "print(child.stdout.strip())\n"
+        "import os\n"
+        "print(any(v == launch['token'] for v in os.environ.values()))\n"
     )
     line = json.dumps({"token": TOKEN, "allowed_origin": ORIGIN})
     result = subprocess.run(  # nosec B603
@@ -174,7 +221,7 @@ def test_child_processes_do_not_inherit_stdin() -> None:
         timeout=60,
         check=True,
     )
-    assert result.stdout.strip() == "''"
+    assert result.stdout.split() == ["''", "False"]
 
 
 # ── The token ─────────────────────────────────────────────────────────────────
@@ -208,9 +255,19 @@ def test_request_without_valid_token_is_rejected(
         assert resp.json() == UNAUTHORIZED
 
 
+def test_token_is_checked_before_the_content_type() -> None:
+    """A write with neither the token nor a JSON type gets 401."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.post(
+            "/api/account", content=b"x", headers={"Content-Type": "text/plain"}
+        )
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+
 @pytest.mark.parametrize("scheme", ["Bearer", "bearer"])
 def test_request_with_token_is_served(scheme: str) -> None:
-    """A request with the token is handled as before."""
+    """A request with the token reaches its route."""
     stack, app = _app()
     with stack, _client(app) as client:
         resp = client.get("/api", headers={"Authorization": f"{scheme} {TOKEN}"})
@@ -246,12 +303,32 @@ def test_only_a_get_of_the_kill_route_is_token_free() -> None:
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
 
-def test_token_never_logged_or_inherited(caplog: pytest.LogCaptureFixture) -> None:
+def test_token_never_logged_or_inherited(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
     """Neither the right nor a wrong token reaches the logs or the environment."""
-    stack, app = _app()
-    with caplog.at_level(logging.DEBUG), stack, _client(app) as client:
-        client.get("/api", headers={"Authorization": f"Bearer {TOKEN}"})
-        client.get("/api", headers={"Authorization": "Bearer wrong-token"})
+    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
+
+    with caplog.at_level(logging.DEBUG):
+        with (
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
+            patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.create_app"),
+            patch("operate.cli.Server"),
+            patch("operate.cli.Config"),
+        ):
+            _daemon(
+                host="localhost",
+                port=8000,
+                ssl_keyfile="",
+                ssl_certfile="",
+                home=tmp_path,
+            )
+        stack, app = _app()
+        with stack, _client(app) as client:
+            client.get("/api", headers={"Authorization": f"Bearer {TOKEN}"})
+            client.get("/api", headers={"Authorization": "Bearer wrong-token"})
     assert TOKEN not in caplog.text
     assert "wrong-token" not in caplog.text
     assert all(TOKEN not in value for value in os.environ.values())
@@ -385,11 +462,20 @@ def test_json_write_body_is_passed_on() -> None:
     assert resp.json() == {"a": 1}
 
 
-async def test_only_the_first_empty_chunk_is_replaced() -> None:
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [(b"", True), (b"[1]", False)],
+        [(b'{"a":1}', True), (b"", False)],
+    ],
+)
+async def test_chunked_body_is_passed_on_unchanged(
+    chunks: t.List[t.Tuple[bytes, bool]],
+) -> None:
     """A body sent in chunks is passed on as it arrives."""
     messages = [
-        {"type": "http.request", "body": b"", "more_body": True},
-        {"type": "http.request", "body": b"[1]", "more_body": False},
+        {"type": "http.request", "body": body, "more_body": more}
+        for body, more in chunks
     ]
     received: t.List[t.Any] = []
 
@@ -405,7 +491,7 @@ async def test_only_the_first_empty_chunk_is_replaced() -> None:
     await JsonWritesMiddleware(inner)(
         scope, AsyncMock(side_effect=messages), AsyncMock()
     )
-    assert [message["body"] for message in received] == [b"", b"[1]"]
+    assert [message["body"] for message in received] == [body for body, _ in chunks]
 
 
 # ── Stopping a previous instance ──────────────────────────────────────────────
@@ -492,3 +578,15 @@ def test_kill_route_request_uses_the_given_path() -> None:
     with patch("operate.utils.single_instance.requests.get") as get:
         instance.try_shutdown_with_endpoint(f"/{KILL_SECRET}")
     assert get.call_args.args[0] == f"https://127.0.0.1:8000/{KILL_SECRET}"
+
+
+def test_unreadable_kill_file_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A kill file that cannot be read is logged, and the kill route is skipped."""
+    kill_file = tmp_path / "operate.kill"
+    kill_file.mkdir()
+    with caplog.at_level(logging.WARNING, logger="app_single_instance"):
+        instance = _single_instance(kill_file)
+    assert instance.kill_endpoint is None
+    assert "Cannot read the kill file" in caplog.text

@@ -103,6 +103,7 @@ from operate.operate_http.launch import (
 )
 from operate.operate_http.route_checks import (
     ACCOUNT_NOT_FOUND_ERROR,
+    INVALID_PASSWORD_ERROR,
     RouteCheck,
     USER_NOT_LOGGED_IN_ERROR,
     add_route_check_handler,
@@ -590,10 +591,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     health_checker = HealthChecker(
         operate.service_manager(), number_of_fails=number_of_fails, logger=logger
     )
-    # Create shutdown endpoint
-    shutdown_endpoint = uuid.uuid4().hex
+    kill_secret = uuid.uuid4().hex
     (operate._path / KILL_FILE).write_text(  # pylint: disable=protected-access
-        shutdown_endpoint
+        kill_secret
     )
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
 
@@ -768,12 +768,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
 
-    # Added innermost first: CORS, then the token, then the JSON rule.
+    # Starlette runs the last-added middleware first: CORS, then the token, then the JSON rule.
     app.add_middleware(JsonWritesMiddleware)
     app.add_middleware(
         LaunchTokenMiddleware,
         token=launch["token"],
-        token_free_path=f"/{shutdown_endpoint}",
+        token_free_path=f"/{kill_secret}",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -795,10 +795,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return response
 
     @app.get(
-        f"/{shutdown_endpoint}",
+        f"/{kill_secret}",
         dependencies=declares(
             RouteCheck.PUBLIC,
-            reason="its path is a secret written to .operate/operate.kill",
+            reason="its path is the secret in the kill file",
         ),
     )
     async def _kill_server(request: Request) -> JSONResponse:
@@ -997,10 +997,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Validate password."""
         data = await request.json()
         if not operate.user_account.is_valid(password=data["password"]):
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
+            return INVALID_PASSWORD_ERROR
 
         operate.password = data["password"]
         schedule_funding_job()
@@ -1155,10 +1152,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.BAD_REQUEST,
             )
         if not operate.user_account.is_valid(password=password):
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
+            return INVALID_PASSWORD_ERROR
         return None
 
     @app.post(
@@ -1214,7 +1208,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         request: Request,
     ) -> t.List[t.Dict]:
         """Update wallet safe — single-chain or bulk (chain == "all")."""
-        # TODO: Extract login check as decorator
         data = await request.json()
 
         if "chain" not in data:
