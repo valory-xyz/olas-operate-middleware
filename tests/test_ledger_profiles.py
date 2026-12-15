@@ -1001,7 +1001,7 @@ _PROPOSAL_17_SAFE_WRAPPER = {
 }
 
 
-@pytest.mark.parametrize("chain,wrapper", _PROPOSAL_17_SAFE_WRAPPER.items())
+@pytest.mark.parametrize(("chain", "wrapper"), _PROPOSAL_17_SAFE_WRAPPER.items())
 def test_safe_creation_wrapper_is_proposal_17_multisig(
     chain: Chain, wrapper: str
 ) -> None:
