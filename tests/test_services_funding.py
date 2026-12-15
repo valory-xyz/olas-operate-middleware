@@ -65,6 +65,7 @@ from tests.conftest import (
     OnFork,
     OperateTestEnv,
     _get_service_template_trader,
+    allowlist_for,
     fork_add_balance,
     fork_increase_time,
     fork_set_native_balance,
@@ -843,7 +844,12 @@ class TestFunding(OnFork):
             "agent_funding_in_progress": False,
         }
 
-        app = create_app(home=operate._path)
+        # The API accepts only listed packages; list this test's template.
+        with patch(
+            "operate.cli.ServiceAllowlist.load",
+            return_value=allowlist_for(service_template),
+        ):
+            app = create_app(home=operate._path)
         client = TestClient(app)
         response = client.post(
             url="/api/account/login",
