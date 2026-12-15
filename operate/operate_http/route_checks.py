@@ -30,8 +30,18 @@ from starlette.responses import JSONResponse
 
 from operate.constants import MSG_INVALID_PASSWORD
 
-if t.TYPE_CHECKING:  # pragma: no cover
-    from operate.cli import OperateApp
+
+class _Account(t.Protocol):  # pylint: disable=too-few-public-methods
+    def is_valid(self, password: str) -> bool:
+        """Whether ``password`` is the account's password."""
+
+
+class _Operate(t.Protocol):  # pylint: disable=too-few-public-methods
+    """What the checks read from ``OperateApp``."""
+
+    password: t.Optional[str]
+    user_account: t.Optional[_Account]
+
 
 USER_NOT_LOGGED_IN_ERROR = JSONResponse(
     content={"error": "User not logged in."}, status_code=HTTPStatus.UNAUTHORIZED
@@ -69,7 +79,7 @@ class RouteCheckFailed(Exception):
         self.response = response
 
 
-def _operate(request: Request) -> "OperateApp":
+def _operate(request: Request) -> _Operate:
     """The ``OperateApp`` that ``create_app`` attached to the app."""
     return request.app.state.operate
 

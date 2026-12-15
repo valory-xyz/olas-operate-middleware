@@ -3317,7 +3317,7 @@ class TestExtraCoverageLines:
                 )
             assert resp.status_code == HTTPStatus.OK
 
-    # ── POST /api/wallet/private_key (lines 697, 702, 710-712) ───────────────
+    # ── POST /api/wallet/private_key ─────────────────────────────────────────
 
     def test_get_private_key_no_account(self) -> None:
         """/api/wallet/private_key returns NOT_FOUND when there is no account."""

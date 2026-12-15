@@ -20,7 +20,6 @@
 """Constants."""
 
 import re
-import typing as t
 from pathlib import Path
 
 from web3 import Web3
@@ -32,18 +31,6 @@ OPERATE_HOME = Path.cwd() / OPERATE
 SERVICES_DIR = "services"
 KEYS_DIR = "keys"
 KILL_FILE = "operate.kill"
-
-
-def kill_route(secret: str) -> str:
-    """The path of the kill route whose secret is in ``KILL_FILE``."""
-    return f"/{secret}"
-
-
-def operate_home(home: t.Optional[Path] = None) -> Path:
-    """The operate home: ``home``, else ``OPERATE_HOME``, resolved."""
-    return (home or OPERATE_HOME).resolve()
-
-
 WALLETS_DIR = "wallets"
 WALLET_RECOVERY_DIR = "wallet_recovery"
 FUNDING_RUNS_DIR = "funding_runs"

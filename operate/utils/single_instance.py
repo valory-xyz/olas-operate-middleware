@@ -31,7 +31,7 @@ from typing import Callable, Optional
 import psutil
 import requests
 
-from operate.constants import kill_route
+from operate.utils import kill_route
 
 
 class AppSingleInstance:

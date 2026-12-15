@@ -364,3 +364,25 @@ def test_login_check_runs_before_the_body_is_read() -> None:
             resp = client.post("/api/wallet/mnemonic", content=b"not json")
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[LOGIN][1]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/api/wallet/recovery/prepare", FAILURE_RESPONSE[LOGOUT][1]),
+        ("/api/wallet", None),
+    ],
+)
+def test_empty_password_counts_as_logged_in(path: str, expected: t.Any) -> None:
+    """A set but empty password is logged in: logout routes refuse, login routes serve."""
+    m = _make_mock_operate()
+    m.user_account = _account()
+    m.password = ""  # nosec B105
+    stack, app, _, _ = _open_app(m)
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            resp = client.post(path, json={"ledger_type": "ethereum"})
+    if expected is None:
+        assert resp.json() not in FAILURE_BODIES
+    else:
+        assert resp.json() == expected

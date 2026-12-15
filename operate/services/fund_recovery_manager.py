@@ -22,7 +22,7 @@
 Security constraints:
 - The mnemonic and derived private key are NEVER persisted to disk, logged, or
   transmitted in any form.
-- Both endpoints that use this manager are intentionally unauthenticated.
+- Both endpoints that use this manager need no Pearl account.
 """
 
 import concurrent.futures

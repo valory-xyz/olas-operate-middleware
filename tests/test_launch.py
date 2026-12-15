@@ -146,14 +146,12 @@ def test_detach_stdin_points_fd_0_at_the_null_device() -> None:
     close.assert_called_once_with(42)
 
 
-def _run_daemon(home: t.Optional[Path], **overrides: t.Any) -> MagicMock:
+def _run_daemon(home: t.Optional[Path]) -> MagicMock:
     """Run ``operate daemon`` with its steps stubbed on one parent mock, in call order."""
     from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
 
     steps = MagicMock()
     steps.read_launch_config.return_value = TEST_LAUNCH_CONFIG
-    for name, value in overrides.items():
-        setattr(steps, name, value)
     with (
         patch("operate.cli.read_launch_config", steps.read_launch_config),
         patch("operate.cli.detach_stdin", steps.detach_stdin),
@@ -392,6 +390,7 @@ def test_cors_refuses_other_origins(origin: str) -> None:
     assert "access-control-allow-origin" not in with_token.headers
     assert without_token.status_code == HTTPStatus.UNAUTHORIZED
     assert "access-control-allow-origin" not in preflight.headers
+    assert preflight.status_code == HTTPStatus.BAD_REQUEST
 
 
 def test_rejection_carries_cors_headers_for_pearl() -> None:

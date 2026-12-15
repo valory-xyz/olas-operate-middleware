@@ -76,8 +76,6 @@ from operate.constants import (
     VERSION_FILE,
     WALLETS_DIR,
     WALLET_RECOVERY_DIR,
-    kill_route,
-    operate_home,
 )
 from operate.exceptions import (
     RecoveryModuleNotEnabledError,
@@ -139,6 +137,7 @@ from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
 from operate.settings import Settings
+from operate.utils import kill_route, operate_home
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
