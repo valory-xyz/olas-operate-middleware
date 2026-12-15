@@ -167,6 +167,7 @@ def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
         patch("operate.cli.AppSingleInstance") as single_instance,
         patch("operate.cli.create_app") as create_app,
         patch("operate.cli.Server"),
+        patch("operate.cli._SelectorLoopServer"),
         patch("operate.cli.Config"),
     ):
         _daemon(
@@ -190,6 +191,7 @@ def test_daemon_reads_the_kill_file_before_building_the_app(tmp_path: Path) -> N
         patch("operate.cli.AppSingleInstance", order.AppSingleInstance),
         patch("operate.cli.create_app", order.create_app),
         patch("operate.cli.Server"),
+        patch("operate.cli._SelectorLoopServer"),
         patch("operate.cli.Config"),
     ):
         _daemon(
@@ -316,6 +318,7 @@ def test_token_never_logged_or_inherited(
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.create_app"),
             patch("operate.cli.Server"),
+            patch("operate.cli._SelectorLoopServer"),
             patch("operate.cli.Config"),
         ):
             _daemon(
