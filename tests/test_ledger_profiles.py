@@ -987,8 +987,7 @@ class TestStakingProgramIdConvention:
         )
 
 
-#: The ``GnosisSafeMultisig`` creation wrapper Proposal 17 enables, per
-#: autonolas-registries#343 (``5d5b1f1``).
+#: Addresses per autonolas-registries#343 (``5d5b1f1``).
 _PROPOSAL_17_SAFE_WRAPPER = {
     Chain.ETHEREUM: "0x48BE9146eBe74Af8f9BbC42A0EB68B484AC8Df31",
     Chain.GNOSIS: "0x3835C338Fe82abEc60DB21dB2f22E251A26D071F",
@@ -1006,7 +1005,7 @@ _PROPOSAL_17_SAFE_WRAPPER = {
 def test_safe_creation_wrapper_is_proposal_17_multisig(
     chain: Chain, wrapper: str
 ) -> None:
-    """Service Safes are created through the wrapper Proposal 17 enables."""
+    """CONTRACTS carries the GnosisSafeMultisig from open-autonomy's CHAIN_PROFILES."""
     assert CONTRACTS[chain]["gnosis_safe_proxy_factory"] == wrapper
 
 
