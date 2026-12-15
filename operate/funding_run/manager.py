@@ -796,9 +796,14 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                     self._reset_step(step)
             linked = self._wallet().canonical_backup_owner
             error_code = run.error.get("error_code") if run.error else None
-            # A changed or refused backup owner gives way to the linked one.
+            # A changed, refused or unlinked backup owner gives way to the linked one.
             if error_code == BackupOwnerChangedError.error_code or (
-                error_code == BackupOwnerInvalidError.error_code and linked
+                error_code
+                in (
+                    BackupOwnerInvalidError.error_code,
+                    BackupOwnerNotLinkedError.error_code,
+                )
+                and linked
             ):
                 run.backup_owner = linked
             run.sending_request_ids = []

@@ -741,10 +741,10 @@ class TestBackupOwner:
         env.tick_until(run, FundingRunStatus.COMPLETED)
         create.assert_called_with(chain=Chain.POLYGON, backup_owner=RUN_OWNER)
 
-    def test_retry_after_not_linked_keeps_the_run_backup_owner(
+    def test_retry_after_not_linked_takes_another_linked_owner(
         self, tmp_path: Path
     ) -> None:
-        """Only a changed backup owner is replaced on retry; another one linked fails as changed."""
+        """Retry after NOT_LINKED takes the wallet linked since, and creates the Safe with it."""
         env = Env(tmp_path)
         run = _safe_only_run(env)
         create = env.wallet.create_safe_and_transfer_excess
@@ -752,12 +752,27 @@ class TestBackupOwner:
         run = env.tick_until(run, FundingRunStatus.FAILED)
 
         env.wallet.canonical_backup_owner = LINKED
+        create.side_effect = None
+        run = env.manager.retry(run.id)
+
+        assert run.backup_owner == LINKED
+        env.tick_until(run, FundingRunStatus.COMPLETED)
+        create.assert_called_with(chain=Chain.POLYGON, backup_owner=LINKED)
+
+    def test_retry_after_not_linked_keeps_the_run_owner_while_none_is_linked(
+        self, tmp_path: Path
+    ) -> None:
+        """With still none linked, retry after NOT_LINKED keeps the run's backup owner."""
+        env = Env(tmp_path)
+        run = _safe_only_run(env)
+        create = env.wallet.create_safe_and_transfer_excess
+        create.side_effect = BackupOwnerNotLinkedError("on no existing Safe")
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+
+        env.wallet.canonical_backup_owner = None
         run = env.manager.retry(run.id)
 
         assert run.backup_owner == RUN_OWNER
-        run = env.tick_until(run, FundingRunStatus.FAILED)
-        assert run.error is not None
-        assert run.error["error_code"] == "BACKUP_OWNER_CHANGED"
 
     def test_safe_step_accepts_backup_owner_of_existing_safe(
         self, tmp_path: Path
