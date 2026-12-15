@@ -35,6 +35,7 @@ from operate.constants import (
     HEALTHCHECK_JSON,
     ZERO_ADDRESS,
 )
+from operate.exceptions import EnvVariableNotAllowedError
 from operate.operate_http.exceptions import NotAllowed
 from operate.operate_types import (
     Chain,
@@ -1066,6 +1067,29 @@ class TestDeploymentBuild:
 
         assert os.environ.get(original_key) == "original"
         del os.environ[original_key]
+
+    @pytest.mark.parametrize("use_docker", [False, True])
+    def test_build_refuses_forbidden_env_name(
+        self, tmp_path: Path, use_docker: bool
+    ) -> None:
+        """A stored service with a forbidden env name fails to build, naming it."""
+        depl = Deployment.new(path=tmp_path)
+        mock_service = self._make_mock_service()
+        mock_service.env_variables = {
+            "GENAI_API_KEY": {"value": "x", "provision_type": "user"},
+            "Ld_Preload": {"value": "/tmp/x.so", "provision_type": "fixed"},  # nosec
+        }
+
+        with (
+            patch("operate.services.service.Service.load", return_value=mock_service),
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
+            patch.object(depl, "_build_docker") as mock_docker,
+            pytest.raises(EnvVariableNotAllowedError, match="Ld_Preload"),
+        ):
+            depl.build(keys_manager=MagicMock(), use_docker=use_docker)
+
+        mock_child.assert_not_called()
+        mock_docker.assert_not_called()
 
 
 def _fake_host_build_writing_env(self: Deployment, **kwargs: t.Any) -> None:

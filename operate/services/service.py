@@ -116,6 +116,7 @@ from operate.operate_types import (
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.deployment_runner import run_host_deployment, stop_host_deployment
+from operate.services.service_allowlist import check_env_names
 from operate.services.utils import tendermint
 from operate.utils import (
     iter_lines_backwards,
@@ -766,6 +767,7 @@ class Deployment(LocalResource):
         """
         # TODO: Maybe remove usage of chain and use home_chain always?
         service = Service.load(path=self.path)
+        check_env_names(service.env_variables)
 
         if use_docker or use_kubernetes:
             original_env = os.environ.copy()
