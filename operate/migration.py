@@ -415,10 +415,9 @@ class MigrationManager:
         else:
             package_absolute_path = path / data["package_path"]
 
-        downloaded_path = download_verified(hash_id=data["hash"], target_dir=path)
-        if package_absolute_path != downloaded_path and package_absolute_path.is_dir():
-            shutil.rmtree(package_absolute_path)
-        package_absolute_path = downloaded_path
+        package_absolute_path = download_verified(
+            hash_id=data["hash"], target_dir=path, replaces=package_absolute_path
+        )
         data["package_path"] = str(package_absolute_path.name)
 
         with open(

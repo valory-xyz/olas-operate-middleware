@@ -63,6 +63,10 @@ class PackageCidMismatchError(ServicePackageDownloadError):
     """A downloaded package does not hash to the requested CID."""
 
 
+class PackageFilesOutsideCidError(ServicePackageDownloadError):
+    """A downloaded package holds files its CID does not cover."""
+
+
 class ServiceAllowlistError(Exception):
     """The shipped service allowlist is missing or malformed."""
 

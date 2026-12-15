@@ -25,7 +25,11 @@ from unittest.mock import patch
 
 import pytest
 
-from operate.exceptions import PackageCidMismatchError, ServicePackageDownloadError
+from operate.exceptions import (
+    PackageCidMismatchError,
+    PackageFilesOutsideCidError,
+    ServicePackageDownloadError,
+)
 from operate.services.service import Service, ServiceHelper, download_verified
 
 from tests.test_service_unit2 import _make_service
@@ -138,9 +142,48 @@ def test_download_rejects_files_outside_cid(tmp_path: Path, extra: str) -> None:
 
     with patch("operate.services.service.IPFSTool") as tool:
         tool.return_value.download.side_effect = _serve_with_extra
-        with pytest.raises(PackageCidMismatchError, match="does not cover"):
+        with pytest.raises(PackageFilesOutsideCidError):
             download_verified(TRADER_PEARL_CID, tmp_path)
 
+    assert isinstance(PackageFilesOutsideCidError("x"), ServicePackageDownloadError)
+    assert not list(tmp_path.iterdir())
+
+
+def test_download_removes_replaced_package_once_verified(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """The package being replaced is removed only after the new one is verified and moved."""
+    replaced = tmp_path / "old_package"
+    replaced.mkdir()
+
+    path = download_verified(TRADER_PEARL_CID, tmp_path, replaces=replaced)
+
+    assert not replaced.exists()
+    assert (path / "service.yaml").exists()
+
+
+def test_download_keeps_replaced_package_on_mismatch(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """A rejected download leaves the package it would replace in place."""
+    replaced = tmp_path / "old_package"
+    replaced.mkdir()
+
+    with pytest.raises(PackageCidMismatchError):
+        download_verified(OTHER_CID, tmp_path, replaces=replaced)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["old_package"]
+
+
+@pytest.mark.parametrize("hash_id", ["", "../escape", "bafy/../x", "bafy\\x"])
+def test_download_refuses_non_cid_hash(
+    tmp_path: Path, ipfs: t.Any, hash_id: str
+) -> None:
+    """A hash that is not an alphanumeric CID is refused before anything is downloaded."""
+    with pytest.raises(PackageCidMismatchError, match="not a package CID"):
+        download_verified(hash_id, tmp_path)
+
+    ipfs.return_value.download.assert_not_called()
     assert not list(tmp_path.iterdir())
 
 

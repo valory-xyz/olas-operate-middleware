@@ -22,6 +22,7 @@
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import sys
 import time
@@ -1151,6 +1152,20 @@ def _fake_host_build_unpicklable(self: Deployment, **kwargs: t.Any) -> None:
     raise _LocalError("local failure")
 
 
+class _TwoArgumentError(Exception):
+    """An error that pickles but does not unpickle: its `__init__` does not take its `args`."""
+
+    def __init__(self, first: str, second: str) -> None:  # noqa: B042
+        """Initialize from two parts."""
+        super().__init__(f"{first} {second}")
+
+
+def _fake_host_build_unloadable(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: raise an error that pickles but cannot be unpickled."""
+    del self, kwargs
+    raise _TwoArgumentError("two", "parts")
+
+
 def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
     """Stand in for _build_host: the child dies without reporting."""
     del self, kwargs
@@ -1287,10 +1302,49 @@ class TestHostBuildChildProcess:
         with pytest.raises(RuntimeError, match="_LocalError: local failure"):
             self._build(tmp_path, _fake_host_build_unpicklable)
 
+    def test_host_build_unloadable_error_reaches_caller(self, tmp_path: Path) -> None:
+        """An error that pickles but cannot be unpickled arrives as a RuntimeError naming it."""
+        with pytest.raises(RuntimeError, match="_TwoArgumentError: two parts"):
+            self._build(tmp_path, _fake_host_build_unloadable)
+
     def test_host_build_child_exit_reaches_caller(self, tmp_path: Path) -> None:
         """A child that dies without reporting raises with its exit code."""
         with pytest.raises(RuntimeError, match="exited with code 3"):
             self._build(tmp_path, _fake_host_build_dying)
+
+
+def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
+    """Under `spawn` (macOS, Windows), the real build's error reaches the caller as it does in-process."""
+    service = _make_service(tmp_path)
+    keys = [{"address": _AGENT_ADDR}]
+    keys_manager = MagicMock()
+    keys_manager.get.return_value.json = keys[0]
+    in_process: t.Optional[Exception] = None
+    try:
+        Deployment.new(
+            path=service.path
+        )._build_host(  # pylint: disable=protected-access
+            keys=keys
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        in_process = e
+    assert in_process is not None
+    environment = dict(os.environ)
+
+    with (
+        patch(
+            "operate.services.service.multiprocessing",
+            multiprocessing.get_context("spawn"),
+        ),
+        patch(
+            "operate.services.service.create_ssl_certificate",
+            return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+        ),
+        pytest.raises(type(in_process), match=re.escape(str(in_process))),
+    ):
+        Deployment.new(path=service.path).build(keys_manager=keys_manager)
+
+    assert dict(os.environ) == environment
 
 
 # ---------------------------------------------------------------------------
@@ -1743,11 +1797,14 @@ class TestServiceUpdate:
 
         with (
             self._patch_update_deps(service),
-            patch("operate.services.service.shutil.rmtree") as mock_rmtree,
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            ) as download,
         ):
             service.update(self._base_template(service))
 
-        mock_rmtree.assert_any_call(old_pkg_dir)
+        assert download.call_args.kwargs["replaces"] == old_pkg_dir
 
     def test_update_partial_existing_chain_merges_user_params(
         self, tmp_path: Path

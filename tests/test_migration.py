@@ -27,6 +27,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from operate.constants import PEARL_STORE_JSON
+from operate.exceptions import PackageCidMismatchError
 from operate.keys import KeysManager
 from operate.migration import MigrationManager
 from operate.operate_types import LedgerType, PEARL_STORE_VERSION
@@ -749,13 +750,55 @@ class TestMigrateServiceVersionMigrationPaths:
         mock_new_pkg = service_dir / "trader_pearl_new"
         mock_new_pkg.mkdir()
 
-        with patch("operate.migration.download_verified", return_value=mock_new_pkg):
+        with patch(
+            "operate.migration.download_verified", return_value=mock_new_pkg
+        ) as download:
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
 
         assert result is True
-        assert not existing_pkg.exists()
+        download.assert_called_once_with(
+            hash_id="bafybeiFakeHash", target_dir=service_dir, replaces=existing_pkg
+        )
+        stored = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert stored["package_path"] == "trader_pearl_new"
+
+    def test_migrate_service_keeps_package_when_download_is_rejected(
+        self, tmp_path: Path
+    ) -> None:
+        """A rejected download propagates and leaves the stored package and config as they were."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v8sptest"
+        service_dir.mkdir()
+        config_data = {
+            "name": "Test Service",
+            "version": 8,
+            "hash": "bafybeiFakeHash",
+            "package_path": "trader_pearl",
+            "agent_addresses": ["0xcccccccccccccccccccccccccccccccccccccccc"],
+            "home_chain": "gnosis",
+            "chain_configs": {},
+            "env_variables": {},
+        }
+        (service_dir / "config.json").write_text(
+            json.dumps(config_data), encoding="utf-8"
+        )
+        existing_pkg = service_dir / "trader_pearl"
+        existing_pkg.mkdir()
+
+        with (
+            patch(
+                "operate.migration.download_verified",
+                side_effect=PackageCidMismatchError("mismatch"),
+            ),
+            pytest.raises(PackageCidMismatchError),
+        ):
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert existing_pkg.is_dir()
+        stored = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert stored["package_path"] == "trader_pearl"
 
 
 class TestMigrateKeysIntegerLedger:

@@ -24,6 +24,7 @@ import multiprocessing
 import os
 import pickle  # nosec
 import platform
+import re
 import shutil
 import subprocess  # nosec
 import sys
@@ -85,7 +86,11 @@ from operate.constants import (
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
-from operate.exceptions import PackageCidMismatchError, ServicePackageDownloadError
+from operate.exceptions import (
+    PackageCidMismatchError,
+    PackageFilesOutsideCidError,
+    ServicePackageDownloadError,
+)
 from operate.keys import KeysManager
 from operate.ledger import (
     get_default_ledger_api,
@@ -142,6 +147,8 @@ AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_a
 
 logger = setup_logger("operate.services.service")
 
+CID_PATTERN = re.compile(r"[A-Za-z0-9]+")
+
 
 def _has_files_outside_cid(path: Path) -> bool:
     """Whether `path` holds files the package CID does not cover (`__pycache__`, `*.pyc`)."""
@@ -150,8 +157,12 @@ def _has_files_outside_cid(path: Path) -> bool:
     )
 
 
-def download_verified(hash_id: str, target_dir: Path) -> Path:
-    """Download a package into `target_dir`, replacing any same-named one only once its CID matches."""
+def download_verified(
+    hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
+) -> Path:
+    """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces`."""
+    if not CID_PATTERN.fullmatch(hash_id):
+        raise PackageCidMismatchError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:
         package_temp_path = Path(
@@ -163,13 +174,15 @@ def download_verified(hash_id: str, target_dir: Path) -> Path:
                 f"Downloaded package hashes to {cid}, not {hash_id}."
             )
         if _has_files_outside_cid(package_temp_path):
-            raise PackageCidMismatchError(
+            raise PackageFilesOutsideCidError(
                 f"Downloaded package {hash_id} holds files its CID does not cover."
             )
         target_path = target_dir / package_temp_path.name
         if target_path.exists():
             shutil.rmtree(target_path)
         shutil.move(package_temp_path, target_path)
+    if replaces is not None and replaces != target_path and replaces.is_dir():
+        shutil.rmtree(replaces)
     return target_path
 
 
@@ -1415,16 +1428,13 @@ class Service(LocalResource):
         self.description = service_template.get("description", self.description)
         self.name = service_template.get("name", self.name)
 
-        previous_package_path = self.path / self.package_path
         package_absolute_path = download_verified(
-            hash_id=self.hash, target_dir=self.path
+            hash_id=self.hash,
+            target_dir=self.path,
+            replaces=(
+                (self.path / self.package_path) if self.package_path.name else None
+            ),
         )
-        if (
-            self.package_path.name
-            and previous_package_path != package_absolute_path
-            and previous_package_path.exists()
-        ):
-            shutil.rmtree(previous_package_path)
         self.package_path = Path(package_absolute_path.name)
 
         self.agent_release = service_template.get("agent_release", self.agent_release)
@@ -1692,7 +1702,7 @@ def _run_host_build(  # pragma: no cover
         error = e
         child_traceback = traceback.format_exc()
     try:
-        pickle.dumps(error)
+        pickle.loads(pickle.dumps(error))  # nosec
     except Exception:  # pylint: disable=broad-except
         error = RuntimeError(f"{type(error).__name__}: {error}")
     sender.send((error, child_traceback))
