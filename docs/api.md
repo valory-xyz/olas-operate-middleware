@@ -18,17 +18,18 @@ Each request passes these, in order, before its route runs:
 |---|---|---|
 | CORS | From `allowed_origin` | CORS headers. Preflights are answered without the token and may ask for the `Authorization` and `Content-Type` headers |
 | CORS | From any other origin | No CORS headers |
+| CORS | Preflight from any other origin | `400 Disallowed CORS origin` (plain text), with no token check |
 | Token | No `Authorization: Bearer <token>`, or another value | `401 {"error": "Unauthorized."}` |
 | JSON | `POST`, `PUT`, `PATCH` or `DELETE` without `Content-Type: application/json` (any `charset`) | `415 {"error": "Content-Type must be application/json."}` |
 | JSON | A JSON write with an empty body | The route reads `{}` |
 
-The only request served without the token is a `GET` of the kill route, whose path is the secret in `operate.kill` in the operate home. `GET /shutdown` needs the token.
+Apart from CORS preflights, the only request served without the token is a `GET` of the kill route, whose path is the secret in `operate.kill` in the operate home. `GET /shutdown` needs the token.
 
 ## Authentication
 
 Most endpoints require authentication. Users must first create an account and log in to access protected resources.
 
-Each write route declares its preconditions with `declares()` (`operate/operate_http/route_checks.py`), and the declaration is what runs them: `account_required`, `login_required`, `logout_required`, `password_in_body`, or `public` with a reason. A test fails on any write route without a declaration.
+Each write route declares its preconditions with `declares()` (`operate/operate_http/route_checks.py`), and the declaration is what runs them: `account_required`, `login_required`, `logout_required`, `password_in_body`, or `public` with a reason. A test fails on any write route, `/shutdown` or the kill route without a declaration.
 
 ## Error Handling
 
