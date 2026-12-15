@@ -66,7 +66,6 @@ TRADER_NEXT_ENV = {
     **TRADER_ENV,
     "MECH_URL": {"provision_type": "fixed", "value": "https://mech/v2"},
     "NEW_FIXED": {"provision_type": "fixed", "value": "1"},
-    "SAFE_CONTRACT_ADDRESSES": {"provision_type": "computed"},
 }
 CONNECT_FUND_REQUIREMENTS = {
     "gnosis": '{"gnosis": {"a": 1}}',
