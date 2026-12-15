@@ -19,53 +19,6 @@ from operate.services.service import SERVICE_SAFE_PLACEHOLDER, Service
 
 
 @pytest.fixture
-def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path], str]:
-    """Mock IPFS download to avoid network calls."""
-
-    def fake_download(hash_id: str, target_dir: Path) -> str:
-        """Create fake service package structure."""
-        package_dir = target_dir / "service_package"
-        package_dir.mkdir(parents=True, exist_ok=True)
-
-        # Create aea-config.yaml
-        aea_config = package_dir / "aea-config.yaml"
-        aea_config.write_text(
-            "agent_name: test_agent\n"
-            "author: valory\n"
-            "version: 0.1.0\n"
-            "description: Test service\n"
-            "license: Apache-2.0\n"
-        )
-
-        # Create service.yaml
-        service_config = package_dir / "service.yaml"
-        service_config.write_text(
-            "name: test_service\n"
-            "author: valory\n"
-            "version: 0.1.0\n"
-            "number_of_agents: 4\n"
-        )
-
-        return str(package_dir)
-
-    # Patch IPFSTool; the fake package hashes to whatever CID was asked for.
-    requested: t.Dict[str, str] = {}
-
-    def download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
-        requested["hash"] = hash_id
-        return fake_download(hash_id, Path(target_dir))
-
-    mock_ipfs_tool = MagicMock()
-    mock_ipfs_tool.return_value.download = download
-    monkeypatch.setattr("operate.services.service.IPFSTool", mock_ipfs_tool)
-    monkeypatch.setattr(
-        "operate.services.service.IPFSHashOnly.get", lambda _path: requested["hash"]
-    )
-
-    return fake_download
-
-
-@pytest.fixture
 def service_template() -> t.Dict[str, t.Any]:
     """Create a service template with funding requirements."""
     return {
