@@ -31,6 +31,8 @@ Most endpoints require authentication. Users must first create an account and lo
 
 Each write route declares its preconditions with `declares()` (`operate/operate_http/route_checks.py`), and the declaration is what runs them: `account_required`, `login_required`, `logout_required`, `password_in_body`, or `public` with a reason. A test fails on any write route, `/shutdown` or the kill route without a declaration.
 
+`password_in_body` (`/api/wallet/withdraw`, `/api/wallet/private_key`, `/api/wallet/mnemonic`) accepts only the account's current password. A request without a string `password` gets the same `401` as a wrong one.
+
 ## Error Handling
 
 All endpoints return consistent error responses in JSON format:
@@ -395,7 +397,7 @@ withdrawn in the same batch share the same transaction hashes.
 }
 ```
 
-**Response (Invalid password - 401):**
+**Response (Missing or invalid password - 401):**
 
 ```json
 {
@@ -468,7 +470,7 @@ Get Master EOA private key.
 }
 ```
 
-**Response (Invalid password - 401):**
+**Response (Missing or invalid password - 401):**
 
 ```json
 {
@@ -521,7 +523,7 @@ Get Master EOA mnemonic.
 }
 ```
 
-**Response (Invalid password - 401):**
+**Response (Missing or invalid password - 401):**
 
 ```json
 {
