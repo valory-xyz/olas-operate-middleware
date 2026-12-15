@@ -1,0 +1,273 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+"""The service packages, agent releases and env variables the API accepts."""
+
+import json
+import typing as t
+from pathlib import Path
+
+from pydantic import ConfigDict, TypeAdapter, ValidationError
+from typing_extensions import NotRequired, TypedDict
+
+from operate.data import DATA_DIR
+from operate.exceptions import (
+    EnvVariableNotAllowedError,
+    ServiceAllowlistError,
+    ServicePackageNotAllowedError,
+)
+from operate.operate_types import ServiceEnvProvisionType
+
+if t.TYPE_CHECKING:  # pragma: no cover
+    from operate.services.service import Service
+
+
+SERVICE_ALLOWLIST_PATH = DATA_DIR / "service_allowlist.json"
+ENV_VALUE_MAX_BYTES = 16 * 1024
+
+FORBIDDEN_ENV_NAMES = frozenset(
+    {
+        "NODE_OPTIONS",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "SHELL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "SSLKEYLOGFILE",
+    }
+)
+FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
+
+_STRICT = ConfigDict(extra="forbid", strict=True)
+
+
+class FixedEnv(TypedDict):
+    """A fixed env variable: one value, or one value per home chain."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    provision_type: t.Literal["fixed"]
+    value: NotRequired[str]
+    value_by_chain: NotRequired[t.Dict[str, str]]
+
+
+class OpenEnv(TypedDict):
+    """A user or computed env variable, whose value is not fixed."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    provision_type: t.Literal["user", "computed"]
+
+
+class Repository(TypedDict):
+    """The repository of an agent release."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    owner: str
+    name: str
+    version: str
+
+
+class AgentRelease(TypedDict):
+    """The agent release paired with a service package."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    is_aea: bool
+    repository: Repository
+
+
+EnvSpec = t.Dict[str, t.Union[FixedEnv, OpenEnv]]
+
+
+class AllowlistEntry(TypedDict):
+    """One accepted service package."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    hash: str
+    agent_release: AgentRelease
+    env_variables: EnvSpec
+
+
+class ServiceAllowlistFile(TypedDict):
+    """The shipped allowlist file."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    version: t.Literal[1]
+    services: t.List[AllowlistEntry]
+
+
+_FILE_ADAPTER = TypeAdapter(ServiceAllowlistFile)
+
+
+def is_forbidden_env_name(name: str) -> bool:
+    """Whether an env variable name may never be set for a service."""
+    upper = name.upper()
+    return upper in FORBIDDEN_ENV_NAMES or upper.startswith(FORBIDDEN_ENV_PREFIXES)
+
+
+def check_env_names(names: t.Iterable[str]) -> None:
+    """Raise unless every env variable name may be set for a service."""
+    for name in names:
+        if is_forbidden_env_name(name):
+            raise EnvVariableNotAllowedError(name, "may not be set for a service")
+
+
+def _stored_env_spec(service: "Service") -> EnvSpec:
+    """The env spec a stored service carries, for packages no longer listed."""
+    spec: EnvSpec = {}
+    for name, attributes in service.env_variables.items():
+        provision_type = attributes.get("provision_type")
+        if provision_type == ServiceEnvProvisionType.FIXED:
+            spec[name] = t.cast(
+                FixedEnv,
+                {"provision_type": "fixed", "value": attributes.get("value", "")},
+            )
+        else:
+            spec[name] = t.cast(
+                OpenEnv,
+                {"provision_type": getattr(provision_type, "value", provision_type)},
+            )
+    return spec
+
+
+def _expected_fixed_value(spec: FixedEnv, home_chain: t.Any) -> t.Optional[str]:
+    if "value" in spec:
+        return spec["value"]
+    return spec.get("value_by_chain", {}).get(home_chain)
+
+
+def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) -> None:
+    """Raise unless every sent env variable is declared by `spec` and keeps its rules."""
+    if not isinstance(env_variables, dict):
+        raise EnvVariableNotAllowedError("env_variables", "must be a JSON object")
+    for name, attributes in env_variables.items():
+        check_env_names([name])
+        declared = spec.get(name)
+        if declared is None:
+            raise EnvVariableNotAllowedError(name, "is not declared by the package")
+        if not isinstance(attributes, dict):
+            raise EnvVariableNotAllowedError(name, "must be a JSON object")
+        provision_type = declared["provision_type"]
+        if attributes.get("provision_type") != provision_type:
+            raise EnvVariableNotAllowedError(
+                name, f"must have provision type '{provision_type}'"
+            )
+        value = attributes.get("value")
+        if provision_type == ServiceEnvProvisionType.FIXED.value:
+            expected = _expected_fixed_value(t.cast(FixedEnv, declared), home_chain)
+            if expected is None or value != expected:
+                raise EnvVariableNotAllowedError(
+                    name, "must keep the value the package declares"
+                )
+        elif (
+            not isinstance(value, str)
+            or len(value.encode("utf-8")) > ENV_VALUE_MAX_BYTES
+        ):
+            raise EnvVariableNotAllowedError(
+                name, f"must be a string of at most {ENV_VALUE_MAX_BYTES} bytes"
+            )
+
+
+class ServiceAllowlist:
+    """The service packages the create and update API accept, by hash."""
+
+    def __init__(self, entries: t.Iterable[AllowlistEntry]) -> None:
+        """Initialize from validated entries."""
+        self._entries: t.Dict[str, AllowlistEntry] = {}
+        for entry in entries:
+            if entry["hash"] in self._entries:
+                raise ServiceAllowlistError(f"Duplicate hash {entry['hash']}.")
+            self._entries[entry["hash"]] = entry
+
+    @classmethod
+    def load(cls, path: Path = SERVICE_ALLOWLIST_PATH) -> "ServiceAllowlist":
+        """Load and validate the allowlist file."""
+        try:
+            data = _FILE_ADAPTER.validate_python(
+                json.loads(path.read_text(encoding="utf-8"))
+            )
+        except (OSError, ValueError, ValidationError) as e:
+            raise ServiceAllowlistError(
+                f"Invalid service allowlist at {path}: {e}"
+            ) from e
+        for entry in data["services"]:
+            for name, spec in entry["env_variables"].items():
+                if spec["provision_type"] == "fixed" and (
+                    ("value" in spec) == ("value_by_chain" in spec)
+                ):
+                    raise ServiceAllowlistError(
+                        f"Env variable {name} of {entry['hash']} needs exactly one "
+                        "of 'value' and 'value_by_chain'."
+                    )
+        return cls(data["services"])
+
+    def entry(self, service_hash: t.Any) -> t.Optional[AllowlistEntry]:
+        """The entry for a package hash, if listed."""
+        if not isinstance(service_hash, str):
+            return None
+        return self._entries.get(service_hash)
+
+    def check_create(self, template: t.Dict) -> None:
+        """Raise unless a create request names a listed package, its release and env."""
+        entry = self.entry(template.get("hash"))
+        if entry is None or template.get("agent_release") != entry["agent_release"]:
+            raise ServicePackageNotAllowedError(
+                "The service package and agent release must be a listed pair."
+            )
+        check_env_variables(
+            template.get("env_variables", {}),
+            entry["env_variables"],
+            template.get("home_chain"),
+        )
+
+    def check_update(self, template: t.Dict, service: "Service") -> None:
+        """Raise unless an update keeps the service on a listed package and its env rules."""
+        resulting_hash = template.get("hash", service.hash)
+        entry = self.entry(resulting_hash)
+        if resulting_hash != service.hash and entry is None:
+            raise ServicePackageNotAllowedError(
+                "The service package must be a listed package."
+            )
+
+        expected_release = (
+            entry["agent_release"] if entry is not None else service.agent_release
+        )
+        hash_changed = resulting_hash != service.hash
+        if ("agent_release" in template or hash_changed) and template.get(
+            "agent_release", service.agent_release
+        ) != expected_release:
+            raise ServicePackageNotAllowedError(
+                "The agent release must be the one listed for the service package."
+            )
+
+        spec = (
+            entry["env_variables"] if entry is not None else _stored_env_spec(service)
+        )
+        check_env_variables(template.get("env_variables", {}), spec, service.home_chain)

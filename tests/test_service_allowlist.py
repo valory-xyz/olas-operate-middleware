@@ -1,0 +1,744 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+"""Tests for operate/services/service_allowlist.py."""
+
+import copy
+import json
+import typing as t
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from operate.exceptions import (
+    EnvVariableNotAllowedError,
+    ServiceAllowlistError,
+    ServicePackageNotAllowedError,
+)
+from operate.services.service_allowlist import (
+    ENV_VALUE_MAX_BYTES,
+    SERVICE_ALLOWLIST_PATH,
+    ServiceAllowlist,
+    check_env_names,
+)
+
+TRADER_HASH = "bafybeitraderhash"
+TRADER_NEXT_HASH = "bafybeitradernexthash"
+CONNECT_HASH = "bafybeiconnecthash"
+
+TRADER_RELEASE = {
+    "is_aea": True,
+    "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.1.0"},
+}
+TRADER_NEXT_RELEASE = {
+    "is_aea": True,
+    "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.2.0"},
+}
+CONNECT_RELEASE = {
+    "is_aea": False,
+    "repository": {"owner": "valory-xyz", "name": "connect", "version": "v0.1.0"},
+}
+
+TRADER_ENV = {
+    "MECH_URL": {"provision_type": "fixed", "value": "https://mech"},
+    "GENAI_API_KEY": {"provision_type": "user"},
+    "SAFE_CONTRACT_ADDRESSES": {"provision_type": "computed"},
+    "DISABLE_TRADING": {"provision_type": "user"},
+}
+TRADER_NEXT_ENV = {
+    **TRADER_ENV,
+    "MECH_URL": {"provision_type": "fixed", "value": "https://mech/v2"},
+    "NEW_FIXED": {"provision_type": "fixed", "value": "1"},
+    "SAFE_CONTRACT_ADDRESSES": {"provision_type": "computed"},
+}
+CONNECT_FUND_REQUIREMENTS = {
+    "gnosis": '{"gnosis": {"a": 1}}',
+    "polygon": '{"polygon": {"a": 2}}',
+}
+
+ALLOWLIST_DATA: t.Dict[str, t.Any] = {
+    "version": 1,
+    "services": [
+        {
+            "hash": CONNECT_HASH,
+            "agent_release": CONNECT_RELEASE,
+            "env_variables": {
+                "FUND_REQUIREMENTS": {
+                    "provision_type": "fixed",
+                    "value_by_chain": CONNECT_FUND_REQUIREMENTS,
+                }
+            },
+        },
+        {
+            "hash": TRADER_HASH,
+            "agent_release": TRADER_RELEASE,
+            "env_variables": TRADER_ENV,
+        },
+        {
+            "hash": TRADER_NEXT_HASH,
+            "agent_release": TRADER_NEXT_RELEASE,
+            "env_variables": TRADER_NEXT_ENV,
+        },
+    ],
+}
+
+
+def _var(provision_type: str, value: t.Any) -> t.Dict[str, t.Any]:
+    return {
+        "name": "Variable",
+        "description": "",
+        "provision_type": provision_type,
+        "value": value,
+    }
+
+
+@pytest.fixture(name="allowlist")
+def fixture_allowlist(tmp_path: Path) -> ServiceAllowlist:
+    """An allowlist loaded from ALLOWLIST_DATA."""
+    path = tmp_path / "service_allowlist.json"
+    path.write_text(json.dumps(ALLOWLIST_DATA), encoding="utf-8")
+    return ServiceAllowlist.load(path)
+
+
+def _trader_create(**overrides: t.Any) -> t.Dict[str, t.Any]:
+    template = {
+        "name": "Trader",
+        "hash": TRADER_HASH,
+        "home_chain": "gnosis",
+        "agent_release": copy.deepcopy(TRADER_RELEASE),
+        "env_variables": {
+            "MECH_URL": _var("fixed", "https://mech"),
+            "GENAI_API_KEY": _var("user", "key"),
+            "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
+        },
+    }
+    template.update(overrides)
+    return template
+
+
+def _stored_service(
+    service_hash: str = TRADER_HASH,
+    agent_release: t.Optional[t.Dict] = None,
+    env_variables: t.Optional[t.Dict] = None,
+    home_chain: str = "gnosis",
+) -> t.Any:
+    return SimpleNamespace(
+        hash=service_hash,
+        agent_release=copy.deepcopy(agent_release or TRADER_RELEASE),
+        env_variables=(
+            env_variables
+            if env_variables is not None
+            else {
+                "MECH_URL": _var("fixed", "https://mech"),
+                "GENAI_API_KEY": _var("user", "key"),
+            }
+        ),
+        home_chain=home_chain,
+    )
+
+
+class TestLoad:
+    """Loading the allowlist file."""
+
+    def test_shipped_allowlist_is_valid(self) -> None:
+        """The allowlist shipped in the package loads."""
+        assert ServiceAllowlist.load(SERVICE_ALLOWLIST_PATH) is not None
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            None,
+            "not json",
+            json.dumps({"version": 2, "services": []}),
+            json.dumps({"services": []}),
+            json.dumps({"version": 1, "services": [{"hash": TRADER_HASH}]}),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": {**TRADER_RELEASE, "is_aea": "true"},
+                            "env_variables": {},
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {
+                                "A": {"provision_type": "fixed"},
+                            },
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {
+                                "A": {
+                                    "provision_type": "fixed",
+                                    "value": "1",
+                                    "value_by_chain": {"gnosis": "1"},
+                                },
+                            },
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {
+                                "A": {"provision_type": "user", "value": "1"},
+                            },
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {},
+                        },
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {},
+                        },
+                    ],
+                }
+            ),
+        ],
+        ids=[
+            "missing",
+            "unparsable",
+            "unknown-version",
+            "no-version",
+            "incomplete-entry",
+            "non-bool-is-aea",
+            "fixed-without-value",
+            "fixed-with-both-values",
+            "user-with-value",
+            "duplicate-hash",
+        ],
+    )
+    def test_startup_refuses_malformed_allowlist(
+        self, tmp_path: Path, content: t.Optional[str]
+    ) -> None:
+        """A missing, unparsable or schema-invalid file raises ServiceAllowlistError."""
+        path = tmp_path / "service_allowlist.json"
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+
+        with pytest.raises(ServiceAllowlistError):
+            ServiceAllowlist.load(path)
+
+
+class TestCreate:
+    """check_create."""
+
+    def test_create_accepts_listed_package(self, allowlist: ServiceAllowlist) -> None:
+        """A listed hash with its release and declared env passes."""
+        allowlist.check_create(_trader_create())
+
+    @pytest.mark.parametrize("service_hash", ["bafybeiunlisted", None, 1])
+    def test_create_refuses_unlisted_hash(
+        self, allowlist: ServiceAllowlist, service_hash: t.Any
+    ) -> None:
+        """A hash not in the list is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_create(_trader_create(hash=service_hash))
+
+    @pytest.mark.parametrize(
+        "agent_release",
+        [
+            {**TRADER_RELEASE, "is_aea": False},
+            {
+                "is_aea": True,
+                "repository": {**TRADER_RELEASE["repository"], "owner": "other"},  # type: ignore[dict-item]
+            },
+            {
+                "is_aea": True,
+                "repository": {**TRADER_RELEASE["repository"], "name": "other"},  # type: ignore[dict-item]
+            },
+            {
+                "is_aea": True,
+                "repository": {**TRADER_RELEASE["repository"], "version": "v9"},  # type: ignore[dict-item]
+            },
+            TRADER_NEXT_RELEASE,
+            None,
+        ],
+        ids=["is_aea", "owner", "name", "version", "other-listed", "absent"],
+    )
+    def test_create_refuses_release_mismatch(
+        self, allowlist: ServiceAllowlist, agent_release: t.Any
+    ) -> None:
+        """A release differing in any field from the entry's is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_create(_trader_create(agent_release=agent_release))
+
+    def test_create_refuses_undeclared_env(self, allowlist: ServiceAllowlist) -> None:
+        """An env variable the entry does not declare is refused, naming it."""
+        template = _trader_create()
+        template["env_variables"]["UNDECLARED"] = _var("user", "x")
+
+        with pytest.raises(EnvVariableNotAllowedError) as e:
+            allowlist.check_create(template)
+        assert e.value.to_error_fields() == {
+            "error_code": "ENV_VARIABLE_NOT_ALLOWED",
+            "variable": "UNDECLARED",
+        }
+
+    def test_create_accepts_connect_value_for_home_chain(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """Connect's FUND_REQUIREMENTS is accepted per home chain, and refused for another."""
+        for chain, value in CONNECT_FUND_REQUIREMENTS.items():
+            allowlist.check_create(
+                {
+                    "hash": CONNECT_HASH,
+                    "home_chain": chain,
+                    "agent_release": CONNECT_RELEASE,
+                    "env_variables": {"FUND_REQUIREMENTS": _var("fixed", value)},
+                }
+            )
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(
+                {
+                    "hash": CONNECT_HASH,
+                    "home_chain": "gnosis",
+                    "agent_release": CONNECT_RELEASE,
+                    "env_variables": {
+                        "FUND_REQUIREMENTS": _var(
+                            "fixed", CONNECT_FUND_REQUIREMENTS["polygon"]
+                        )
+                    },
+                }
+            )
+
+    def test_create_refuses_connect_on_unlisted_chain(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A home chain with no listed value refuses the fixed variable."""
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(
+                {
+                    "hash": CONNECT_HASH,
+                    "home_chain": "base",
+                    "agent_release": CONNECT_RELEASE,
+                    "env_variables": {"FUND_REQUIREMENTS": _var("fixed", "{}")},
+                }
+            )
+
+
+class TestEnvRule:
+    """The env rule, through check_create."""
+
+    def test_env_refuses_provision_type_change(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A variable sent with another provision type is refused."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"] = _var("computed", "key")
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+    def test_env_refuses_changed_fixed_value(self, allowlist: ServiceAllowlist) -> None:
+        """A fixed variable with another value is refused."""
+        template = _trader_create()
+        template["env_variables"]["MECH_URL"] = _var("fixed", "https://other")
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+    @pytest.mark.parametrize("value", [1, None, ["a"], {"a": "b"}, True])
+    @pytest.mark.parametrize("name", ["GENAI_API_KEY", "SAFE_CONTRACT_ADDRESSES"])
+    def test_env_refuses_non_string_value(
+        self, allowlist: ServiceAllowlist, name: str, value: t.Any
+    ) -> None:
+        """A user or computed value that is not a string is refused."""
+        template = _trader_create()
+        template["env_variables"][name]["value"] = value
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+    def test_env_refuses_non_object_variable(self, allowlist: ServiceAllowlist) -> None:
+        """A variable that is not an object, or env that is not an object, is refused."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"] = "key"
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(_trader_create(env_variables=["GENAI_API_KEY"]))
+
+    def test_env_refuses_oversized_value(self, allowlist: ServiceAllowlist) -> None:
+        """A user value one byte over the cap is refused."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"]["value"] = "a" * (
+            ENV_VALUE_MAX_BYTES + 1
+        )
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+    def test_env_counts_value_size_in_utf8_bytes(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """The cap counts UTF-8 bytes, not characters."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"]["value"] = "é" * (
+            ENV_VALUE_MAX_BYTES // 2 + 1
+        )
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_create(template)
+
+    def test_env_accepts_value_at_cap(self, allowlist: ServiceAllowlist) -> None:
+        """A user value of exactly 16 KiB is accepted."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"]["value"] = "a" * ENV_VALUE_MAX_BYTES
+
+        allowlist.check_create(template)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "path",
+            "Ld_Preload",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONPATH",
+            "pythonstartup",
+            "NODE_OPTIONS",
+            "HOME",
+            "TMPDIR",
+            "SHELL",
+            "https_proxy",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "no_proxy",
+            "REQUESTS_CA_BUNDLE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "SSLKEYLOGFILE",
+        ],
+    )
+    def test_env_refuses_forbidden_names(
+        self, allowlist: ServiceAllowlist, name: str
+    ) -> None:
+        """A forbidden name is refused on create and update, even when the spec declares it."""
+        spec_entry = {**ALLOWLIST_DATA["services"][1]}
+        spec_entry["env_variables"] = {**TRADER_ENV, name: {"provision_type": "user"}}
+        allowlist_with_name = ServiceAllowlist([spec_entry])  # type: ignore[list-item]
+        template = _trader_create()
+        template["env_variables"][name] = _var("user", "x")
+
+        with pytest.raises(EnvVariableNotAllowedError) as e:
+            allowlist_with_name.check_create(template)
+        assert e.value.variable == name
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_update(
+                {"env_variables": {name: _var("user", "x")}},
+                _stored_service(
+                    service_hash="bafybeinolongerlisted",
+                    env_variables={name: _var("user", "x")},
+                ),
+            )
+
+    def test_check_env_names_accepts_ordinary_names(self) -> None:
+        """Names that only contain a forbidden word elsewhere are accepted."""
+        check_env_names(["MY_PATH", "SAFE_HOME", "GENAI_API_KEY", "XPYTHON"])
+
+
+class TestUpdate:
+    """check_update."""
+
+    def test_update_refuses_unlisted_hash(self, allowlist: ServiceAllowlist) -> None:
+        """A hash change to an unlisted package is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update(
+                {"hash": "bafybeiunlisted", "agent_release": TRADER_RELEASE},
+                _stored_service(),
+            )
+
+    def test_update_refuses_hash_change_with_wrong_release(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A hash change sending another package's release is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update(
+                {"hash": TRADER_NEXT_HASH, "agent_release": TRADER_RELEASE},
+                _stored_service(),
+            )
+
+    def test_update_accepts_version_update(self, allowlist: ServiceAllowlist) -> None:
+        """A hash change with its listed release and the new template's env passes."""
+        allowlist.check_update(
+            {
+                "hash": TRADER_NEXT_HASH,
+                "agent_release": TRADER_NEXT_RELEASE,
+                "env_variables": {
+                    "MECH_URL": _var("fixed", "https://mech/v2"),
+                    "NEW_FIXED": _var("fixed", "1"),
+                },
+            },
+            _stored_service(),
+        )
+
+    def test_update_refuses_hash_change_with_stale_release(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A hash change with no release sent needs the stored release to be the new entry's."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update({"hash": TRADER_NEXT_HASH}, _stored_service())
+
+        allowlist.check_update(
+            {"hash": TRADER_NEXT_HASH},
+            _stored_service(agent_release=TRADER_NEXT_RELEASE),
+        )
+
+    def test_update_refuses_release_change_on_same_hash(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """An unchanged hash sending another release is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update(
+                {"agent_release": TRADER_NEXT_RELEASE}, _stored_service()
+            )
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update(
+                {"hash": TRADER_HASH, "agent_release": TRADER_NEXT_RELEASE},
+                _stored_service(),
+            )
+
+    def test_update_refuses_release_change_on_unlisted_stored_hash(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """With the stored hash no longer listed, a sent release must be the stored one."""
+        service = _stored_service(service_hash="bafybeinolongerlisted")
+
+        allowlist.check_update({"agent_release": TRADER_RELEASE}, service)
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update({"agent_release": TRADER_NEXT_RELEASE}, service)
+
+    def test_update_accepts_template_env_sync(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """Pearl's start-time sync on an unchanged listed hash passes against the entry."""
+        service = _stored_service(
+            service_hash=TRADER_NEXT_HASH,
+            agent_release=TRADER_NEXT_RELEASE,
+            env_variables={
+                "MECH_URL": _var("fixed", "https://mech"),
+                "SAFE_CONTRACT_ADDRESSES": _var("fixed", "x"),
+            },
+        )
+
+        allowlist.check_update(
+            {
+                "env_variables": {
+                    "NEW_FIXED": _var("fixed", "1"),
+                    "MECH_URL": _var("fixed", "https://mech/v2"),
+                    "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
+                },
+            },
+            service,
+        )
+
+    def test_update_put_drops_stale_env(self, allowlist: ServiceAllowlist) -> None:
+        """A PUT sending the template set, without variables it dropped, passes."""
+        service = _stored_service(
+            env_variables={
+                "MECH_URL": _var("fixed", "https://mech"),
+                "DROPPED": _var("fixed", "x"),
+            }
+        )
+
+        allowlist.check_update(
+            {
+                "env_variables": {
+                    "MECH_URL": _var("fixed", "https://mech"),
+                    "GENAI_API_KEY": _var("user", "kept"),
+                    "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
+                    "DISABLE_TRADING": _var("user", "false"),
+                }
+            },
+            service,
+        )
+
+    def test_update_unlisted_stored_hash_uses_stored_spec(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A stored hash no longer listed checks env against the stored service's spec."""
+        service = _stored_service(service_hash="bafybeinolongerlisted")
+
+        allowlist.check_update(
+            {"env_variables": {"GENAI_API_KEY": _var("user", "new key")}}, service
+        )
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_update(
+                {"env_variables": {"MECH_URL": _var("fixed", "https://other")}},
+                service,
+            )
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_update(
+                {"env_variables": {"UNDECLARED": _var("user", "x")}}, service
+            )
+
+    def test_update_accepts_withdrawal_only_mode(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """Pearl's withdrawal-only PATCH passes."""
+        allowlist.check_update(
+            {
+                "configurations": {"gnosis": {"staking_program_id": "no_staking"}},
+                "env_variables": {"DISABLE_TRADING": _var("user", "true")},
+            },
+            _stored_service(),
+        )
+
+    def test_update_accepts_rpc_refresh(self, allowlist: ServiceAllowlist) -> None:
+        """An RPC-only PATCH passes, for listed and no-longer-listed hashes."""
+        template = {"configurations": {"gnosis": {"rpc": "https://rpc"}}}
+
+        allowlist.check_update(template, _stored_service())
+        allowlist.check_update(
+            template, _stored_service(service_hash="bafybeinolongerlisted")
+        )
+
+
+def test_create_app_refuses_to_start_with_malformed_allowlist() -> None:
+    """The daemon does not start, nor touch its home, with a malformed allowlist."""
+    # pylint: disable-next=import-outside-toplevel
+    from operate.cli import create_app
+
+    with (
+        patch(
+            "operate.cli.ServiceAllowlist.load",
+            side_effect=ServiceAllowlistError("malformed"),
+        ),
+        patch("operate.cli.OperateApp") as operate_app,
+        pytest.raises(ServiceAllowlistError),
+    ):
+        create_app()
+
+    operate_app.assert_not_called()
+
+
+class TestApi:
+    """The create and update handlers answer refusals with 400."""
+
+    @pytest.fixture(name="client")
+    def fixture_client(self, allowlist: ServiceAllowlist) -> t.Iterator[t.Any]:
+        """A test client whose service manager holds one stored trader service."""
+        # pylint: disable-next=import-outside-toplevel
+        from fastapi.testclient import TestClient
+
+        # pylint: disable-next=import-outside-toplevel
+        from tests.test_cli_unit import _make_mock_operate, _open_app
+
+        operate = _make_mock_operate()
+        operate.password = "password"  # nosec
+        manager = operate.service_manager.return_value
+        manager.exists.return_value = True
+        manager.load.return_value = _stored_service()
+        manager.create.return_value.json = {}
+        manager.update.return_value.json = {}
+        stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
+        with stack:
+            with TestClient(app) as client:
+                client.manager = manager
+                yield client
+
+    def test_create_refusal_is_400(self, client: t.Any) -> None:
+        """An unlisted create returns 400 SERVICE_PACKAGE_NOT_ALLOWED and creates nothing."""
+        response = client.post(
+            "/api/v2/service", json=_trader_create(hash="bafybeiunlisted")
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        client.manager.create.assert_not_called()
+
+    def test_create_env_refusal_names_variable(self, client: t.Any) -> None:
+        """An env refusal returns 400 ENV_VARIABLE_NOT_ALLOWED with the variable."""
+        template = _trader_create()
+        template["env_variables"]["PATH"] = _var("user", "/tmp")  # nosec
+
+        response = client.post("/api/v2/service", json=template)
+
+        assert response.status_code == 400
+        body = response.json()
+        assert body["error_code"] == "ENV_VARIABLE_NOT_ALLOWED"
+        assert body["variable"] == "PATH"
+        client.manager.create.assert_not_called()
+
+    def test_create_listed_package_is_created(self, client: t.Any) -> None:
+        """A listed create reaches the manager."""
+        response = client.post("/api/v2/service", json=_trader_create())
+
+        assert response.status_code == 200
+        client.manager.create.assert_called_once()
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_refusal_is_400(self, client: t.Any, method: str) -> None:
+        """An unlisted hash change returns 400 and leaves the stored service unchanged."""
+        response = getattr(client, method)(
+            "/api/v2/service/sc-1", json={"hash": "bafybeiunlisted"}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        client.manager.update.assert_not_called()
+
+    def test_update_accepted_reaches_manager(self, client: t.Any) -> None:
+        """An accepted update reaches the manager."""
+        response = client.patch(
+            "/api/v2/service/sc-1",
+            json={"env_variables": {"GENAI_API_KEY": _var("user", "new")}},
+        )
+
+        assert response.status_code == 200
+        client.manager.update.assert_called_once()

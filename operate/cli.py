@@ -78,10 +78,12 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.exceptions import (
+    EnvVariableNotAllowedError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
     ServicePackageDownloadError,
+    ServicePackageNotAllowedError,
 )
 from operate.funding_run.manager import (
     FundingRunConflictError,
@@ -121,6 +123,7 @@ from operate.services.funding_manager import FundingInProgressError, FundingMana
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
+from operate.services.service_allowlist import ServiceAllowlist
 from operate.settings import Settings
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
@@ -576,6 +579,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     if HEALTH_CHECKER_OFF:
         logger.warning("Healthchecker is off!!!")
+    service_allowlist = ServiceAllowlist.load()
     operate = OperateApp(home=home)
 
     funding_job: t.Optional[asyncio.Task] = None
@@ -1813,14 +1817,28 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
         return None
 
+    def _allowlist_error(check: t.Callable[[], None]) -> t.Optional[JSONResponse]:
+        """Return a 400 response when an allowlist check refuses the request."""
+        try:
+            check()
+        except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
+            logger.warning(f"Service request refused: {e}")
+            return JSONResponse(
+                content={"error": str(e), **e.to_error_fields()},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        return None
+
     @app.post("/api/v2/service")
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         template = await request.json()
-        error = _agent_release_error(template, required=True) or _service_rpc_error(
-            template
+        error = (
+            _agent_release_error(template, required=True)
+            or _service_rpc_error(template)
+            or _allowlist_error(lambda: service_allowlist.check_create(template))
         )
         if error is not None:
             return error
@@ -1940,8 +1958,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
-        error = _agent_release_error(template, required=False) or _service_rpc_error(
-            template
+        error = (
+            _agent_release_error(template, required=False)
+            or _service_rpc_error(template)
+            or _allowlist_error(
+                lambda: service_allowlist.check_update(
+                    template, manager.load(service_config_id=service_config_id)
+                )
+            )
         )
         if error is not None:
             return error
