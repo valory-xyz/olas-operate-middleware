@@ -1244,19 +1244,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
             wallet = manager.load(ledger_type=LedgerType.ETHEREUM)
 
-            # Use web3 from any chain ledger api to checksum the address.
-            sample_chain = next(iter(wallet.safes)) if wallet.safes else None
-            if sample_chain is not None:
-                ledger_api = wallet.ledger_api(chain=sample_chain)
-                backup_owner = ledger_api.api.to_checksum_address(backup_owner_raw)
-            else:
-                try:
-                    backup_owner = wallet.checked_backup_owner(backup_owner_raw)
-                except BackupOwnerInvalidError as e:
-                    _log_backup_owner_refusal("PUT /api/wallet/safe", e)
-                    return JSONResponse(
-                        content=e.to_response_body(), status_code=e.http_status
-                    )
+            try:
+                backup_owner = wallet.checked_backup_owner(backup_owner_raw)
+            except BackupOwnerInvalidError as e:
+                _log_backup_owner_refusal("PUT /api/wallet/safe", e)
+                return JSONResponse(
+                    content=e.to_response_body(), status_code=e.http_status
+                )
 
             # Guard: trying to set the same address that is already canonical.
             if (
