@@ -1089,9 +1089,12 @@ class TestQuoteBundleFallback:
             timestamp=int(time.time()),
         )
 
-        with pytest.raises(pytest.skip.Exception):
+        def quote_while_watching_relay() -> None:
             with _skip_if_relay_rate_limited_during(mgr):
                 mgr.quote_bundle(bundle)
+
+        with pytest.raises(pytest.skip.Exception):
+            quote_while_watching_relay()
         assert bundle.provider_requests[0].provider_id == MAYAN_PROVIDER_ID
 
     def test_all_fallbacks_fail(self) -> None:
