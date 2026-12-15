@@ -84,7 +84,6 @@ def _account(password: str = PASSWORD_IN_USE) -> MagicMock:
     return account
 
 
-# For each check: the state that passes it, the state that fails it, and the answer.
 PASSING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     ACCOUNT: {"user_account": _account()},
     LOGIN: {"password": PASSWORD_IN_USE},
@@ -117,6 +116,12 @@ def _routes() -> t.List[APIRoute]:
 
 def _must_declare(route: APIRoute) -> bool:
     return bool(route.methods & WRITE_METHODS) or route.name in STATE_CHANGING_GETS
+
+
+def test_state_changing_gets_name_existing_routes() -> None:
+    """Each name in ``STATE_CHANGING_GETS`` is a route's, so none drops out unseen."""
+    names = {route.name for route in _routes()}
+    assert STATE_CHANGING_GETS <= names
 
 
 def test_every_write_route_declares_checks() -> None:
@@ -171,6 +176,23 @@ def test_declaring_nothing_is_rejected() -> None:
         declares()
 
 
+@pytest.mark.parametrize(
+    ("checks", "message"),
+    [
+        ((LOGIN, LOGIN), "declared once"),
+        ((LOGIN, LOGOUT), "both login and logout"),
+        ((PASSWORD,), "follows LOGIN_REQUIRED"),
+        ((PASSWORD, LOGIN), "follows LOGIN_REQUIRED"),
+    ],
+)
+def test_contradictory_declarations_are_rejected(
+    checks: t.Tuple[RouteCheck, ...], message: str
+) -> None:
+    """Repeated, contradictory or out-of-order checks are rejected."""
+    with pytest.raises(ValueError, match=message):
+        declares(*checks)
+
+
 def test_only_public_takes_a_reason() -> None:
     """A reason on a non-PUBLIC declaration is rejected."""
     with pytest.raises(ValueError, match="Only a PUBLIC declaration"):
@@ -213,16 +235,51 @@ def test_declared_checks_preserve_responses(
     assert resp.json() == body
 
 
-def _post_logged_in(
-    path: str, account_password: str, json_body: t.Any = None, content: t.Any = None
-) -> t.Any:
+FAILURE_BODIES = [body for _, body in FAILURE_RESPONSE.values()]
+PUBLIC_WRITES = [
+    ("POST", "/api/store"),
+    ("DELETE", "/api/store/k"),
+    ("POST", "/api/account"),
+    ("POST", f"{SERVICE}/deployment/stop"),
+    ("POST", "/api/fund_recovery/scan"),
+    ("POST", "/api/fund_recovery/execute"),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "checks"), CHECKED_ROUTES)
+def test_route_is_served_when_its_checks_pass(
+    method: str, path: str, checks: t.Tuple[RouteCheck, ...]
+) -> None:
+    """With every declared check passing, the request reaches the route."""
+    m = _make_mock_operate()
+    m.user_account = _account()
+    m.password = None if LOGOUT in checks else PASSWORD_IN_USE
+    stack, app, _, _ = _open_app(m)
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            resp = client.request(method, path, json={"password": PASSWORD_IN_USE})
+    assert resp.json() not in FAILURE_BODIES
+
+
+@pytest.mark.parametrize(("method", "path"), PUBLIC_WRITES)
+def test_public_route_is_served_without_an_account(method: str, path: str) -> None:
+    """A PUBLIC route reaches its handler with no account and no login."""
+    stack, app, _, _ = _open_app(_make_mock_operate())
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            resp = client.request(method, path, json={})
+    assert resp.json() not in FAILURE_BODIES
+
+
+def _post_logged_in(path: str, account_password: str, json_body: t.Any) -> t.Any:
     m = _make_mock_operate()
     m.user_account = _account(account_password)
     m.password = PASSWORD_IN_USE
     stack, app, _, _ = _open_app(m)
     with stack:
         with launch_client(app, raise_server_exceptions=False) as client:
-            return client.post(path, json=json_body, content=content)
+            resp = client.post(path, json=json_body)
+    return resp, m
 
 
 @pytest.mark.parametrize(
@@ -231,20 +288,68 @@ def _post_logged_in(
 def test_password_in_body_is_the_current_password(path: str) -> None:
     """After a password change in this session, the new password is the one accepted."""
     new_password = "the-new-password"  # nosec B105
-    accepted = _post_logged_in(path, new_password, {"password": new_password})
-    refused = _post_logged_in(path, new_password, {"password": PASSWORD_IN_USE})
+    request = {
+        "ledger_type": "ethereum",
+        "to": "0x1",
+        "withdraw_assets": {"gnosis": {}},
+    }
+    accepted, accepted_operate = _post_logged_in(
+        path, new_password, {**request, "password": new_password}
+    )
+    refused, _ = _post_logged_in(path, new_password, {"password": PASSWORD_IN_USE})
     assert accepted.json() != FAILURE_RESPONSE[PASSWORD][1]
+    accepted_operate.wallet_manager.load.assert_called()
     assert refused.status_code == HTTPStatus.UNAUTHORIZED
     assert refused.json() == FAILURE_RESPONSE[PASSWORD][1]
 
 
-NON_STRING_PASSWORDS = [{}, {"password": None}, {"password": 7}]  # nosec B105
+NON_STRING_PASSWORDS = [  # nosec B105
+    {},
+    {"password": None},  # nosec B105
+    {"password": 7},  # nosec B105
+    [],
+    "x",
+    7,
+]
 
 
 @pytest.mark.parametrize("body", NON_STRING_PASSWORDS)
-def test_password_in_body_must_be_a_string(body: t.Dict[str, t.Any]) -> None:
+@pytest.mark.parametrize(
+    "path", ["/api/wallet/withdraw", "/api/wallet/private_key", "/api/wallet/mnemonic"]
+)
+def test_password_in_body_must_be_a_string(path: str, body: t.Any) -> None:
     """A body without a string password gets the invalid-password answer."""
-    resp = _post_logged_in("/api/wallet/withdraw", PASSWORD_IN_USE, body)
+    resp, _ = _post_logged_in(path, PASSWORD_IN_USE, body)
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+
+
+def _post_raw_logged_in(path: str, content: bytes, **state: t.Any) -> t.Any:
+    m = _make_mock_operate()
+    m.user_account = _account()
+    m.password = PASSWORD_IN_USE
+    for name, value in state.items():
+        setattr(m, name, value)
+    stack, app, _, _ = _open_app(m)
+    with stack:
+        with launch_client(app, raise_server_exceptions=False) as client:
+            return client.post(path, content=content)
+
+
+def test_malformed_body_gets_the_invalid_password_answer() -> None:
+    """Logged in, a body that is not JSON gets 401, not an error."""
+    resp = _post_raw_logged_in("/api/wallet/withdraw", b"not json")
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+
+
+def test_password_in_body_without_an_account_is_refused() -> None:
+    """Logged in with no account, the password check refuses the request."""
+    resp = _post_raw_logged_in(
+        "/api/wallet/withdraw",
+        b'{"password": "the-password"}',
+        user_account=None,
+    )
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
     assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
 

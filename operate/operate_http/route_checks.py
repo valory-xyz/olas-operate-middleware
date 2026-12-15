@@ -30,6 +30,9 @@ from starlette.responses import JSONResponse
 
 from operate.constants import MSG_INVALID_PASSWORD
 
+if t.TYPE_CHECKING:  # pragma: no cover
+    from operate.cli import OperateApp
+
 USER_NOT_LOGGED_IN_ERROR = JSONResponse(
     content={"error": "User not logged in."}, status_code=HTTPStatus.UNAUTHORIZED
 )
@@ -48,7 +51,7 @@ INVALID_PASSWORD_ERROR = JSONResponse(
 
 
 class RouteCheck(str, Enum):
-    """A precondition a route declares and the framework enforces."""
+    """The checks ``declares`` accepts."""
 
     ACCOUNT_REQUIRED = "account_required"
     LOGIN_REQUIRED = "login_required"
@@ -66,7 +69,7 @@ class RouteCheckFailed(Exception):
         self.response = response
 
 
-def _operate(request: Request) -> t.Any:
+def _operate(request: Request) -> "OperateApp":
     """The ``OperateApp`` that ``create_app`` attached to the app."""
     return request.app.state.operate
 
@@ -82,13 +85,17 @@ async def _login_required(request: Request) -> None:
 
 
 async def _logout_required(request: Request) -> None:
-    if _operate(request).password:
+    if _operate(request).password is not None:
         raise RouteCheckFailed(USER_LOGGED_IN_ERROR)
 
 
 async def _password_in_body(request: Request) -> None:
     """The body's ``password`` must be the account's current password."""
-    password = (await request.json()).get("password")
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    password = data.get("password") if isinstance(data, dict) else None
     account = _operate(request).user_account
     if (
         not isinstance(password, str)
@@ -115,8 +122,6 @@ _CHECK_OF = {check_fn: check for check, check_fn in _CHECKS.items()}
 def declares(*checks: RouteCheck, reason: t.Optional[str] = None) -> t.List[t.Any]:
     """Dependencies that run the given checks, in the given order, and tag the route.
 
-    ``PUBLIC`` stands alone and needs a ``reason``.
-
     :param checks: the checks, in the order they run.
     :param reason: why a ``PUBLIC`` route needs no check.
     :return: the route's ``dependencies``.
@@ -127,6 +132,15 @@ def declares(*checks: RouteCheck, reason: t.Optional[str] = None) -> t.List[t.An
         raise ValueError("PUBLIC is declared alone, with a reason.")
     if reason and RouteCheck.PUBLIC not in checks:
         raise ValueError("Only a PUBLIC declaration takes a reason.")
+    if len(set(checks)) != len(checks):
+        raise ValueError("A check is declared once.")
+    if {RouteCheck.LOGIN_REQUIRED, RouteCheck.LOGOUT_REQUIRED} <= set(checks):
+        raise ValueError("A route cannot need both login and logout.")
+    if RouteCheck.PASSWORD_IN_BODY in checks and (
+        RouteCheck.LOGIN_REQUIRED
+        not in checks[: checks.index(RouteCheck.PASSWORD_IN_BODY)]
+    ):
+        raise ValueError("PASSWORD_IN_BODY follows LOGIN_REQUIRED.")
     return [Depends(_CHECKS[check]) for check in checks]
 
 
