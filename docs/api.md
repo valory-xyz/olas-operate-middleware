@@ -1236,8 +1236,9 @@ Update safe settings, such as backup owner. Omitting `backup_owner` removes the 
 When `chain` is `"all"` the call sets the **canonical backup owner** across every chain
 where the Master Safe exists. `password` is required.
 
-`backup_owner` is stored checksummed; with no Master Safe yet, that is all the call does. An
-address that is not valid, or is the Master EOA, is refused and nothing is stored or sent:
+`backup_owner` is stored checksummed; with no Master Safe yet, that is all the call does. On
+every path, with or without Master Safes, an address that is not valid, or is the Master EOA,
+is refused with `400` `BACKUP_OWNER_INVALID`, and nothing is stored or sent:
 
 ```json
 {
