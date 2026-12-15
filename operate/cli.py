@@ -591,9 +591,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     health_checker = HealthChecker(
         operate.service_manager(), number_of_fails=number_of_fails, logger=logger
     )
-    kill_secret = uuid.uuid4().hex
+    kill_endpoint = uuid.uuid4().hex
     (operate._path / KILL_FILE).write_text(  # pylint: disable=protected-access
-        kill_secret
+        kill_endpoint
     )
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
 
@@ -773,7 +773,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     app.add_middleware(
         LaunchTokenMiddleware,
         token=launch["token"],
-        token_free_path=f"/{kill_secret}",
+        token_free_path=f"/{kill_endpoint}",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -795,7 +795,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return response
 
     @app.get(
-        f"/{kill_secret}",
+        f"/{kill_endpoint}",
         dependencies=declares(
             RouteCheck.PUBLIC,
             reason="its path is the secret in the kill file",
