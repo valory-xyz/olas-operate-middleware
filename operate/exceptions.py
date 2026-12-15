@@ -59,6 +59,10 @@ class ServicePackageDownloadError(Exception):
         return {"error_code": "SERVICE_PACKAGE_DOWNLOAD_FAILED"}
 
 
+class PackageCidMismatchError(ServicePackageDownloadError):
+    """A downloaded package does not hash to the requested CID."""
+
+
 class ServiceAllowlistError(Exception):
     """The shipped service allowlist is missing or malformed."""
 

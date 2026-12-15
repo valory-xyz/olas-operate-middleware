@@ -603,7 +603,7 @@ class TestMigrateKeysNonKeyFile:
 
 
 class TestMigrateServiceVersionMigrationPaths:
-    """Tests for _migrate_service version migration paths with IPFSTool mocked."""
+    """Tests for _migrate_service version migration paths with the download mocked."""
 
     def test_migrate_service_v7_replaces_0xm_multisig(self, tmp_path: Path) -> None:
         """Test v<7 migration replaces '0xm' multisig with NON_EXISTENT_MULTISIG (line 347)."""
@@ -648,8 +648,7 @@ class TestMigrateServiceVersionMigrationPaths:
         mock_pkg = service_dir / "trader_pearl"
         mock_pkg.mkdir(exist_ok=True)
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_pkg)
+        with patch("operate.migration.download_verified", return_value=mock_pkg):
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
@@ -704,8 +703,7 @@ class TestMigrateServiceVersionMigrationPaths:
         mock_pkg = service_dir / "trader_pearl"
         mock_pkg.mkdir(exist_ok=True)
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_pkg)
+        with patch("operate.migration.download_verified", return_value=mock_pkg):
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
@@ -744,15 +742,14 @@ class TestMigrateServiceVersionMigrationPaths:
             json.dumps(config_data), encoding="utf-8"
         )
 
-        # Create a pre-existing package dir to trigger shutil.rmtree (line 416)
+        # A pre-existing package dir is removed once the new one is downloaded
         existing_pkg = service_dir / "trader_pearl"
         existing_pkg.mkdir()
 
         mock_new_pkg = service_dir / "trader_pearl_new"
         mock_new_pkg.mkdir()
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_new_pkg)
+        with patch("operate.migration.download_verified", return_value=mock_new_pkg):
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )

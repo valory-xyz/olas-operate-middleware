@@ -69,10 +69,19 @@ def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path
 
         return str(package_dir)
 
-    # Patch IPFSTool
+    # Patch IPFSTool; the fake package hashes to whatever CID was asked for.
+    requested: t.Dict[str, str] = {}
+
+    def download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
+        requested["hash"] = hash_id
+        return fake_download(hash_id, Path(target_dir))
+
     mock_ipfs_tool = MagicMock()
-    mock_ipfs_tool.return_value.download = fake_download
+    mock_ipfs_tool.return_value.download = download
     monkeypatch.setattr("operate.services.service.IPFSTool", mock_ipfs_tool)
+    monkeypatch.setattr(
+        "operate.services.service.IPFSHashOnly.get", lambda _path: requested["hash"]
+    )
 
     return fake_download
 

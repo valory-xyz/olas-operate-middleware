@@ -42,6 +42,7 @@ from aea.configurations.constants import (
     PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
 )
+from aea.helpers.ipfs.base import IPFSHashOnly
 from aea.helpers.logging import setup_logger
 from aea.helpers.yaml_utils import yaml_dump, yaml_load, yaml_load_all
 from aea_cli_ipfs.exceptions import DownloadError
@@ -81,7 +82,7 @@ from operate.constants import (
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
-from operate.exceptions import ServicePackageDownloadError
+from operate.exceptions import PackageCidMismatchError, ServicePackageDownloadError
 from operate.keys import KeysManager
 from operate.ledger import (
     get_default_ledger_api,
@@ -136,6 +137,25 @@ NON_EXISTENT_TOKEN = -1
 AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_ai": 80}
 
 logger = setup_logger("operate.services.service")
+
+
+def download_verified(hash_id: str, target_dir: Path) -> Path:
+    """Download a package into `target_dir`, replacing any same-named one only once its CID matches."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:
+        package_temp_path = Path(
+            IPFSTool().download(hash_id=hash_id, target_dir=temp_dir)
+        )
+        cid = IPFSHashOnly.get(str(package_temp_path))
+        if cid != hash_id:
+            raise PackageCidMismatchError(
+                f"Downloaded package hashes to {cid}, not {hash_id}."
+            )
+        target_path = target_dir / package_temp_path.name
+        if target_path.exists():
+            shutil.rmtree(target_path)
+        shutil.move(package_temp_path, target_path)
+    return target_path
 
 
 def mkdirs(build_dir: Path) -> None:
@@ -979,21 +999,9 @@ class Service(LocalResource):
             not package_absolute_path.exists()
             or not (package_absolute_path / DEFAULT_SERVICE_CONFIG_FILE).exists()
         ):
-            with tempfile.TemporaryDirectory(dir=self.path) as temp_dir:
-                package_temp_path = Path(
-                    IPFSTool().download(
-                        hash_id=self.hash,
-                        target_dir=temp_dir,
-                    )
-                )
-                target_path = self.path / package_temp_path.name
-
-                if target_path.exists():
-                    shutil.rmtree(target_path)
-
-                shutil.move(package_temp_path, target_path)
-                self.package_path = Path(target_path.name)
-                self.store()
+            target_path = download_verified(hash_id=self.hash, target_dir=self.path)
+            self.package_path = Path(target_path.name)
+            self.store()
 
     @staticmethod
     def new(
@@ -1029,11 +1037,8 @@ class Service(LocalResource):
     ) -> "Service":
         """Download the service package into `path` and build the service."""
         try:
-            package_absolute_path = Path(
-                IPFSTool().download(
-                    hash_id=service_template["hash"],
-                    target_dir=path,
-                )
+            package_absolute_path = download_verified(
+                hash_id=service_template["hash"], target_dir=path
             )
         except (IPFSError, DownloadError) as e:
             raise ServicePackageDownloadError(str(e)) from e
@@ -1102,12 +1107,7 @@ class Service(LocalResource):
         :return: The public ID of the service in the format "author/name:version".
         """
         with tempfile.TemporaryDirectory(dir=temp_dir) as path:
-            package_path = Path(
-                IPFSTool().download(
-                    hash_id=hash,
-                    target_dir=path,
-                )
-            )
+            package_path = download_verified(hash_id=hash, target_dir=Path(path))
 
             with (package_path / DEFAULT_SERVICE_CONFIG_FILE).open(
                 "r", encoding="utf-8"
@@ -1375,16 +1375,16 @@ class Service(LocalResource):
         self.description = service_template.get("description", self.description)
         self.name = service_template.get("name", self.name)
 
-        package_absolute_path = self.path / self.package_path
-        if package_absolute_path.exists():
-            shutil.rmtree(package_absolute_path)
-
-        package_absolute_path = Path(
-            IPFSTool().download(
-                hash_id=self.hash,
-                target_dir=self.path,
-            )
+        previous_package_path = self.path / self.package_path
+        package_absolute_path = download_verified(
+            hash_id=self.hash, target_dir=self.path
         )
+        if (
+            self.package_path.name
+            and previous_package_path != package_absolute_path
+            and previous_package_path.exists()
+        ):
+            shutil.rmtree(previous_package_path)
         self.package_path = Path(package_absolute_path.name)
 
         self.agent_release = service_template.get("agent_release", self.agent_release)

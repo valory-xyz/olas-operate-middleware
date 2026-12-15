@@ -1177,57 +1177,21 @@ class TestServiceEnsurePackageExists:
         mock_ipfs.assert_not_called()
 
     def test_downloads_when_package_missing(self, tmp_path: Path) -> None:
-        """_ensure_package_exists() downloads via IPFSTool when package dir missing."""
+        """_ensure_package_exists() downloads the verified package when it is missing."""
         service = _make_service(tmp_path)
-        # Don't create the package directory
-
-        # Mock IPFSTool; the download path is inside a subdir so target != source
-        temp_subdir = service.path / ".tmp_download"
-        temp_subdir.mkdir(parents=True)
-        downloaded_dir = temp_subdir / "downloaded_pkg"
-        downloaded_dir.mkdir(parents=True)
-
-        mock_ipfs_instance = MagicMock()
-        mock_ipfs_instance.download.return_value = str(downloaded_dir)
 
         with (
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs_instance),
-            patch("operate.services.service.shutil.move"),
-            patch.object(service, "store"),
-            patch.object(service, "service_public_id", return_value="v/t:1.0.0"),
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "downloaded_pkg",
+            ) as mock_download,
+            patch.object(service, "store") as mock_store,
         ):
             service._ensure_package_exists()
 
-        mock_ipfs_instance.download.assert_called_once()
-        call_kwargs = mock_ipfs_instance.download.call_args.kwargs
-        assert call_kwargs["hash_id"] == _HASH
-
-    def test_removes_existing_target_before_move(self, tmp_path: Path) -> None:
-        """_ensure_package_exists() removes existing target dir before move."""
-        service = _make_service(tmp_path)
-
-        # Create a downloaded dir inside a subdir (simulating temp_dir/pkg)
-        temp_subdir = service.path / ".tmp_download2"
-        temp_subdir.mkdir(parents=True)
-        downloaded_dir = temp_subdir / "already_exists"
-        downloaded_dir.mkdir(parents=True)
-        # Also create the target path (same name at service.path level)
-        target_path = service.path / downloaded_dir.name
-        target_path.mkdir(parents=True)
-
-        mock_ipfs_instance = MagicMock()
-        mock_ipfs_instance.download.return_value = str(downloaded_dir)
-
-        with (
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs_instance),
-            patch("operate.services.service.shutil.rmtree") as mock_rmtree,
-            patch("operate.services.service.shutil.move"),
-            patch.object(service, "store"),
-            patch.object(service, "service_public_id", return_value="v/t:1.0.0"),
-        ):
-            service._ensure_package_exists()
-
-        mock_rmtree.assert_any_call(target_path)
+        mock_download.assert_called_once_with(hash_id=_HASH, target_dir=service.path)
+        assert service.package_path == Path("downloaded_pkg")
+        mock_store.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -1245,15 +1209,14 @@ class TestGetServicePublicId:
         # Write a minimal service.yaml so the real file open works
         service_yaml = "author: valory\nname: trader\nversion: 0.1.0\n"
         (download_path / "service.yaml").write_text(service_yaml, encoding="utf-8")
-        mock_ipfs = MagicMock()
-        mock_ipfs.download.return_value = str(download_path)
-        return mock_ipfs, download_path
+        mock_download = MagicMock(return_value=download_path)
+        return mock_download, download_path
 
     def test_returns_public_id_with_version(self, tmp_path: Path) -> None:
         """get_service_public_id() returns 'author/name:version' by default."""
         mock_ipfs, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.IPFSTool", return_value=mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_ipfs):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=True
             )
@@ -1264,7 +1227,7 @@ class TestGetServicePublicId:
         """get_service_public_id() returns 'author/name' when include_version=False."""
         mock_ipfs, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.IPFSTool", return_value=mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_ipfs):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=False
             )
@@ -1333,8 +1296,6 @@ class TestServiceUpdate:
             "gnosis": LedgerConfig(rpc="https://rpc.gnosis.io", chain=Chain.GNOSIS),
             "base": LedgerConfig(rpc="https://rpc.base.io", chain=Chain.BASE),
         }
-        mock_ipfs = MagicMock()
-        mock_ipfs.download.return_value = str(service.path / "new_pkg")
 
         from contextlib import ExitStack
 
@@ -1354,7 +1315,10 @@ class TestServiceUpdate:
             patch("operate.services.service.ServiceHelper", return_value=mock_helper)
         )
         stack.enter_context(
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs)
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            )
         )
         stack.enter_context(patch("operate.services.service.shutil.rmtree"))
         stack.enter_context(patch("operate.services.service.shutil.move"))
@@ -1415,7 +1379,10 @@ class TestServiceUpdate:
             ),
             patch.object(service, "_ensure_package_exists"),
             patch.object(service, "store"),
-            patch("operate.services.service.IPFSTool"),
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            ),
             patch("operate.services.service.ServiceHelper"),
             patch("operate.services.service.shutil.rmtree"),
             patch("operate.services.service.shutil.move"),
@@ -1556,7 +1523,7 @@ class TestServiceUpdate:
         assert "base" in service.chain_configs
 
     def test_update_removes_old_package_when_it_exists(self, tmp_path: Path) -> None:
-        """update() calls shutil.rmtree on existing package dir before downloading."""
+        """update() removes the previous package dir once the new one is downloaded."""
         service = _make_service(tmp_path)
         # Create the package directory so exists() returns True
         old_pkg_dir = service.path / service.package_path

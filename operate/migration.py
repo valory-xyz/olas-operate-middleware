@@ -26,7 +26,6 @@ import traceback
 from pathlib import Path
 from time import time
 
-from aea_cli_ipfs.ipfs_utils import IPFSTool
 from aea_ledger_ethereum import EthereumCrypto
 from web3 import Web3
 
@@ -46,6 +45,7 @@ from operate.services.service import (
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
     Service,
+    download_verified,
 )
 from operate.utils import create_backup, unrecoverable_delete
 from operate.wallet.master import LEDGER_TYPE_TO_WALLET_CLASS, MasterWalletManager
@@ -415,15 +415,10 @@ class MigrationManager:
         else:
             package_absolute_path = path / data["package_path"]
 
-        if package_absolute_path.exists() and package_absolute_path.is_dir():
+        downloaded_path = download_verified(hash_id=data["hash"], target_dir=path)
+        if package_absolute_path != downloaded_path and package_absolute_path.is_dir():
             shutil.rmtree(package_absolute_path)
-
-        package_absolute_path = Path(
-            IPFSTool().download(
-                hash_id=data["hash"],
-                target_dir=path,
-            )
-        )
+        package_absolute_path = downloaded_path
         data["package_path"] = str(package_absolute_path.name)
 
         with open(
