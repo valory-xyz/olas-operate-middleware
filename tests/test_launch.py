@@ -31,12 +31,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 from fastapi import Request
 from starlette.testclient import TestClient
 
+from operate.constants import KILL_FILE
 from operate.operate_http.launch import (
     JsonWritesMiddleware,
     LaunchConfig,
+    LaunchTokenMiddleware,
     detach_stdin,
     read_launch_config,
 )
@@ -108,6 +111,7 @@ def test_daemon_exits_without_launch_config() -> None:
         json.dumps({"token": TOKEN, "allowed_origin": "http://localhost"}),
         json.dumps({"token": TOKEN, "allowed_origin": "http://localhost:3000/"}),
         json.dumps({"token": TOKEN, "allowed_origin": "http://localhost:3000\n"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://localhost:"}),
         json.dumps({"token": TOKEN, "allowed_origin": "http://other.example:3000"}),
     ],
 )
@@ -142,63 +146,65 @@ def test_detach_stdin_points_fd_0_at_the_null_device() -> None:
     close.assert_called_once_with(42)
 
 
+def _run_daemon(home: t.Optional[Path], **overrides: t.Any) -> MagicMock:
+    """Run ``operate daemon`` with its steps stubbed on one parent mock, in call order."""
+    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
+
+    steps = MagicMock()
+    steps.read_launch_config.return_value = TEST_LAUNCH_CONFIG
+    for name, value in overrides.items():
+        setattr(steps, name, value)
+    with (
+        patch("operate.cli.read_launch_config", steps.read_launch_config),
+        patch("operate.cli.detach_stdin", steps.detach_stdin),
+        patch("operate.cli.AppSingleInstance", steps.AppSingleInstance),
+        patch("operate.cli.create_app", steps.create_app),
+        patch("operate.cli.Server"),
+        patch("operate.cli._SelectorLoopServer"),
+        patch("operate.cli.Config"),
+    ):
+        _daemon(host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=home)
+    return steps
+
+
+def _step_order(steps: MagicMock) -> t.List[str]:
+    return [name for name, _, _ in steps.mock_calls if "." not in name]
+
+
 def test_daemon_reads_launch_config_before_starting() -> None:
-    """``operate daemon`` stops before freeing the port or building the app."""
+    """With a bad launch config, ``operate daemon`` stops before touching stdin, the port or the app."""
     from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
 
     with (
         patch("operate.cli.read_launch_config", side_effect=SystemExit("no")),
+        patch("operate.cli.detach_stdin") as detach,
         patch("operate.cli.AppSingleInstance") as single_instance,
         patch("operate.cli.create_app") as create_app,
     ):
         with pytest.raises(SystemExit):
             _daemon(home=None)
+    detach.assert_not_called()
     single_instance.assert_not_called()
     create_app.assert_not_called()
 
 
 def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
-    """The app gets the launch config; the previous instance's kill file is read first."""
-    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
-
-    with (
-        patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
-        patch("operate.cli.detach_stdin") as detach,
-        patch("operate.cli.AppSingleInstance") as single_instance,
-        patch("operate.cli.create_app") as create_app,
-        patch("operate.cli.Server"),
-        patch("operate.cli._SelectorLoopServer"),
-        patch("operate.cli.Config"),
-    ):
-        _daemon(
-            host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=tmp_path
-        )
-    detach.assert_called_once()
-    single_instance.assert_called_once_with(
+    """The app gets the launch config, and the previous instance its kill file."""
+    steps = _run_daemon(tmp_path)
+    steps.AppSingleInstance.assert_called_once_with(
         8000, kill_file=tmp_path.resolve() / "operate.kill"
     )
-    create_app.assert_called_once_with(home=tmp_path, launch=TEST_LAUNCH_CONFIG)
+    steps.create_app.assert_called_once_with(home=tmp_path, launch=TEST_LAUNCH_CONFIG)
 
 
-def test_daemon_reads_the_kill_file_before_building_the_app(tmp_path: Path) -> None:
-    """The previous instance's kill file is read before create_app replaces it."""
-    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
-
-    order = MagicMock()
-    with (
-        patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
-        patch("operate.cli.detach_stdin", order.detach_stdin),
-        patch("operate.cli.AppSingleInstance", order.AppSingleInstance),
-        patch("operate.cli.create_app", order.create_app),
-        patch("operate.cli.Server"),
-        patch("operate.cli._SelectorLoopServer"),
-        patch("operate.cli.Config"),
-    ):
-        _daemon(
-            host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=tmp_path
-        )
-    called = [name for name, _, _ in order.mock_calls if "." not in name]
-    assert called == ["detach_stdin", "AppSingleInstance", "create_app"]
+def test_daemon_steps_run_in_order(tmp_path: Path) -> None:
+    """Standard input is read, then detached, then the previous instance is stopped, then the app is built."""
+    assert _step_order(_run_daemon(tmp_path)) == [
+        "read_launch_config",
+        "detach_stdin",
+        "AppSingleInstance",
+        "create_app",
+    ]
 
 
 def test_child_processes_do_not_inherit_stdin() -> None:
@@ -309,25 +315,8 @@ def test_token_never_logged_or_inherited(
     caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """Neither the right nor a wrong token reaches the logs or the environment."""
-    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
-
     with caplog.at_level(logging.DEBUG):
-        with (
-            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
-            patch("operate.cli.detach_stdin"),
-            patch("operate.cli.AppSingleInstance"),
-            patch("operate.cli.create_app"),
-            patch("operate.cli.Server"),
-            patch("operate.cli._SelectorLoopServer"),
-            patch("operate.cli.Config"),
-        ):
-            _daemon(
-                host="localhost",
-                port=8000,
-                ssl_keyfile="",
-                ssl_certfile="",
-                home=tmp_path,
-            )
+        _run_daemon(tmp_path)
         stack, app = _app()
         with stack, _client(app) as client:
             client.get("/api", headers={"Authorization": f"Bearer {TOKEN}"})
@@ -338,6 +327,27 @@ def test_token_never_logged_or_inherited(
 
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
+
+
+def test_preflight_refuses_unlisted_header() -> None:
+    """A preflight asking for a header other than Authorization or Content-Type is refused."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.options(
+            "/api/account",
+            headers={
+                "Origin": ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "x-custom",
+            },
+        )
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+
+
+def test_empty_token_is_refused() -> None:
+    """The token middleware refuses an empty launch token."""
+    with pytest.raises(ValueError, match="empty"):
+        LaunchTokenMiddleware(AsyncMock(), token="", token_free_path="/x")  # nosec B106
 
 
 def test_preflight_passes_without_token() -> None:
@@ -593,3 +603,52 @@ def test_unreadable_kill_file_is_logged(
         instance = _single_instance(kill_file)
     assert instance.kill_endpoint is None
     assert "Cannot read the kill file" in caplog.text
+
+
+def test_bare_shutdown_request_uses_shutdown() -> None:
+    """With no path given, /shutdown is requested."""
+    instance = _single_instance(None)
+    with patch("operate.utils.single_instance.requests.get") as get:
+        instance.try_shutdown_with_endpoint()
+    assert get.call_args.args[0] == "https://127.0.0.1:8000/shutdown"
+
+
+def test_kill_route_http_fallback_uses_the_given_path() -> None:
+    """When HTTPS fails, the HTTP retry requests the same path."""
+    instance = _single_instance(None)
+    with patch(
+        "operate.utils.single_instance.requests.get",
+        side_effect=[requests.exceptions.SSLError(), MagicMock()],
+    ) as get:
+        instance.try_shutdown_with_endpoint(f"/{KILL_SECRET}")
+    assert get.call_args_list[1].args[0] == f"http://127.0.0.1:8000/{KILL_SECRET}"
+
+
+def test_non_utf8_kill_file_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A kill file that is not UTF-8 is logged, and the kill route is skipped."""
+    kill_file = tmp_path / "operate.kill"
+    kill_file.write_bytes(b"\xff\xfe")
+    with caplog.at_level(logging.WARNING, logger="app_single_instance"):
+        instance = _single_instance(kill_file)
+    assert instance.kill_endpoint is None
+    assert "Cannot read the kill file" in caplog.text
+
+
+def test_written_kill_secret_is_the_served_kill_route(tmp_path: Path) -> None:
+    """The secret the app writes to its kill file opens its token-free kill route."""
+    m = _make_mock_operate()
+    stack, app, _, _ = _open_app(m)
+    kill_file_path = m._path.__truediv__  # pylint: disable=protected-access
+    kill_file_path.assert_any_call(KILL_FILE)
+    written = kill_file_path.return_value.write_text.call_args.args[0]
+    kill_file = tmp_path / KILL_FILE
+    kill_file.write_text(written)
+    endpoint = _single_instance(kill_file).kill_endpoint
+    assert endpoint is not None
+    app._server = MagicMock()  # pylint: disable=protected-access
+    with stack, patch("operate.cli.os.kill") as kill, _client(app) as client:
+        resp = client.get(endpoint)
+    assert resp.status_code == HTTPStatus.OK
+    kill.assert_called_once()

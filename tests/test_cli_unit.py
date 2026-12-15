@@ -854,7 +854,7 @@ class TestWalletRoutes:
             assert resp.json()["mnemonic"] is not None
 
     def test_get_private_key_password_mismatch(self) -> None:
-        """Cover line 697: wrong password in _get_private_key → UNAUTHORIZED."""
+        """A wrong body password on /api/wallet/private_key → UNAUTHORIZED."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
         m.user_account.is_valid.return_value = False
@@ -889,7 +889,7 @@ class TestWalletRoutes:
             assert resp.status_code == HTTPStatus.OK
 
     def test_get_mnemonic_password_mismatch(self) -> None:
-        """Cover line 724-727: password mismatch in _get_mnemonic."""
+        """A wrong body password on /api/wallet/mnemonic → UNAUTHORIZED."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
         m.user_account.is_valid.return_value = False
@@ -2752,9 +2752,12 @@ class TestWalletRecoveryRoutes:
             with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.OK
+        m.wallet_recovery_manager.complete_recovery.assert_called_once_with(
+            raise_if_inconsistent_owners=True
+        )
 
     def test_complete_success_with_json_body(self) -> None:
-        """Cover lines 1734-1739: body parsing in complete_recovery."""
+        """The body's require_consistent_owners reaches complete_recovery."""
         m = self._with_account()
         m.wallet_recovery_manager.complete_recovery = MagicMock()
         m.wallet_manager.json = [{"address": "0xnew"}]
@@ -2766,6 +2769,9 @@ class TestWalletRecoveryRoutes:
                     json={"require_consistent_owners": False},
                 )
             assert resp.status_code == HTTPStatus.OK
+        m.wallet_recovery_manager.complete_recovery.assert_called_once_with(
+            raise_if_inconsistent_owners=False
+        )
 
     def test_complete_key_error(self) -> None:
         """Cover KeyError in complete recovery → NOT_FOUND."""
@@ -3314,7 +3320,7 @@ class TestExtraCoverageLines:
     # ── POST /api/wallet/private_key (lines 697, 702, 710-712) ───────────────
 
     def test_get_private_key_no_account(self) -> None:
-        """Cover line 697: _get_private_key returns NOT_FOUND when no account."""
+        """/api/wallet/private_key returns NOT_FOUND when there is no account."""
         m = _make_mock_operate()
         m.user_account = None
         stack, app, _, _ = _open_app(m)
