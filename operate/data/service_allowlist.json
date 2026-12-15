@@ -350,7 +350,7 @@
         "repository": {
           "name": "connect",
           "owner": "valory-xyz",
-          "version": "v0.1.25"
+          "version": "v0.1.26"
         }
       },
       "env_variables": {
