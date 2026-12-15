@@ -84,9 +84,9 @@ Every package download is verified: its CID is recomputed with the registry's ha
 Only the API handlers check the list; `ServiceManager` and Quickstart do not.
 
 The env rule, per sent variable:
-- the name is declared for the package, and is not one of the names that change the middleware's own process (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `PATH`, `HOME`, `TMPDIR`, `SHELL`, the proxy and CA-bundle variables, `SSLKEYLOGFILE`; matched case-insensitively),
+- the name is declared for the package, and is not one of the names that change the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_allowlist.py`, matched case-insensitively),
 - its `provision_type` is the declared one,
-- a `fixed` value equals the declared value, or the declared value for the service's home chain,
+- a `fixed` value equals the declared value, or the declared value for the home chain the service ends up on,
 - a `user` or `computed` value is a string of at most 16 KiB (UTF-8).
 
 Every build, Quickstart included, refuses a stored service that sets one of those names, naming the variable.
