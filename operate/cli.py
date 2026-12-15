@@ -99,6 +99,7 @@ from operate.operate_http.launch import (
     LaunchTokenMiddleware,
     detach_stdin,
     read_launch_config,
+    require_token,
 )
 from operate.operate_http.route_checks import (
     ACCOUNT_NOT_FOUND_ERROR,
@@ -574,8 +575,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     launch: LaunchConfig,
 ) -> FastAPI:
     """Create FastAPI object."""
-    if not launch["token"]:
-        raise ValueError("The launch token is empty.")
+    require_token(launch["token"])
     HEALTH_CHECKER_OFF = os.environ.get("HEALTH_CHECKER_OFF", "0") == "1"
     number_of_fails = int(
         os.environ.get(

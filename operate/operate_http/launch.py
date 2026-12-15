@@ -103,6 +103,12 @@ def read_launch_config(
     return LaunchConfig(token=token, allowed_origin=allowed_origin)
 
 
+def require_token(token: str) -> None:
+    """Raise ``ValueError`` if the launch token is empty."""
+    if not token:
+        raise ValueError("The launch token is empty.")
+
+
 def detach_stdin() -> None:
     """Point stdin at the null device, so child processes cannot read it."""
     sys.stdin.close()
@@ -124,8 +130,7 @@ class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
         :param token_free_path: the one path served to a GET without the token.
         :raises ValueError: if ``token`` is empty.
         """
-        if not token:
-            raise ValueError("The launch token is empty.")
+        require_token(token)
         self.app = app
         self._token = token.encode()
         self._token_free_path = token_free_path

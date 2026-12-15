@@ -278,7 +278,6 @@ def _post_logged_in(
     password: t.Optional[str] = PASSWORD_IN_USE,
     **request: t.Any,
 ) -> t.Any:
-    """POST ``request`` to ``path`` with ``account`` and the login ``password``."""
     m = _make_mock_operate()
     m.user_account = account
     m.password = password
@@ -383,6 +382,8 @@ def test_operate_app_provides_what_the_checks_read() -> None:
     from operate.cli import OperateApp
     from operate.operate_http.route_checks import Account, Operate
 
+    declared = {n for n, m in vars(Operate).items() if isinstance(m, property)}
+    assert declared == {"password", "user_account"}
     for name, member in vars(Operate).items():
         if isinstance(member, property):
             assert isinstance(getattr(OperateApp, name), property), name
