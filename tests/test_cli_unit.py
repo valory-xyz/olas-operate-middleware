@@ -3797,23 +3797,12 @@ class TestPutSafeAllChainsEdgeCases:
         wallet_mock.store.assert_called_once()
 
     @pytest.mark.parametrize(
-        "backup_owner",
+        "safes",
         [
-            pytest.param("not-an-address", id="not_an_address"),
-            pytest.param(EOA_ADDR, id="master_eoa"),
+            pytest.param({}, id="without_safes"),
+            pytest.param(None, id="with_safes"),
         ],
     )
-    def test_link_backup_owner_without_safes_refuses_invalid_address(
-        self, backup_owner: str
-    ) -> None:
-        """With no Safes, an invalid address or the Master EOA is refused unstored."""
-        resp, wallet_mock = self._put_all(backup_owner, safes={})
-
-        assert resp.status_code == HTTPStatus.BAD_REQUEST
-        assert resp.json()["error_code"] == "BACKUP_OWNER_INVALID"
-        assert wallet_mock.canonical_backup_owner is None
-        wallet_mock.store.assert_not_called()
-
     @pytest.mark.parametrize(
         "backup_owner",
         [
@@ -3821,11 +3810,11 @@ class TestPutSafeAllChainsEdgeCases:
             pytest.param(EOA_ADDR, id="master_eoa"),
         ],
     )
-    def test_link_backup_owner_with_safes_refuses_invalid_address(
-        self, backup_owner: str
+    def test_link_backup_owner_refuses_invalid_address(
+        self, backup_owner: str, safes: Optional[dict]
     ) -> None:
-        """With Safes, an invalid address or the Master EOA is refused before any swap."""
-        resp, wallet_mock = self._put_all(backup_owner)
+        """An invalid address or the Master EOA is refused before any swap, unstored."""
+        resp, wallet_mock = self._put_all(backup_owner, safes=safes)
 
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert resp.json()["error_code"] == "BACKUP_OWNER_INVALID"
