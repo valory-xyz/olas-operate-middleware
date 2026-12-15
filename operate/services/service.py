@@ -20,7 +20,9 @@
 """Service as HTTP resource."""
 
 import json
+import multiprocessing
 import os
+import pickle  # nosec
 import platform
 import shutil
 import subprocess  # nosec
@@ -661,7 +663,7 @@ class Deployment(LocalResource):
 
     def _build_host(  # pragma: no cover
         self,
-        keys_manager: KeysManager,
+        keys: t.List[t.Dict],
         force: bool = True,
         chain: t.Optional[str] = None,
         with_tm: bool = True,
@@ -704,13 +706,7 @@ class Deployment(LocalResource):
         chain_data = chain_config.chain_data
 
         keys_file = self.path / DEFAULT_KEYS_FILE
-        keys_file.write_text(
-            json.dumps(
-                [keys_manager.get(address).json for address in service.agent_addresses],
-                indent=4,
-            ),
-            encoding="utf-8",
-        )
+        keys_file.write_text(json.dumps(keys, indent=4), encoding="utf-8")
         try:
             builder = ServiceBuilder.from_dir(
                 path=service.package_absolute_path,
@@ -769,10 +765,10 @@ class Deployment(LocalResource):
         :return: Deployment object
         """
         # TODO: Maybe remove usage of chain and use home_chain always?
-        original_env = os.environ.copy()
         service = Service.load(path=self.path)
 
         if use_docker or use_kubernetes:
+            original_env = os.environ.copy()
             ssl_key_path, ssl_cert_path = create_ssl_certificate(
                 ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
             )
@@ -792,6 +788,8 @@ class Deployment(LocalResource):
                 self._build_docker(keys_manager=keys_manager, force=force, chain=chain)
             if use_kubernetes:
                 self._build_kubernetes(keys_manager=keys_manager, force=force)
+            os.environ.clear()
+            os.environ.update(original_env)
         else:
             ssl_key_path, ssl_cert_path = create_ssl_certificate(
                 ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
@@ -802,17 +800,39 @@ class Deployment(LocalResource):
                     "SSL_CERT_PATH": str(ssl_cert_path),
                 }
             )
-            service.consume_env_variables()
-            is_aea = service.agent_release["is_aea"]
-            self._build_host(
-                keys_manager=keys_manager,
+            self._build_host_in_child_process(
+                env={**os.environ, **service.env_variables_as_environment()},
+                keys=[
+                    keys_manager.get(address).json
+                    for address in service.agent_addresses
+                ],
                 force=force,
                 chain=chain,
-                with_tm=is_aea,
+                with_tm=service.agent_release["is_aea"],
             )
 
-        os.environ.clear()
-        os.environ.update(original_env)
+    def _build_host_in_child_process(
+        self, env: t.Dict[str, str], **kwargs: t.Any
+    ) -> None:
+        """Run `_build_host` in a child process with `env`, so this process's environment is left as is."""
+        receiver, sender = multiprocessing.Pipe(duplex=False)
+        process = multiprocessing.Process(
+            target=_run_host_build, args=(sender, self.path, env, kwargs)
+        )
+        process.start()
+        sender.close()
+        try:
+            error = receiver.recv()
+        except EOFError:
+            error = None
+        finally:
+            receiver.close()
+            process.join()
+        if error is not None:
+            raise error
+        if process.exitcode != 0:
+            raise RuntimeError(f"Host build exited with code {process.exitcode}.")
+        self.status = Deployment.load(path=self.path).status
 
     def start(
         self,
@@ -1453,6 +1473,13 @@ class Service(LocalResource):
 
         self.store()
 
+    def env_variables_as_environment(self) -> t.Dict[str, str]:
+        """The service's env variables as process environment entries."""
+        return {
+            env_var: str(attributes.get("value", ""))
+            for env_var, attributes in self.env_variables.items()
+        }
+
     def consume_env_variables(self) -> None:
         """Consume (apply) environment variables.
 
@@ -1628,3 +1655,24 @@ class Service(LocalResource):
                         funding_requests[chain_str][address][asset] = 0
 
         return funding_requests
+
+
+def _run_host_build(  # pragma: no cover
+    sender: t.Any, path: Path, env: t.Dict[str, str], kwargs: t.Dict[str, t.Any]
+) -> None:
+    """Child-process entry point of a host build; sends back `None` or the raised error."""
+    error: t.Optional[BaseException] = None
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        Deployment.load(path=path)._build_host(  # pylint: disable=protected-access
+            **kwargs
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        error = e
+    try:
+        pickle.dumps(error)
+    except Exception:  # pylint: disable=broad-except
+        error = RuntimeError(f"{type(error).__name__}: {error}")
+    sender.send(error)
+    sender.close()

@@ -20,6 +20,7 @@
 """Unit tests for operate/services/service.py (coverage completion)."""
 
 import json
+import multiprocessing
 import os
 import time
 import typing as t
@@ -1007,14 +1008,18 @@ class TestDeploymentBuild:
         mock_bk.assert_called_once_with(keys_manager=mock_km, force=True)
         mock_bd.assert_not_called()
 
-    def test_build_host_mode_aea_calls_build_host_with_tm_true(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("is_aea", [True, False])
+    def test_build_host_mode_builds_in_child_process(
+        self, tmp_path: Path, is_aea: bool
     ) -> None:
-        """build() host mode with is_aea=True calls _build_host(with_tm=True)."""
+        """build() host mode builds in a child process with the service env and keys."""
         depl = Deployment.new(path=tmp_path)
         mock_service = self._make_mock_service()
-        mock_service.agent_release = {"is_aea": True}
+        mock_service.agent_release = {"is_aea": is_aea}
+        mock_service.agent_addresses = [_AGENT_ADDR]
+        mock_service.env_variables_as_environment.return_value = {"TEMPLATE": "1"}
         mock_km = MagicMock()
+        mock_km.get.return_value.json = {"address": _AGENT_ADDR}
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
@@ -1022,39 +1027,21 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
-            patch.object(depl, "_build_host") as mock_bh,
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
             depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
 
-        mock_bh.assert_called_once_with(
-            keys_manager=mock_km, force=True, chain=None, with_tm=True
+        mock_child.assert_called_once_with(
+            env={**os.environ, "TEMPLATE": "1"},
+            keys=[{"address": _AGENT_ADDR}],
+            force=True,
+            chain=None,
+            with_tm=is_aea,
         )
+        mock_service.consume_env_variables.assert_not_called()
 
-    def test_build_host_mode_non_aea_calls_build_host_with_tm_false(
-        self, tmp_path: Path
-    ) -> None:
-        """build() host mode with is_aea=False calls _build_host(with_tm=False)."""
-        depl = Deployment.new(path=tmp_path)
-        mock_service = self._make_mock_service()
-        mock_service.agent_release = {"is_aea": False}
-        mock_km = MagicMock()
-
-        with (
-            patch("operate.services.service.Service.load", return_value=mock_service),
-            patch(
-                "operate.services.service.create_ssl_certificate",
-                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
-            ),
-            patch.object(depl, "_build_host") as mock_bh,
-        ):
-            depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
-
-        mock_bh.assert_called_once_with(
-            keys_manager=mock_km, force=True, chain=None, with_tm=False
-        )
-
-    def test_build_restores_env_on_success(self, tmp_path: Path) -> None:
-        """build() restores os.environ even after successful run."""
+    def test_build_docker_restores_env(self, tmp_path: Path) -> None:
+        """build() in docker mode restores os.environ after the build."""
         depl = Deployment.new(path=tmp_path)
         mock_service = self._make_mock_service()
         mock_km = MagicMock()
@@ -1068,17 +1055,129 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
-            patch.object(depl, "_build_host"),
+            patch.object(depl, "_build_docker"),
         ):
-            # Simulate service.consume_env_variables adding to env
+
             def _add_env_var() -> None:
                 os.environ[original_key] = "changed_by_service"
 
             mock_service.consume_env_variables = _add_env_var
-            depl.build(keys_manager=mock_km)
+            depl.build(keys_manager=mock_km, use_docker=True)
 
         assert os.environ.get(original_key) == "original"
         del os.environ[original_key]
+
+
+def _fake_host_build_writing_env(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: record what the build sees, then mark it built."""
+    (self.path / "seen.json").write_text(
+        json.dumps(
+            {
+                "TEMPLATE_VAR": os.environ.get("TEMPLATE_VAR"),
+                "PARENT_VAR": os.environ.get("PARENT_VAR"),
+                "keys": kwargs["keys"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    self.status = DeploymentStatus.BUILT
+    self.store()
+
+
+def _fake_host_build_failing(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: fail the way a broken package does."""
+    del kwargs
+    os.environ["TEMPLATE_VAR"] = "leaked"
+    raise ValueError(f"cannot build {self.path.name}")
+
+
+def _fake_host_build_unpicklable(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: raise an error that cannot cross processes."""
+    del self, kwargs
+
+    class _LocalError(Exception):
+        pass
+
+    raise _LocalError("local failure")
+
+
+def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: the child dies without reporting."""
+    del self, kwargs
+    os._exit(3)  # pylint: disable=protected-access
+
+
+class TestHostBuildChildProcess:
+    """The host build runs in a child process."""
+
+    @pytest.fixture(autouse=True)
+    def _fork(self) -> t.Iterator[None]:
+        """Fork, so the patched _build_host is the one the child runs."""
+        with patch(
+            "operate.services.service.multiprocessing",
+            multiprocessing.get_context("fork"),
+        ):
+            yield
+
+    def _build(self, tmp_path: Path, fake: t.Callable) -> t.Tuple[Deployment, Path]:
+        service = _make_service(
+            tmp_path,
+            env_variables={
+                "TEMPLATE_VAR": {
+                    "name": "Template var",
+                    "description": "",
+                    "value": "from-template",
+                    "provision_type": "fixed",
+                }
+            },
+        )
+        depl = Deployment.new(path=service.path)
+        keys_manager = MagicMock()
+        keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
+        with (
+            patch.object(Deployment, "_build_host", fake),
+            patch(
+                "operate.services.service.create_ssl_certificate",
+                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+            ),
+        ):
+            depl.build(keys_manager=keys_manager)
+        return depl, service.path
+
+    def test_host_build_leaves_environment_unchanged(self, tmp_path: Path) -> None:
+        """Template variables reach the build; this process's environment does not change."""
+        os.environ.pop("TEMPLATE_VAR", None)
+        environment = dict(os.environ)
+        with patch.dict(os.environ, {"PARENT_VAR": "parent"}):
+            depl, path = self._build(tmp_path, _fake_host_build_writing_env)
+            assert "TEMPLATE_VAR" not in os.environ
+
+        assert dict(os.environ) == environment
+        assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
+            "TEMPLATE_VAR": "from-template",
+            "PARENT_VAR": "parent",
+            "keys": [{"address": _AGENT_ADDR}],
+        }
+        assert depl.status == DeploymentStatus.BUILT
+
+    def test_host_build_error_reaches_caller(self, tmp_path: Path) -> None:
+        """A failing build raises the child's error, and the environment stays unchanged."""
+        environment = dict(os.environ)
+
+        with pytest.raises(ValueError, match="cannot build sc-test"):
+            self._build(tmp_path, _fake_host_build_failing)
+
+        assert dict(os.environ) == environment
+
+    def test_host_build_unpicklable_error_reaches_caller(self, tmp_path: Path) -> None:
+        """An error that cannot cross processes arrives as a RuntimeError naming it."""
+        with pytest.raises(RuntimeError, match="_LocalError: local failure"):
+            self._build(tmp_path, _fake_host_build_unpicklable)
+
+    def test_host_build_child_exit_reaches_caller(self, tmp_path: Path) -> None:
+        """A child that dies without reporting raises with its exit code."""
+        with pytest.raises(RuntimeError, match="exited with code 3"):
+            self._build(tmp_path, _fake_host_build_dying)
 
 
 # ---------------------------------------------------------------------------
