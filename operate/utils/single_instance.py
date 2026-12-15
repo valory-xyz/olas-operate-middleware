@@ -127,26 +127,35 @@ class AppSingleInstance:
             self.logger.warning(
                 "Attempting to stop previous instance via HTTPS shutdown endpoint."
             )
-            requests.get(
+            response = requests.get(
                 f"https://{self.host}:{self.port_number}{endpoint}",
                 timeout=self.http_request_timeout,
                 verify=False,  # nosec
             )
-            time.sleep(self.after_kill_sleep_time)
+            self._wait_if_stopping(response)
         except requests.exceptions.SSLError:
             self.logger.warning("HTTPS shutdown failed, retrying without SSL.")
             try:
-                requests.get(
+                response = requests.get(
                     f"http://{self.host}:{self.port_number}{endpoint}",
                     timeout=self.http_request_timeout,
                 )
-                time.sleep(self.after_kill_sleep_time)
+                self._wait_if_stopping(response)
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.error(
                     f"Failed to stop previous instance (HTTP). Error: {e}"
                 )
         except Exception as e:  # pylint: disable=broad-except
             self.logger.error(f"Failed to stop previous instance (HTTPS). Error: {e}")
+
+    def _wait_if_stopping(self, response: requests.Response) -> None:
+        """Give an instance that accepted the request time to stop; log a refusal."""
+        if response.ok:
+            time.sleep(self.after_kill_sleep_time)
+            return
+        self.logger.warning(
+            f"Previous instance refused the stop request with HTTP {response.status_code}."
+        )
 
     def try_kill_proc_using_port(self) -> None:
         """Attempt to forcibly terminate the process occupying the target port."""

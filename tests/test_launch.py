@@ -543,7 +543,7 @@ def test_shutdown_previous_instance_uses_kill_route(tmp_path: Path) -> None:
     kill_proc.assert_not_called()
 
 
-def test_shutdown_previous_instance_pre_token(tmp_path: Path) -> None:
+def test_kill_route_is_not_tried_once_shutdown_frees_the_port(tmp_path: Path) -> None:
     """A previous instance that ``/shutdown`` stops is not sent its kill route."""
     kill_file = tmp_path / "operate.kill"
     kill_file.write_text(KILL_SECRET)
@@ -592,6 +592,27 @@ def test_kill_route_failure_falls_back_to_process(tmp_path: Path) -> None:
     ):
         instance.shutdown_previous_instance()
     kill_proc.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("status", "waits"), [(HTTPStatus.OK, True), (HTTPStatus.UNAUTHORIZED, False)]
+)
+def test_stop_request_waits_only_when_accepted(
+    status: HTTPStatus, waits: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An accepted stop request is given time to land; a refused one is logged."""
+    instance = _single_instance(None)
+    response = requests.Response()
+    response.status_code = status
+    with (
+        patch("operate.utils.single_instance.requests.get", return_value=response),
+        patch("operate.utils.single_instance.time.sleep") as sleep,
+        caplog.at_level(logging.WARNING, logger="app_single_instance"),
+    ):
+        instance.try_shutdown_with_endpoint()
+    assert sleep.called is waits
+    refused = f"refused the stop request with HTTP {status.value}"
+    assert (refused in caplog.text) is not waits
 
 
 def test_kill_route_request_uses_the_given_path() -> None:

@@ -198,14 +198,20 @@ def random_mnemonic(num_words: int = 12) -> str:
 
 
 def skip_if_relay_rate_limited(*provider_requests: ProviderRequest) -> None:
-    """Skip the test when Relay answered a live quote with ``RATE_LIMITED``."""
+    """Skip the test when Relay answered a live quote with ``RATE_LIMITED``.
+
+    Relay rate-limits quotes sent without an API key. Remove this once the live
+    tests quote with a key, so they cover Relay again on every run.
+    """
     for provider_request in provider_requests:
         quote_data = provider_request.quote_data
         if quote_data is None:
             continue
         response = (quote_data.provider_data or {}).get("response") or {}
         if response.get("errorCode") == "RATE_LIMITED":
-            pytest.skip(f"Relay rate-limited the quote: {quote_data.message}")
+            pytest.skip(
+                f"Relay rate-limited the quote (no API key): {quote_data.message}"
+            )
 
 
 def reencrypt_key(

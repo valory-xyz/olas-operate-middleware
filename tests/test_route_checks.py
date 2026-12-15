@@ -216,11 +216,12 @@ def _cases() -> t.Iterator[t.Any]:
 def test_declared_checks_preserve_responses(
     method: str, path: str, checks: t.Tuple[RouteCheck, ...], failing: int
 ) -> None:
-    """A failing check answers with its error, after the checks before it passed."""
+    """The first failing check answers, though every check after it fails too."""
     state: t.Dict[str, t.Any] = {"user_account": _account()}
     for check in checks[:failing]:
         state.update(PASSING_STATE[check])
-    state.update(FAILING_STATE[checks[failing]])
+    for check in reversed(checks[failing:]):
+        state.update(FAILING_STATE[check])
     body_password = state.pop("body_password", PASSWORD_IN_USE)
 
     m = _make_mock_operate()
@@ -245,6 +246,38 @@ PUBLIC_WRITES = [
     ("POST", "/api/fund_recovery/scan"),
     ("POST", "/api/fund_recovery/execute"),
 ]
+
+
+def _route_for(method: str, path: str, routes: t.List[APIRoute]) -> APIRoute:
+    matches = [r for r in routes if method in r.methods and r.path_regex.match(path)]
+    assert len(matches) == 1, f"{method} {path} matches {len(matches)} routes"
+    return matches[0]
+
+
+def test_every_write_route_is_listed_with_its_checks() -> None:
+    """Each write route is listed once, so the routes served with no checks are exactly ``PUBLIC_WRITES``."""
+    routes = _routes()
+    listed = {}
+    for method, path, checks in CHECKED_ROUTES:
+        listed[(method, _route_for(method, path, routes).path)] = checks
+    for method, path in PUBLIC_WRITES:
+        listed[(method, _route_for(method, path, routes).path)] = (PUBLIC,)
+    assert len(listed) == len(CHECKED_ROUTES) + len(PUBLIC_WRITES)
+
+    declared = {
+        (method, route.path): declared_checks(route)
+        for route in routes
+        for method in route.methods & WRITE_METHODS
+    }
+    assert declared == listed
+
+
+def test_state_changing_gets_are_public() -> None:
+    """``/shutdown`` and the kill route declare PUBLIC, and need only the launch token or the kill route's path."""
+    gets = {
+        r.name: declared_checks(r) for r in _routes() if r.name in STATE_CHANGING_GETS
+    }
+    assert gets == {name: (PUBLIC,) for name in STATE_CHANGING_GETS}
 
 
 @pytest.mark.parametrize(("method", "path", "checks"), CHECKED_ROUTES)
