@@ -1,12 +1,34 @@
 # Olas-Operate API reference
 
+## Launch config
+
+`operate daemon` reads one UTF-8 JSON line from stdin before it binds its port, then stops reading stdin:
+
+```json
+{"token": "<new random value each launch>", "allowed_origin": "http://localhost:<port>"}
+```
+
+It exits with an error, without serving, if the line does not arrive within 10 seconds, is not valid JSON, has an empty `token`, or has an `allowed_origin` other than `http://localhost:<port>`. The token is kept in memory only.
+
+## Request rules
+
+Each request passes these, in order, before its route runs:
+
+| Rule | Request | Response |
+|---|---|---|
+| CORS | From `allowed_origin` | CORS headers. Preflights are answered without the token and may ask for the `Authorization` and `Content-Type` headers |
+| CORS | From any other origin | No CORS headers |
+| Token | No `Authorization: Bearer <token>`, or another value | `401 {"error": "Unauthorized."}` |
+| JSON | `POST`, `PUT`, `PATCH` or `DELETE` without `Content-Type: application/json` (any `charset`) | `415 {"error": "Content-Type must be application/json."}` |
+| JSON | A JSON write with an empty body | The route reads `{}` |
+
+The only request served without the token is a `GET` of the kill route, whose path is the secret in `.operate/operate.kill`. `GET /shutdown` needs the token.
+
 ## Authentication
 
 Most endpoints require authentication. Users must first create an account and log in to access protected resources.
 
-## Cross-origin requests
-
-CORS response headers are sent only to `http://localhost:<port>` origins, so browsers let only those pages read responses or send preflighted requests. Preflights may ask for the `Authorization` and `Content-Type` request headers.
+Each write route declares its preconditions with `declares()` (`operate/operate_http/route_checks.py`), and the declaration is what runs them: `account_required`, `login_required`, `logout_required`, `password_in_body`, or `public` with a reason. A test fails on any write route without a declaration.
 
 ## Error Handling
 

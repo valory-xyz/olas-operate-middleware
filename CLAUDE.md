@@ -183,12 +183,14 @@ uv run tox -e unit-tests -- tests/test_services_service.py::test_function_name -
 
 ### Starting the Daemon
 ```bash
-# Start the daemon service
-python -m operate.cli daemon
+# Start the daemon service; it first reads the launch config line from stdin
+echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | python -m operate.cli daemon
 
 # Or using the installed command
-operate daemon
+echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | operate daemon
 ```
+
+Every request then needs `Authorization: Bearer dev-token`, and every write a JSON `Content-Type`; see `docs/api.md#launch-config` and `#request-rules`. Write routes declare their checks with `declares()` (`operate/operate_http/route_checks.py`); `tests/test_route_checks.py` fails on a write route without one.
 
 ## Architecture
 
