@@ -1578,12 +1578,21 @@ class EthereumMasterWallet(
         safe_owners = []
         for chain, safe in (self.safes or {}).items():
             try:
-                owners = get_owners(ledger_api=self.ledger_api(chain=chain), safe=safe)
+                owners = [
+                    Web3.to_checksum_address(owner)
+                    for owner in get_owners(
+                        ledger_api=self.ledger_api(chain=chain), safe=safe
+                    )
+                ]
             except Exception as e:  # pylint: disable=broad-except
                 raise BackupOwnerCheckFailedError(
                     f"Cannot read the owners of Safe {safe} on {chain.value}: {e}"
                 ) from e
-            safe_owners.append([Web3.to_checksum_address(o) for o in owners])
+            if not owners:  # get_owners returns [] when the read finds none
+                raise BackupOwnerCheckFailedError(
+                    f"Read no owners for Safe {safe} on {chain.value}."
+                )
+            safe_owners.append(owners)
         return safe_owners
 
     def resolve_new_safe_backup_owner(self, backup_owner: t.Optional[str]) -> str:

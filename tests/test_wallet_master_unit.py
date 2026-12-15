@@ -3034,6 +3034,9 @@ class TestNewSafeBackupOwner:
                 id="one_safe_without_backup",
             ),
             pytest.param({OTHER_SAFE: [LINKED]}, id="master_eoa_not_an_owner"),
+            pytest.param(
+                {OTHER_SAFE: [EOA_ADDR, LINKED, OTHER]}, id="two_backup_owners"
+            ),
             pytest.param({}, id="no_safes"),
         ],
     )
@@ -3056,6 +3059,24 @@ class TestNewSafeBackupOwner:
 
         with pytest.raises(BackupOwnerCheckFailedError):
             self._create(wallet, sent, ConnectionError("rpc down"))
+
+        assert Chain.GNOSIS not in wallet.safes
+
+    @pytest.mark.parametrize(
+        "owners",
+        [
+            pytest.param({OTHER_SAFE: []}, id="no_owners"),
+            pytest.param({OTHER_SAFE: [EOA_ADDR, "0x1234"]}, id="not_an_address"),
+        ],
+    )
+    def test_create_safe_fails_closed_when_owners_read_wrong(
+        self, tmp_path: Path, owners: t.Dict[str, t.List[str]]
+    ) -> None:
+        """A Safe read with no owners, or a non-address one, counts as unreadable."""
+        wallet = _make_wallet(tmp_path, safes={Chain.BASE: OTHER_SAFE})
+
+        with pytest.raises(BackupOwnerCheckFailedError):
+            self._create(wallet, None, owners)
 
         assert Chain.GNOSIS not in wallet.safes
 
