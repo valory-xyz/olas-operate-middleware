@@ -25,6 +25,7 @@ import os
 import socket
 import time
 from contextlib import suppress
+from pathlib import Path
 from typing import Callable, Optional
 
 import psutil
@@ -40,12 +41,35 @@ class AppSingleInstance:
     proc_terminate_wait_timeout = 3
     http_request_timeout = 1
 
-    def __init__(self, port_number: int, shutdown_endpoint: str = "/shutdown") -> None:
-        """Initialize the AppSingleInstance manager."""
+    def __init__(
+        self,
+        port_number: int,
+        shutdown_endpoint: str = "/shutdown",
+        kill_file: Optional[Path] = None,
+    ) -> None:
+        """Initialize the AppSingleInstance manager.
+
+        :param port_number: the port the previous instance may hold.
+        :param shutdown_endpoint: the endpoint tried first.
+        :param kill_file: the previous instance's kill file, read now, before
+            a new instance replaces it; its route is tried second.
+        """
         self.port_number = port_number
         self.shutdown_endpoint = shutdown_endpoint
+        self.kill_endpoint = self._read_kill_endpoint(kill_file)
         self.logger = logging.getLogger("app_single_instance")
         self.logger.setLevel(logging.DEBUG)
+
+    @staticmethod
+    def _read_kill_endpoint(kill_file: Optional[Path]) -> Optional[str]:
+        """The kill route named in ``kill_file``, if it names one."""
+        if kill_file is None:
+            return None
+        try:
+            secret = kill_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return f"/{secret}" if secret else None
 
     @staticmethod
     def is_port_in_use(port: int) -> bool:
@@ -69,6 +93,14 @@ class AppSingleInstance:
             self.logger.info(f"Port {self.port_number} is free. All good.")
             return
 
+        if self.kill_endpoint is not None:
+            self.logger.warning("Trying to stop previous instance via its kill route")
+            self.try_shutdown_with_endpoint(self.kill_endpoint)
+
+            if not self.is_port_in_use(self.port_number):
+                self.logger.info(f"Port {self.port_number} is free. All good.")
+                return
+
         self.logger.warning(
             f"Trying to stop previous instance by killing process using port {self.port_number}"
         )
@@ -81,14 +113,18 @@ class AppSingleInstance:
         self.logger.error(f"Port {self.port_number} still in use. Cannot continue.")
         raise RuntimeError(f"Port {self.port_number} is in use, cannot continue!")
 
-    def try_shutdown_with_endpoint(self) -> None:
-        """Attempt to gracefully shut down the previous instance via HTTP or HTTPS."""
+    def try_shutdown_with_endpoint(self, endpoint: Optional[str] = None) -> None:
+        """Attempt to gracefully shut down the previous instance via HTTP or HTTPS.
+
+        :param endpoint: the path to call; ``shutdown_endpoint`` by default.
+        """
+        endpoint = endpoint or self.shutdown_endpoint
         try:
             self.logger.warning(
                 "Attempting to stop previous instance via HTTPS shutdown endpoint."
             )
             requests.get(
-                f"https://{self.host}:{self.port_number}{self.shutdown_endpoint}",
+                f"https://{self.host}:{self.port_number}{endpoint}",
                 timeout=self.http_request_timeout,
                 verify=False,  # nosec
             )
@@ -97,7 +133,7 @@ class AppSingleInstance:
             self.logger.warning("HTTPS shutdown failed, retrying without SSL.")
             try:
                 requests.get(
-                    f"http://{self.host}:{self.port_number}{self.shutdown_endpoint}",
+                    f"http://{self.host}:{self.port_number}{endpoint}",
                     timeout=self.http_request_timeout,
                 )
                 time.sleep(self.after_kill_sleep_time)

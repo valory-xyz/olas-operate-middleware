@@ -55,6 +55,7 @@ from operate.utils.gnosis import get_asset_balance, get_assets_balances
 from operate.wallet.master import CreateSafeStatus, EthereumMasterWallet
 
 from tests.conftest import OnFork, fork_add_balance, random_mnemonic
+from tests.constants import TEST_LAUNCH_CONFIG, launch_client
 
 
 @pytest.fixture
@@ -102,8 +103,8 @@ def client(
         )
 
     if not logged_in:
-        app = create_app(home=tmp_path / OPERATE)
-        client = TestClient(app)
+        app = create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
 
     return client
 
@@ -112,8 +113,8 @@ def client(
 def client_no_account(tmp_path: Path) -> TestClient:
     """Create a test client for the FastAPI app without an account."""
     temp_dir = Path(tmp_path)
-    app = create_app(home=temp_dir / OPERATE)
-    return TestClient(app)
+    app = create_app(home=temp_dir / OPERATE, launch=TEST_LAUNCH_CONFIG)
+    return launch_client(app)
 
 
 def test_get_settings(client_no_account: TestClient) -> None:
@@ -890,9 +891,13 @@ class TestFundingRunRoutes:
 
     def test_routes_require_login(self, tmp_path: Path, password: str) -> None:
         """Every route answers 401 before login (signing needs the keystore)."""
-        client = TestClient(create_app(home=tmp_path / OPERATE))
+        client = launch_client(
+            create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        )
         client.post(url="/api/account", json={"password": password})
-        client = TestClient(create_app(home=tmp_path / OPERATE))
+        client = launch_client(
+            create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        )
         for method, url in (
             ("get", "/api/funding_run/sources"),
             ("post", "/api/funding_run"),

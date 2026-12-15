@@ -65,6 +65,7 @@ from operate.constants import (
     FEED_PAGE_LIMIT_MAX,
     FUNDING_RUNS_DIR,
     KEYS_DIR,
+    KILL_FILE,
     MIN_PASSWORD_LENGTH,
     MSG_INVALID_MNEMONIC,
     MSG_INVALID_PASSWORD,
@@ -93,10 +94,16 @@ from operate.keys import KeysManager
 from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
+from operate.operate_http.launch import (
+    JsonWritesMiddleware,
+    LaunchConfig,
+    LaunchTokenMiddleware,
+    detach_stdin,
+    read_launch_config,
+)
 from operate.operate_http.route_checks import (
     ACCOUNT_NOT_FOUND_ERROR,
     RouteCheck,
-    USER_LOGGED_IN_ERROR,
     USER_NOT_LOGGED_IN_ERROR,
     add_route_check_handler,
     declares,
@@ -562,8 +569,10 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
 def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-statements
     home: t.Optional[Path] = None,
+    *,
+    launch: LaunchConfig,
 ) -> FastAPI:
-    """Create FastAPI object."""
+    """Create FastAPI object, serving only requests that carry the launch token."""
     HEALTH_CHECKER_OFF = os.environ.get("HEALTH_CHECKER_OFF", "0") == "1"
     number_of_fails = int(
         os.environ.get(
@@ -583,7 +592,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     # Create shutdown endpoint
     shutdown_endpoint = uuid.uuid4().hex
-    (operate._path / "operate.kill").write_text(  # pylint: disable=protected-access
+    (operate._path / KILL_FILE).write_text(  # pylint: disable=protected-access
         shutdown_endpoint
     )
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
@@ -759,9 +768,16 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
 
+    # Added innermost first: CORS, then the token, then the JSON rule.
+    app.add_middleware(JsonWritesMiddleware)
+    app.add_middleware(
+        LaunchTokenMiddleware,
+        token=launch["token"],
+        token_free_path=f"/{shutdown_endpoint}",
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origin_regex=r"^http://localhost:\d+$",
+        allow_origins=[launch["allowed_origin"]],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
@@ -2635,11 +2651,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _wallet_recovery_complete(request: Request) -> JSONResponse:
         """Complete wallet recovery."""
-        data = {}
-        if request.headers.get("content-type", "").startswith("application/json"):
-            body = await request.body()
-            if body:
-                data = await request.json()
+        data = await request.json()
 
         raise_if_inconsistent_owners = data.get("require_consistent_owners", True)
 
@@ -2859,12 +2871,16 @@ def _daemon(
     ] = None,
 ) -> None:
     """Launch operate daemon."""
-    # try automatically shutdown previous instance before creating the app
+    launch = read_launch_config(sys.stdin)
+    detach_stdin()
+    # Before create_app, which replaces the previous instance's kill file.
     if TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE:
-        app_single_instance = AppSingleInstance(port)
+        app_single_instance = AppSingleInstance(
+            port, kill_file=(home or OPERATE_HOME).resolve() / KILL_FILE
+        )
         app_single_instance.shutdown_previous_instance()
 
-    app = create_app(home=home)
+    app = create_app(home=home, launch=launch)
 
     config_kwargs = {
         "app": app,

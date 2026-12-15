@@ -1,0 +1,494 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for the launch config and the request rules it sets."""
+
+import io
+import json
+import logging
+import os
+import subprocess  # nosec B404
+import sys
+import typing as t
+from http import HTTPStatus
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import Request
+from starlette.testclient import TestClient
+
+from operate.operate_http.launch import (
+    JsonWritesMiddleware,
+    LaunchConfig,
+    read_launch_config,
+)
+from operate.utils.single_instance import AppSingleInstance
+
+from tests.constants import LAUNCH_HEADERS, TEST_LAUNCH_CONFIG
+from tests.test_cli_unit import _make_mock_operate, _open_app
+
+TOKEN = TEST_LAUNCH_CONFIG["token"]
+ORIGIN = TEST_LAUNCH_CONFIG["allowed_origin"]
+KILL_SECRET = "testkillsecret"  # nosec B105
+UNAUTHORIZED = {"error": "Unauthorized."}
+
+
+def _line(**fields: t.Any) -> io.StringIO:
+    return io.StringIO(json.dumps(fields) + "\n")
+
+
+def _client(app: t.Any) -> TestClient:
+    """A client that sends no token unless a request adds one."""
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _app(mock_operate: t.Optional[MagicMock] = None) -> t.Tuple[t.Any, t.Any]:
+    """The app, with its kill route at ``/KILL_SECRET``."""
+    with patch("operate.cli.uuid") as mock_uuid:
+        mock_uuid.uuid4.return_value.hex = KILL_SECRET
+        stack, app, _, _ = _open_app(mock_operate or _make_mock_operate())
+    app._server = MagicMock()  # pylint: disable=protected-access
+    return stack, app
+
+
+# ── Reading the launch config ─────────────────────────────────────────────────
+
+
+def test_launch_config_is_read() -> None:
+    """A valid line is returned as the launch config."""
+    assert read_launch_config(_line(token=TOKEN, allowed_origin=ORIGIN)) == (
+        LaunchConfig(token=TOKEN, allowed_origin=ORIGIN)
+    )
+
+
+def test_daemon_exits_without_launch_config() -> None:
+    """With no line within the timeout, reading stops the daemon."""
+    read_fd, write_fd = os.pipe()
+    stream = os.fdopen(read_fd)
+    try:
+        with pytest.raises(SystemExit, match="No launch config"):
+            read_launch_config(stream, timeout=0.1)
+    finally:
+        # Closing the write end first lets the waiting read return.
+        os.close(write_fd)
+        stream.close()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "",
+        "not json\n",
+        "[]\n",
+        json.dumps({"allowed_origin": ORIGIN}),
+        json.dumps({"token": "", "allowed_origin": ORIGIN}),  # nosec B105
+        json.dumps({"token": 7, "allowed_origin": ORIGIN}),  # nosec B105
+        json.dumps({"token": TOKEN}),
+        json.dumps({"token": TOKEN, "allowed_origin": ""}),
+        json.dumps({"token": TOKEN, "allowed_origin": "https://localhost:3000"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://127.0.0.1:3000"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://localhost"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://localhost:3000/"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://localhost:3000\n"}),
+        json.dumps({"token": TOKEN, "allowed_origin": "http://other.example:3000"}),
+    ],
+)
+def test_daemon_rejects_bad_launch_config(line: str) -> None:
+    """A bad line stops the daemon, and the message does not repeat it."""
+    with pytest.raises(SystemExit) as raised:
+        read_launch_config(io.StringIO(line))
+    assert TOKEN not in str(raised.value)
+
+
+def test_daemon_reads_launch_config_before_starting() -> None:
+    """``operate daemon`` stops before freeing the port or building the app."""
+    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
+
+    with (
+        patch("operate.cli.read_launch_config", side_effect=SystemExit("no")),
+        patch("operate.cli.AppSingleInstance") as single_instance,
+        patch("operate.cli.create_app") as create_app,
+    ):
+        with pytest.raises(SystemExit):
+            _daemon(home=None)
+    single_instance.assert_not_called()
+    create_app.assert_not_called()
+
+
+def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
+    """The app gets the launch config; the previous instance's kill file is read first."""
+    from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
+
+    with (
+        patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+        patch("operate.cli.detach_stdin") as detach,
+        patch("operate.cli.AppSingleInstance") as single_instance,
+        patch("operate.cli.create_app") as create_app,
+        patch("operate.cli.Server"),
+        patch("operate.cli.Config"),
+    ):
+        _daemon(
+            host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=tmp_path
+        )
+    detach.assert_called_once()
+    single_instance.assert_called_once_with(
+        8000, kill_file=tmp_path.resolve() / "operate.kill"
+    )
+    create_app.assert_called_once_with(home=tmp_path, launch=TEST_LAUNCH_CONFIG)
+
+
+def test_child_processes_do_not_inherit_stdin() -> None:
+    """After the line is read, a child process reads nothing from stdin."""
+    script = (
+        "import subprocess, sys\n"
+        "from operate.operate_http.launch import detach_stdin, read_launch_config\n"
+        "read_launch_config(sys.stdin)\n"
+        "detach_stdin()\n"
+        "child = subprocess.run([sys.executable, '-c', "
+        "'import sys; print(repr(sys.stdin.read()))'], capture_output=True, text=True)\n"
+        "print(child.stdout.strip())\n"
+    )
+    line = json.dumps({"token": TOKEN, "allowed_origin": ORIGIN})
+    result = subprocess.run(  # nosec B603
+        [sys.executable, "-c", script],
+        input=f"{line}\nmore input\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert result.stdout.strip() == "''"
+
+
+# ── The token ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        None,
+        "",
+        "Bearer wrong-token",
+        "Bearer old-launch-token",
+        f"Basic {TOKEN}",
+        TOKEN,
+        f"Bearer {TOKEN}x",
+    ],
+)
+def test_request_without_valid_token_is_rejected(
+    authorization: t.Optional[str],
+) -> None:
+    """A request without this launch's token gets 401, whatever its route."""
+    headers = {} if authorization is None else {"Authorization": authorization}
+    stack, app = _app()
+    with stack, _client(app) as client:
+        responses = [
+            client.get("/api", headers=headers),
+            client.post("/api/account", json={}, headers=headers),
+        ]
+    for resp in responses:
+        assert resp.status_code == HTTPStatus.UNAUTHORIZED
+        assert resp.json() == UNAUTHORIZED
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer"])
+def test_request_with_token_is_served(scheme: str) -> None:
+    """A request with the token is handled as before."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.get("/api", headers={"Authorization": f"{scheme} {TOKEN}"})
+    assert resp.status_code == HTTPStatus.OK
+    assert resp.json()["name"] == "Operate HTTP server"
+
+
+def test_shutdown_requires_token() -> None:
+    """``/shutdown`` without the token gets 401 and pauses nothing."""
+    m = _make_mock_operate()
+    stack, app = _app(m)
+    with stack, _client(app) as client:
+        calls_before = m.service_manager.call_count
+        resp = client.get("/shutdown")
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert m.service_manager.call_count == calls_before
+
+
+def test_kill_route_is_token_free() -> None:
+    """A GET of the kill route stops the server without the token."""
+    stack, app = _app()
+    with stack, patch("operate.cli.os.kill") as kill, _client(app) as client:
+        resp = client.get(f"/{KILL_SECRET}")
+    assert resp.status_code == HTTPStatus.OK
+    kill.assert_called_once()
+
+
+def test_only_a_get_of_the_kill_route_is_token_free() -> None:
+    """Another method on the kill route still needs the token."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.post(f"/{KILL_SECRET}", json={})
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+
+def test_token_never_logged_or_inherited(caplog: pytest.LogCaptureFixture) -> None:
+    """Neither the right nor a wrong token reaches the logs or the environment."""
+    stack, app = _app()
+    with caplog.at_level(logging.DEBUG), stack, _client(app) as client:
+        client.get("/api", headers={"Authorization": f"Bearer {TOKEN}"})
+        client.get("/api", headers={"Authorization": "Bearer wrong-token"})
+    assert TOKEN not in caplog.text
+    assert "wrong-token" not in caplog.text
+    assert all(TOKEN not in value for value in os.environ.values())
+
+
+# ── CORS ──────────────────────────────────────────────────────────────────────
+
+
+def test_preflight_passes_without_token() -> None:
+    """A preflight from Pearl's origin is answered without the token."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.options(
+            "/api/account",
+            headers={
+                "Origin": ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization, content-type",
+            },
+        )
+    assert resp.status_code == HTTPStatus.OK
+    assert resp.headers["access-control-allow-origin"] == ORIGIN
+    allowed = resp.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed
+    assert "content-type" in allowed
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:4000",
+        "http://127.0.0.1:3000",
+        "https://localhost:3000",
+        "http://other.example",
+    ],
+)
+def test_cors_refuses_other_origins(origin: str) -> None:
+    """Only Pearl's own origin gets CORS headers; the token rule still applies."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        with_token = client.get("/api", headers={**LAUNCH_HEADERS, "Origin": origin})
+        without_token = client.get("/api", headers={"Origin": origin})
+        preflight = client.options(
+            "/api/account",
+            headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+        )
+    assert with_token.status_code == HTTPStatus.OK
+    assert "access-control-allow-origin" not in with_token.headers
+    assert without_token.status_code == HTTPStatus.UNAUTHORIZED
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_rejection_carries_cors_headers_for_pearl() -> None:
+    """Pearl's page can read a 401, since CORS answers before the token rule."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.get("/api", headers={"Origin": ORIGIN})
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+    assert resp.headers["access-control-allow-origin"] == ORIGIN
+
+
+# ── The JSON rule ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        None,
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+        "application/jsonx",
+    ],
+)
+def test_write_requires_json_content_type(
+    method: str, content_type: t.Optional[str]
+) -> None:
+    """A write without a JSON Content-Type gets 415."""
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.request(method, "/api/account", content=b"{}", headers=headers)
+    assert resp.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    assert resp.json() == {"error": "Content-Type must be application/json."}
+
+
+@pytest.mark.parametrize(
+    "content_type", ["application/json", "Application/JSON; charset=utf-8"]
+)
+def test_json_write_is_served(content_type: str) -> None:
+    """A write with a JSON Content-Type, with any charset, reaches its route."""
+    m = _make_mock_operate()
+    m.user_account = MagicMock()
+    stack, app = _app(m)
+    with stack, _client(app) as client:
+        resp = client.post(
+            "/api/account",
+            content=b"{}",
+            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": content_type},
+        )
+    assert resp.status_code == HTTPStatus.CONFLICT
+
+
+def _echo_app(app: t.Any) -> None:
+    @app.post("/test-echo")
+    async def _echo(request: Request) -> t.Any:  # pylint: disable=unused-variable
+        return await request.json()
+
+
+def test_empty_json_write_reads_empty_object() -> None:
+    """A JSON write with an empty body reads as ``{}``."""
+    stack, app = _app()
+    with stack:
+        _echo_app(app)
+        with _client(app) as client:
+            resp = client.post("/test-echo", headers=LAUNCH_HEADERS)
+    assert resp.status_code == HTTPStatus.OK
+    assert resp.json() == {}
+
+
+def test_json_write_body_is_passed_on() -> None:
+    """A JSON write's body reaches the route unchanged."""
+    stack, app = _app()
+    with stack:
+        _echo_app(app)
+        with _client(app) as client:
+            resp = client.post("/test-echo", json={"a": 1}, headers=LAUNCH_HEADERS)
+    assert resp.json() == {"a": 1}
+
+
+async def test_only_the_first_empty_chunk_is_replaced() -> None:
+    """A body sent in chunks is passed on as it arrives."""
+    messages = [
+        {"type": "http.request", "body": b"", "more_body": True},
+        {"type": "http.request", "body": b"[1]", "more_body": False},
+    ]
+    received: t.List[t.Any] = []
+
+    async def inner(_scope: t.Any, receive: t.Any, _send: t.Any) -> None:
+        received.append(await receive())
+        received.append(await receive())
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "headers": [(b"content-type", b"application/json")],
+    }
+    await JsonWritesMiddleware(inner)(
+        scope, AsyncMock(side_effect=messages), AsyncMock()
+    )
+    assert [message["body"] for message in received] == [b"", b"[1]"]
+
+
+# ── Stopping a previous instance ──────────────────────────────────────────────
+
+
+def _single_instance(kill_file: t.Optional[Path]) -> AppSingleInstance:
+    instance = AppSingleInstance(8000, kill_file=kill_file)
+    instance.after_kill_sleep_time = 0
+    return instance
+
+
+def test_shutdown_previous_instance_uses_kill_route(tmp_path: Path) -> None:
+    """A previous instance that refuses ``/shutdown`` is stopped by its kill route."""
+    kill_file = tmp_path / "operate.kill"
+    kill_file.write_text(KILL_SECRET)
+    instance = _single_instance(kill_file)
+    kill_file.write_text("replaced-by-the-new-instance")
+    with (
+        patch.object(
+            AppSingleInstance, "is_port_in_use", side_effect=[True, True, False]
+        ),
+        patch.object(AppSingleInstance, "try_shutdown_with_endpoint") as shutdown,
+        patch.object(AppSingleInstance, "try_kill_proc_using_port") as kill_proc,
+    ):
+        instance.shutdown_previous_instance()
+    assert [c.args for c in shutdown.call_args_list] == [(), (f"/{KILL_SECRET}",)]
+    kill_proc.assert_not_called()
+
+
+def test_shutdown_previous_instance_pre_token(tmp_path: Path) -> None:
+    """A previous instance that ``/shutdown`` stops is not sent its kill route."""
+    kill_file = tmp_path / "operate.kill"
+    kill_file.write_text(KILL_SECRET)
+    instance = _single_instance(kill_file)
+    with (
+        patch.object(AppSingleInstance, "is_port_in_use", side_effect=[True, False]),
+        patch.object(AppSingleInstance, "try_shutdown_with_endpoint") as shutdown,
+    ):
+        instance.shutdown_previous_instance()
+    shutdown.assert_called_once_with()
+
+
+@pytest.mark.parametrize("contents", [None, "", "  \n"])
+def test_previous_instance_without_kill_route_is_killed(
+    tmp_path: Path, contents: t.Optional[str]
+) -> None:
+    """With no kill route to try, the process on the port is stopped."""
+    kill_file = tmp_path / "operate.kill"
+    if contents is not None:
+        kill_file.write_text(contents)
+    instance = _single_instance(kill_file)
+    assert instance.kill_endpoint is None
+    with (
+        patch.object(
+            AppSingleInstance, "is_port_in_use", side_effect=[True, True, False]
+        ),
+        patch.object(AppSingleInstance, "try_shutdown_with_endpoint") as shutdown,
+        patch.object(AppSingleInstance, "try_kill_proc_using_port") as kill_proc,
+    ):
+        instance.shutdown_previous_instance()
+    shutdown.assert_called_once_with()
+    kill_proc.assert_called_once()
+
+
+def test_kill_route_failure_falls_back_to_process(tmp_path: Path) -> None:
+    """If the kill route does not free the port, the process is stopped."""
+    kill_file = tmp_path / "operate.kill"
+    kill_file.write_text(KILL_SECRET)
+    instance = _single_instance(kill_file)
+    with (
+        patch.object(
+            AppSingleInstance, "is_port_in_use", side_effect=[True, True, True, False]
+        ),
+        patch.object(AppSingleInstance, "try_shutdown_with_endpoint"),
+        patch.object(AppSingleInstance, "try_kill_proc_using_port") as kill_proc,
+    ):
+        instance.shutdown_previous_instance()
+    kill_proc.assert_called_once()
+
+
+def test_kill_route_request_uses_the_given_path() -> None:
+    """The kill route is requested at its own path."""
+    instance = _single_instance(None)
+    with patch("operate.utils.single_instance.requests.get") as get:
+        instance.try_shutdown_with_endpoint(f"/{KILL_SECRET}")
+    assert get.call_args.args[0] == f"https://127.0.0.1:8000/{KILL_SECRET}"

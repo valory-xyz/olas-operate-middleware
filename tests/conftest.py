@@ -68,7 +68,13 @@ from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
 from operate.wallet.master import MasterWalletManager
 
-from tests.constants import CHAINS_TO_TEST, OPERATE_TEST, RUNNING_IN_CI
+from tests.constants import (
+    CHAINS_TO_TEST,
+    OPERATE_TEST,
+    RUNNING_IN_CI,
+    TEST_LAUNCH_CONFIG,
+    launch_client,
+)
 from tests.forks import AnvilForks, json_rpc
 from tests.vcr_matchers import MATCH_ON, rpc_body, rpc_uri
 
@@ -771,8 +777,8 @@ def test_operate(tmp_path: Path, password: str) -> OperateApp:
 @pytest.fixture
 def client_no_account(tmp_path: Path) -> TestClient:
     """Create a test client for the FastAPI app without an account."""
-    app = create_app(home=tmp_path / OPERATE)
-    return TestClient(app)
+    app = create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+    return launch_client(app)
 
 
 @pytest.fixture
@@ -848,14 +854,14 @@ def test_env(tmp_path: Path, password: str, test_operate: OperateApp) -> Operate
     # Logout
     test_operate.password = None
 
-    operate_app = create_app(home=test_operate._path)
+    operate_app = create_app(home=test_operate._path, launch=TEST_LAUNCH_CONFIG)
 
     return OperateTestEnv(
         tmp_path=tmp_path,
         password=password,
         operate=test_operate,
         operate_app=operate_app,
-        operate_client=TestClient(operate_app),
+        operate_client=launch_client(operate_app),
         wallet_manager=test_operate.wallet_manager,
         mnemonics=mnemonics,
         service_manager=test_operate.service_manager(),

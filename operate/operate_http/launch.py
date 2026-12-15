@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""The launch config Pearl sends on stdin, and the request rules it sets."""
+
+import hmac
+import json
+import os
+import re
+import sys
+import threading
+import typing as t
+from http import HTTPStatus
+
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+LAUNCH_CONFIG_TIMEOUT_SECONDS = 10.0
+ALLOWED_ORIGIN_RE = re.compile(r"http://localhost:\d+")
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+JSON_MEDIA_TYPE = "application/json"
+
+UNAUTHORIZED_ERROR = JSONResponse(
+    content={"error": "Unauthorized."}, status_code=HTTPStatus.UNAUTHORIZED
+)
+UNSUPPORTED_MEDIA_TYPE_ERROR = JSONResponse(
+    content={"error": "Content-Type must be application/json."},
+    status_code=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+)
+
+
+class LaunchConfig(t.TypedDict):
+    """One UTF-8 JSON line on the daemon's stdin, then stdin is closed."""
+
+    token: str
+    allowed_origin: str
+
+
+def read_launch_config(
+    stream: t.TextIO, timeout: float = LAUNCH_CONFIG_TIMEOUT_SECONDS
+) -> LaunchConfig:
+    """Read and validate the one stdin line; raise SystemExit on any failure.
+
+    No message repeats the line, since it holds the token.
+
+    :param stream: where the line arrives.
+    :param timeout: seconds to wait for it.
+    :return: the launch config.
+    """
+    lines: t.List[str] = []
+    # A thread, because select() cannot wait on a pipe on Windows.
+    reader = threading.Thread(target=lambda: lines.append(stream.readline()))
+    reader.daemon = True
+    reader.start()
+    reader.join(timeout)
+    if not lines:
+        raise SystemExit(f"No launch config on stdin within {timeout:g} s.")
+    try:
+        data = json.loads(lines[0])
+    except ValueError:
+        raise SystemExit("The launch config is not valid JSON.") from None
+    if not isinstance(data, dict):
+        raise SystemExit("The launch config is not a JSON object.")
+    token = data.get("token")
+    if not isinstance(token, str) or not token:
+        raise SystemExit("The launch config has no token.")
+    allowed_origin = data.get("allowed_origin")
+    if not isinstance(allowed_origin, str) or not ALLOWED_ORIGIN_RE.fullmatch(
+        allowed_origin
+    ):
+        raise SystemExit(
+            "The launch config's allowed_origin is not http://localhost:<port>."
+        )
+    return LaunchConfig(token=token, allowed_origin=allowed_origin)
+
+
+def detach_stdin() -> None:
+    """Point stdin at the null device, so child processes cannot read it."""
+    sys.stdin.close()
+    null_fd = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null_fd, 0)
+    finally:
+        os.close(null_fd)
+
+
+class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
+    """Answer 401 to any request without ``Authorization: Bearer <token>``."""
+
+    def __init__(self, app: ASGIApp, token: str, token_free_path: str) -> None:
+        """Initialize the middleware.
+
+        :param app: the wrapped app.
+        :param token: the launch token.
+        :param token_free_path: the one path served to a GET without the token.
+        """
+        self.app = app
+        self._token = token.encode()
+        self._token_free_path = token_free_path
+
+    def _has_token(self, scope: Scope) -> bool:
+        scheme, _, value = Headers(scope=scope).get("authorization", "").partition(" ")
+        return scheme.lower() == "bearer" and hmac.compare_digest(
+            value.encode(), self._token
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the request only when it carries the token."""
+        if (
+            scope["type"] != "http"
+            or (scope["method"] == "GET" and scope["path"] == self._token_free_path)
+            or self._has_token(scope)
+        ):
+            await self.app(scope, receive, send)
+            return
+        await UNAUTHORIZED_ERROR(scope, receive, send)
+
+
+def _empty_body_as_object(receive: Receive) -> Receive:
+    """``receive`` with an empty body replaced by ``{}``."""
+    first = True
+
+    async def _receive() -> Message:
+        nonlocal first
+        message = await receive()
+        if (
+            first
+            and message["type"] == "http.request"
+            and not message.get("body")
+            and not message.get("more_body", False)
+        ):
+            message = {**message, "body": b"{}"}
+        first = False
+        return message
+
+    return _receive
+
+
+class JsonWritesMiddleware:  # pylint: disable=too-few-public-methods
+    """Answer 415 to a write without a JSON Content-Type; read an empty body as ``{}``."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Initialize the middleware."""
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Pass on JSON writes, with an empty body read as ``{}``."""
+        if scope["type"] != "http" or scope["method"] not in WRITE_METHODS:
+            await self.app(scope, receive, send)
+            return
+        content_type = Headers(scope=scope).get("content-type", "")
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        if media_type != JSON_MEDIA_TYPE:
+            await UNSUPPORTED_MEDIA_TYPE_ERROR(scope, receive, send)
+            return
+        await self.app(scope, _empty_body_as_object(receive), send)

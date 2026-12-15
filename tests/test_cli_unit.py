@@ -36,7 +36,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import psutil
 import pytest
 from aiohttp import web
-from starlette.testclient import TestClient
 
 from operate import __version__, cli, constants
 from operate.cli import (
@@ -67,6 +66,7 @@ from operate.services.service import Deployment
 from operate.wallet.master import CreateSafeStatus, InsufficientFundsException
 from operate.wallet.wallet_recovery_manager import WalletRecoveryError
 
+from tests.constants import TEST_LAUNCH_CONFIG, launch_client
 from tests.test_deployment_runner_unit2 import _free_tcp_port, _spawn_listener
 
 # Test-only password fixtures. These are not credentials; they are arbitrary
@@ -153,7 +153,7 @@ def _open_app(
         stack, app, mock_wd_cls = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 ...
     """
     stack = ExitStack()
@@ -180,7 +180,7 @@ def _open_app(
         extra_env.update(env)
     stack.enter_context(patch.dict(os.environ, extra_env))
 
-    app = create_app()
+    app = create_app(launch=TEST_LAUNCH_CONFIG)
     return stack, app, mock_wd, mock_wd_cls
 
 
@@ -293,12 +293,12 @@ class TestOperateAppMissingCoverage:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 3. create_app() infrastructure — nested functions & middleware
+# 3. create_app(launch=TEST_LAUNCH_CONFIG) infrastructure — nested functions & middleware
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
 class TestCreateAppInfra:
-    """Cover nested functions inside create_app()."""
+    """Cover nested functions inside create_app(launch=TEST_LAUNCH_CONFIG)."""
 
     # ── HEALTH_CHECKER_OFF ────────────────────────────────────────────────────
 
@@ -320,7 +320,7 @@ class TestCreateAppInfra:
         with stack:
             app._server = MagicMock()
             with patch("asyncio.sleep", new_callable=AsyncMock):
-                with TestClient(app, raise_server_exceptions=False) as client:
+                with launch_client(app, raise_server_exceptions=False) as client:
                     resp = client.get("/shutdown")
             assert resp.status_code == HTTPStatus.OK
 
@@ -339,7 +339,7 @@ class TestCreateAppInfra:
 
             mock_hc = _cli.HealthChecker.return_value  # type: ignore[attr-defined]
             app._server = MagicMock()
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 # _deploy_and_run_service calls schedule_healthcheck_job
                 m.password = "pass"  # nosec B105
                 svc_mgr.json = []
@@ -369,7 +369,7 @@ class TestCreateAppInfra:
 
             mock_hc = _cli.HealthChecker.return_value  # type: ignore[attr-defined]
             app._server = MagicMock()
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 client.post("/api/v2/service/svc_abc", json={})
             mock_hc.start_for_service.assert_not_called()
 
@@ -384,7 +384,7 @@ class TestCreateAppInfra:
 
         stack, app, mock_wd, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 m.password = None  # not logged in before login
                 resp = client.post(
                     "/api/account/login",
@@ -406,7 +406,7 @@ class TestCreateAppInfra:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 m.password = None  # not logged in before login
                 resp = client.post(
                     "/api/account/login",
@@ -425,7 +425,7 @@ class TestCreateAppInfra:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/account/login",
                     json={"password": _TEST_PW_TESTPASS123},
@@ -447,7 +447,7 @@ class TestCreateAppInfra:
 
         stack, app, mock_wd, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 # First login: funding_job is None → cancel_funding_job returns early
                 client.post("/api/account/login", json={"password": "pw"})  # nosec
 
@@ -460,7 +460,7 @@ class TestCreateAppInfra:
 
         stack, app, mock_wd, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 # Login twice: second login cancels the task from the first login.
                 client.post("/api/account/login", json={"password": "pw"})  # nosec
                 # Make cancel() return False (line 427 — cancellation failed log)
@@ -553,7 +553,7 @@ class TestCreateAppInfra:
             mock_sig.SIGINT = signal_module.SIGINT
             mock_sig.SIGTERM = signal_module.SIGTERM
             mock_sig.signal.side_effect = _capture_signal
-            create_app()
+            create_app(launch=TEST_LAUNCH_CONFIG)
 
         # Now call the captured signal handler directly
         if signal_module.SIGINT in registered_handlers:
@@ -571,7 +571,7 @@ class TestCreateAppInfra:
 
         stack, app, mock_wd, mock_wd_cls = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 # Login to create a funding_job (so cancel_funding_job has something)
                 client.post("/api/account/login", json={"password": "pw"})  # nosec
                 # Lifespan startup has already run; teardown will run on __exit__
@@ -587,7 +587,7 @@ class TestCreateAppInfra:
         stack, app, mock_wd, mock_wd_cls = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app, raise_server_exceptions=False):
+            with launch_client(app, raise_server_exceptions=False):
                 # Get the on_parent_exit callback passed to ParentWatchdog
                 call_kwargs = mock_wd_cls.call_args[1]
                 stop_app_fn = call_kwargs["on_parent_exit"]
@@ -613,110 +613,9 @@ class TestCreateAppInfra:
             async def _err_route() -> None:  # pylint: disable=unused-variable
                 raise RuntimeError("intentional error for middleware test")
 
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/test_error_route")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-
-class TestCors:
-    """CORS answers only http://localhost:<port> origins."""
-
-    @pytest.mark.parametrize(
-        ("origin", "allowed"),
-        [
-            ("http://localhost:3000", True),
-            ("http://localhost:4000", True),
-            ("http://127.0.0.1:3000", False),
-            ("https://localhost:3000", False),
-            ("http://localhost", False),
-            ("http://localhost:", False),
-            ("http://localhost:abc", False),
-            ("http://localhost:3000.evil.example", False),
-            ("https://evil.example", False),
-        ],
-    )
-    def test_interim_cors_allows_only_localhost(
-        self, origin: str, allowed: bool
-    ) -> None:
-        """Only http://localhost:<port> gets Access-Control-Allow-Origin."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
-                resp = client.get("/api", headers={"Origin": origin})
-        assert resp.status_code == HTTPStatus.OK
-        assert resp.headers.get("access-control-allow-origin") == (
-            origin if allowed else None
-        )
-
-    def test_interim_cors_allows_authorization_header(self) -> None:
-        """A preflight asking for authorization and content-type is allowed."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
-                resp = client.options(
-                    "/api/account",
-                    headers={
-                        "Origin": "http://localhost:3000",
-                        "Access-Control-Request-Method": "POST",
-                        "Access-Control-Request-Headers": "authorization, content-type",
-                    },
-                )
-        assert resp.status_code == HTTPStatus.OK
-        assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
-        allowed_headers = resp.headers["access-control-allow-headers"].lower()
-        assert "authorization" in allowed_headers
-        assert "content-type" in allowed_headers
-
-    def test_preflight_refuses_unlisted_header(self) -> None:
-        """A preflight asking for a header outside the allow-list is refused."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
-                resp = client.options(
-                    "/api/account",
-                    headers={
-                        "Origin": "http://localhost:3000",
-                        "Access-Control-Request-Method": "POST",
-                        "Access-Control-Request-Headers": "x-custom",
-                    },
-                )
-        assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_preflight_from_other_origin_is_refused(self) -> None:
-        """A preflight from a non-localhost origin is refused."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
-                resp = client.options(
-                    "/api/account",
-                    headers={
-                        "Origin": "https://evil.example",
-                        "Access-Control-Request-Method": "POST",
-                    },
-                )
-        assert resp.status_code == HTTPStatus.BAD_REQUEST
-        assert "access-control-allow-origin" not in resp.headers
-
-    def test_pre_enforcement_ignores_token(self) -> None:
-        """A request carrying any Authorization value is served normally."""
-        m = _make_mock_operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
-                resp = client.get(
-                    "/api",
-                    headers={
-                        "Origin": "http://localhost:3000",
-                        "Authorization": "Bearer any-value",
-                    },
-                )
-        assert resp.status_code == HTTPStatus.OK
-        assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
-        assert resp.json()["name"] == "Operate HTTP server"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -736,7 +635,7 @@ class TestKillShutdownApiRoutes:
             stack, app, _, _ = _open_app(m)
         with stack:
             with patch("operate.cli.os.kill") as mock_kill:
-                with TestClient(app, raise_server_exceptions=False) as client:
+                with launch_client(app, raise_server_exceptions=False) as client:
                     client.get("/testshutdownhex")
             mock_kill.assert_called()
 
@@ -747,7 +646,7 @@ class TestKillShutdownApiRoutes:
         with stack:
             app._server = MagicMock()
             with patch("asyncio.sleep", new_callable=AsyncMock):
-                with TestClient(app, raise_server_exceptions=False) as client:
+                with launch_client(app, raise_server_exceptions=False) as client:
                     resp = client.get("/shutdown")
             assert resp.status_code == HTTPStatus.OK
             data = resp.json()
@@ -758,7 +657,7 @@ class TestKillShutdownApiRoutes:
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api")
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["name"] == "Operate HTTP server"
@@ -768,7 +667,7 @@ class TestKillShutdownApiRoutes:
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/settings")
             assert resp.status_code == HTTPStatus.OK
 
@@ -782,7 +681,7 @@ class TestAccountRoutes:
         m.user_account = MagicMock()  # account exists
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/account",
                     json={"password": _TEST_PW_TESTPASS123},
@@ -796,7 +695,7 @@ class TestAccountRoutes:
         m.update_password.side_effect = ValueError("invalid")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.put(
                     "/api/account",
                     json={
@@ -813,7 +712,7 @@ class TestAccountRoutes:
         m.update_password.side_effect = RuntimeError("unexpected")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.put(
                     "/api/account",
                     json={
@@ -830,7 +729,7 @@ class TestAccountRoutes:
         m.update_password_with_mnemonic = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.put(
                     "/api/account",
                     json={
@@ -849,7 +748,7 @@ class TestAccountRoutes:
         m.user_account = ua
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/account/login",
                     json={"password": _TEST_PW_TESTPASS123},
@@ -864,7 +763,7 @@ class TestAccountRoutes:
         m.user_account = ua
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/account/login",
                     json={"password": "wrongpass"},  # nosec
@@ -877,7 +776,7 @@ class TestAccountRoutes:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/account/login",
                     json={"password": _TEST_PW_TESTPASS123},
@@ -896,7 +795,7 @@ class TestWalletRoutes:
         m.wallet_manager.__iter__ = MagicMock(side_effect=lambda: iter([w1]))
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet")
             assert resp.status_code == HTTPStatus.OK
             assert len(resp.json()) == 1
@@ -907,7 +806,7 @@ class TestWalletRoutes:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -918,7 +817,7 @@ class TestWalletRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -933,7 +832,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.return_value = existing_wallet
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["mnemonic"] is None
@@ -949,7 +848,7 @@ class TestWalletRoutes:
         m.wallet_manager.create.return_value = (new_wallet, ["word1", "word2"])
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["mnemonic"] is not None
@@ -961,7 +860,7 @@ class TestWalletRoutes:
         m.password = "correct_pass"  # nosec B105
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/private_key",
                     json={"password": _TEST_PW_WRONG, "ledger_type": "ethereum"},
@@ -978,7 +877,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={
@@ -995,7 +894,7 @@ class TestWalletRoutes:
         m.password = "correct"  # nosec B105
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={"password": "wrong", "ledger_type": "ethereum"},  # nosec
@@ -1009,7 +908,7 @@ class TestWalletRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={
@@ -1025,7 +924,7 @@ class TestWalletRoutes:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={
@@ -1045,7 +944,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={"password": "pass", "ledger_type": "ethereum"},  # nosec
@@ -1060,7 +959,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.side_effect = RuntimeError("boom")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.post(
                     "/api/wallet/mnemonic",
                     json={"password": "pass", "ledger_type": "ethereum"},  # nosec
@@ -1075,7 +974,7 @@ class TestWalletRoutes:
         m.wallet_manager.__iter__ = MagicMock(side_effect=lambda: iter([w1]))
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/extended")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1088,7 +987,7 @@ class TestWalletRoutes:
         m.wallet_manager.__iter__ = MagicMock(side_effect=lambda: iter([w1]))
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/safe")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1101,7 +1000,7 @@ class TestWalletRoutes:
         m.wallet_manager.__iter__ = MagicMock(side_effect=lambda: iter([w1]))
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/safe")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1111,7 +1010,7 @@ class TestWalletRoutes:
         m.wallet_manager.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/safe/gnosis")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1124,7 +1023,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/safe/gnosis")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1137,7 +1036,7 @@ class TestWalletRoutes:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/wallet/safe/gnosis")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1161,7 +1060,7 @@ class TestCreateSafeRoute:
         m = self._setup(has_account=False)
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/wallet/safe",
                     json={"chain": "gnosis"},
@@ -1173,7 +1072,7 @@ class TestCreateSafeRoute:
         m = self._setup(has_password=False)
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/wallet/safe",
                     json={"chain": "gnosis"},
@@ -1185,7 +1084,7 @@ class TestCreateSafeRoute:
         m = self._setup()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/wallet/safe",
                     json={
@@ -1202,7 +1101,7 @@ class TestCreateSafeRoute:
         m.wallet_manager.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/wallet/safe",
                     json={"chain": "gnosis"},
@@ -1236,7 +1135,7 @@ class TestCreateSafeRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/wallet/safe", json={**body, "backup_owner": "0xbackup"}
                 )
@@ -1264,7 +1163,7 @@ class TestUpdateSafeRoute:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1274,7 +1173,7 @@ class TestUpdateSafeRoute:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/wallet/safe", json={"chain": "gnosis"})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -1283,7 +1182,7 @@ class TestUpdateSafeRoute:
         m = self._basic()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/wallet/safe", json={})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -1293,7 +1192,7 @@ class TestUpdateSafeRoute:
         m.wallet_manager.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
@@ -1314,7 +1213,7 @@ class TestUpdateSafeRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -1337,7 +1236,7 @@ class TestUpdateSafeRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={"chain": "gnosis", "password": _TEST_PW_CORRECT},
@@ -1363,7 +1262,7 @@ class TestWalletWithdrawRoute:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={"password": "x", "to": "0x0", "withdraw_assets": {}},  # nosec
@@ -1376,7 +1275,7 @@ class TestWalletWithdrawRoute:
         m.user_account.is_valid.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1396,7 +1295,7 @@ class TestWalletWithdrawRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1422,7 +1321,7 @@ class TestWalletWithdrawRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1443,7 +1342,7 @@ class TestWalletWithdrawRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1460,7 +1359,7 @@ class TestWalletWithdrawRoute:
         m.wallet_manager.load.side_effect = RuntimeError("generic")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1484,7 +1383,7 @@ class TestWalletWithdrawRoute:
         ZERO = "0x0000000000000000000000000000000000000000"
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1524,7 +1423,7 @@ class TestWalletWithdrawRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1552,7 +1451,7 @@ class TestWalletWithdrawRoute:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/withdraw",
                     json={
@@ -1583,7 +1482,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.json = [{"service_config_id": "svc1"}]
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/services")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1599,7 +1498,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.get_all_services.return_value = ([svc], [])
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/services/validate")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1613,7 +1512,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.get_all_services.return_value = ([svc], [])
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/services/deployment")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1623,7 +1522,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/nonexistent")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1632,7 +1531,7 @@ class TestServiceRoutes:
         m = _make_mock_operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 # ``.`` is not in the route class's character class but still
                 # routes to the {service_config_id} path parameter, so the
                 # rejection happens in ValidatedServiceRoute, not in
@@ -1649,7 +1548,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = True
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/bad.ach/acknowledge")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
             assert resp.json() == {"error": "Invalid achievement_id."}
@@ -1665,7 +1564,7 @@ class TestServiceRoutes:
         }
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1675,7 +1574,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/deployment")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1689,7 +1588,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/deployment")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1719,7 +1618,7 @@ class TestServiceRoutes:
                 "consecutive_failures": 47,
                 "restarts_since_last_healthy": 5,
             }
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/services/deployment")
 
             assert resp.status_code == HTTPStatus.OK
@@ -1745,7 +1644,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/deployment")
 
             assert resp.status_code == HTTPStatus.OK
@@ -1765,7 +1664,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 c.get("/api/v2/service/svc1/deployment")
 
             cli.HealthChecker.return_value.get_liveness.assert_called_with(  # type: ignore[attr-defined]
@@ -1778,7 +1677,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/achievements")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1791,7 +1690,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/achievements")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1801,7 +1700,7 @@ class TestServiceRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/ach1/acknowledge")
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -1815,7 +1714,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/ach1/acknowledge")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1829,7 +1728,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/ach1/acknowledge")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1843,7 +1742,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/ach1/acknowledge")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -1853,7 +1752,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/agent_performance")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1866,7 +1765,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/agent_performance")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1876,7 +1775,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/funding_requirements")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1887,7 +1786,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.funding_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/funding_requirements")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1898,7 +1797,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             with patch("operate.cli.run_prestart_check") as run_check:
-                with TestClient(app) as c:
+                with launch_client(app) as c:
                     resp = c.get("/api/v2/service/svc1/prestart_check")
             assert resp.status_code == HTTPStatus.NOT_FOUND
             run_check.assert_not_called()
@@ -1915,7 +1814,7 @@ class TestServiceRoutes:
             with patch(
                 "operate.cli.run_prestart_check", return_value=result
             ) as run_check:
-                with TestClient(app) as c:
+                with launch_client(app) as c:
                     resp = c.get("/api/v2/service/svc1/prestart_check")
             assert resp.status_code == HTTPStatus.OK
             assert resp.json() == {"status": "failed", "issues": [issue]}
@@ -1927,7 +1826,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/refill_requirements")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -1938,7 +1837,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.refill_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/v2/service/svc1/refill_requirements")
             assert resp.status_code == HTTPStatus.OK
 
@@ -1948,7 +1847,7 @@ class TestServiceRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json={})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -1960,7 +1859,7 @@ class TestServiceRoutes:
         }
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.OK
 
@@ -1972,7 +1871,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.BAD_GATEWAY
             body = resp.json()
@@ -1987,7 +1886,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.create.side_effect = ValueError("bad template")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             assert resp.json() == {"error": "bad template"}
@@ -1998,7 +1897,7 @@ class TestServiceRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2008,7 +1907,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2021,7 +1920,7 @@ class TestServiceRoutes:
         }
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.OK
 
@@ -2034,7 +1933,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
             body = resp.json()
@@ -2072,7 +1971,7 @@ class TestServiceRoutes:
                 ),
                 patch.object(DeploymentManager, "check_ipfs_connection_works"),
             ):
-                with TestClient(app) as c:
+                with launch_client(app) as c:
                     resp = c.post("/api/v2/service/svc1", json={})
                 start_for_service = cli.HealthChecker.return_value.start_for_service
 
@@ -2113,7 +2012,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.CONFLICT
             assert resp.json() == {
@@ -2131,7 +2030,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             validate_services = m.service_manager.return_value.validate_services
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 pauses_before = validate_services.call_count
                 resp = c.post("/api/v2/service/svc1", json={})
                 pauses_after = validate_services.call_count
@@ -2153,7 +2052,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.CONFLICT
             assert resp.json() == {
@@ -2170,7 +2069,7 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             body = resp.json()
@@ -2182,7 +2081,7 @@ class TestServiceRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2192,7 +2091,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2205,7 +2104,7 @@ class TestServiceRoutes:
         }
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.put("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.OK
 
@@ -2218,7 +2117,7 @@ class TestServiceRoutes:
         }
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.patch("/api/v2/service/svc1", json={})
             assert resp.status_code == HTTPStatus.OK
 
@@ -2228,7 +2127,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/deployment/stop")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2241,7 +2140,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.load.return_value = svc
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/deployment/stop")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2259,7 +2158,7 @@ class TestServiceRoutes:
             order.attach_mock(health_checker.cancel_job_for_service, "cancel_job")
             order.attach_mock(svc.deployment.stop, "deployment_stop")
             order.attach_mock(health_checker.forget_service, "forget")
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/deployment/stop")
                 observed = [call[0] for call in order.mock_calls]
 
@@ -2276,7 +2175,7 @@ class TestServiceRoutes:
         stack, app, _, _ = _open_app(m)
         with stack:
             health_checker = cli.HealthChecker.return_value  # type: ignore[attr-defined]
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/v2/service/svc1/deployment/stop")
 
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
@@ -2297,7 +2196,7 @@ class TestWithdrawAndTerminateRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2308,7 +2207,7 @@ class TestWithdrawAndTerminateRoutes:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2325,7 +2224,7 @@ class TestWithdrawAndTerminateRoutes:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2339,7 +2238,7 @@ class TestWithdrawAndTerminateRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2351,7 +2250,7 @@ class TestWithdrawAndTerminateRoutes:
         m.service_manager.return_value.load.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2371,7 +2270,7 @@ class TestWithdrawAndTerminateRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/terminate_and_withdraw")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
             body = resp.json()
@@ -2391,7 +2290,7 @@ class TestFundServiceRoute:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2402,7 +2301,7 @@ class TestFundServiceRoute:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2413,7 +2312,7 @@ class TestFundServiceRoute:
         m.service_manager.return_value.exists.return_value = True
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.OK
 
@@ -2425,7 +2324,7 @@ class TestFundServiceRoute:
         m.service_manager.return_value.fund_service.side_effect = ValueError("bad")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2439,7 +2338,7 @@ class TestFundServiceRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2453,7 +2352,7 @@ class TestFundServiceRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.CONFLICT
 
@@ -2465,7 +2364,7 @@ class TestFundServiceRoute:
         m.service_manager.return_value.fund_service.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2479,7 +2378,7 @@ class TestFundServiceRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/v2/service/svc1/fund",
                     json={"gnosis": {"0xaddr": {ZERO_ADDRESS: 1000000}}},
@@ -2507,7 +2406,7 @@ class TestFundServiceRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.OK
             m.service_manager.return_value.fund_service.assert_called_once()
@@ -2522,7 +2421,7 @@ class TestFundServiceRoute:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service/svc1/fund", json={})
             assert resp.status_code == HTTPStatus.CONFLICT
             assert "error_code" not in resp.json()
@@ -2537,7 +2436,7 @@ class TestBridgeRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/bridge_refill_requirements", json={})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2548,7 +2447,7 @@ class TestBridgeRoutes:
         m.bridge_manager.bridge_refill_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/bridge/bridge_refill_requirements",
                     json={"bridge_requests": []},
@@ -2562,7 +2461,7 @@ class TestBridgeRoutes:
         m.bridge_manager.bridge_refill_requirements.side_effect = ValueError("bad")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/bridge/bridge_refill_requirements",
                     json={"bridge_requests": []},
@@ -2576,7 +2475,7 @@ class TestBridgeRoutes:
         m.bridge_manager.bridge_refill_requirements.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/bridge/bridge_refill_requirements",
                     json={"bridge_requests": []},
@@ -2589,7 +2488,7 @@ class TestBridgeRoutes:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -2600,7 +2499,7 @@ class TestBridgeRoutes:
         m.bridge_manager.execute_bundle.return_value = {"status": "ok"}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
             assert resp.status_code == HTTPStatus.OK
 
@@ -2611,7 +2510,7 @@ class TestBridgeRoutes:
         m.bridge_manager.execute_bundle.side_effect = ValueError("bad id")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/execute", json={"id": "bad"})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2624,7 +2523,7 @@ class TestBridgeRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
             body = resp.json()
@@ -2639,7 +2538,7 @@ class TestBridgeRoutes:
         m.bridge_manager.execute_bundle.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2649,7 +2548,7 @@ class TestBridgeRoutes:
         m.bridge_manager.last_executed_bundle_id.return_value = "bundle42"
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/bridge/last_executed_bundle_id")
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["id"] == "bundle42"
@@ -2660,7 +2559,7 @@ class TestBridgeRoutes:
         m.bridge_manager.get_status_json.return_value = {"status": "pending"}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/bridge/status/bundle1")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2670,7 +2569,7 @@ class TestBridgeRoutes:
         m.bridge_manager.get_status_json.side_effect = ValueError("bad id")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/bridge/status/bad_id")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2680,7 +2579,7 @@ class TestBridgeRoutes:
         m.bridge_manager.get_status_json.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/bridge/status/bundle1")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2702,7 +2601,7 @@ class TestWalletRecoveryRoutes:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": _TEST_PW_NEWPASS123},
@@ -2714,7 +2613,7 @@ class TestWalletRecoveryRoutes:
         m = self._with_account(logged_in=True)
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": _TEST_PW_NEWPASS123},
@@ -2726,7 +2625,7 @@ class TestWalletRecoveryRoutes:
         m = self._with_account()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": "short"},  # nosec
@@ -2739,7 +2638,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.prepare_recovery.return_value = {"status": "ok"}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": _TEST_PW_NEWPASSWORD123},
@@ -2754,7 +2653,7 @@ class TestWalletRecoveryRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": _TEST_PW_NEWPASSWORD123},
@@ -2767,7 +2666,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.prepare_recovery.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/prepare",
                     json={"new_password": _TEST_PW_NEWPASSWORD123},
@@ -2782,7 +2681,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.recovery_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/wallet/recovery/funding_requirements")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2794,7 +2693,7 @@ class TestWalletRecoveryRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/wallet/recovery/funding_requirements")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2806,7 +2705,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.status.return_value = {"status": "idle"}
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/wallet/recovery/status")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2816,7 +2715,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.status.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.get("/api/wallet/recovery/status")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2828,7 +2727,7 @@ class TestWalletRecoveryRoutes:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2837,7 +2736,7 @@ class TestWalletRecoveryRoutes:
         m = self._with_account(logged_in=True)
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.FORBIDDEN
 
@@ -2848,7 +2747,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_manager.json = [{"address": "0xnew"}]
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.OK
 
@@ -2859,7 +2758,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_manager.json = [{"address": "0xnew"}]
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/wallet/recovery/complete",
                     json={"require_consistent_owners": False},
@@ -2872,7 +2771,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.complete_recovery.side_effect = KeyError("missing")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -2884,7 +2783,7 @@ class TestWalletRecoveryRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -2894,7 +2793,7 @@ class TestWalletRecoveryRoutes:
         m.wallet_recovery_manager.complete_recovery.side_effect = RuntimeError("fail")
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/wallet/recovery/complete")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -2927,6 +2826,8 @@ class TestCliCommands:
             patch("operate.cli.Server") as mock_server_cls,
             patch("operate.cli.Config") as mock_config_cls,
             patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -2956,6 +2857,8 @@ class TestCliCommands:
             patch("operate.cli.Server") as mock_server_cls,
             patch("operate.cli.Config") as mock_config_cls,
             patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -2992,6 +2895,8 @@ class TestCliCommands:
             patch("operate.cli._SelectorLoopServer") as mock_selector_server_cls,
             patch("operate.cli.Config") as mock_config_cls,
             patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "win32"
@@ -3016,6 +2921,8 @@ class TestCliCommands:
             patch("operate.cli._SelectorLoopServer") as mock_selector_server_cls,
             patch("operate.cli.Config") as mock_config_cls,
             patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -3286,7 +3193,7 @@ class TestExtraCoverageLines:
         m.user_account = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/account")
             assert resp.status_code == HTTPStatus.OK
             assert resp.json()["is_setup"] is True
@@ -3299,7 +3206,7 @@ class TestExtraCoverageLines:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/account", json={})
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -3309,7 +3216,7 @@ class TestExtraCoverageLines:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/account", json={"password": "short"})  # nosec
             assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -3320,7 +3227,7 @@ class TestExtraCoverageLines:
         m.create_user_account = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post(
                     "/api/account",
                     json={"password": "validpass123"},  # nosec
@@ -3335,7 +3242,7 @@ class TestExtraCoverageLines:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/account",
                     json={"old_password": "x", "new_password": "y"},  # nosec
@@ -3348,7 +3255,7 @@ class TestExtraCoverageLines:
         m.user_account = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/account",
                     json={"new_password": _TEST_PW_NEWPASS123},
@@ -3361,7 +3268,7 @@ class TestExtraCoverageLines:
         m.user_account = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/account",
                     json={
@@ -3378,7 +3285,7 @@ class TestExtraCoverageLines:
         m.user_account = MagicMock()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/account",
                     json={"old_password": "oldpass", "new_password": "short"},  # nosec
@@ -3392,7 +3299,7 @@ class TestExtraCoverageLines:
         m.update_password = MagicMock()  # no side_effect → succeeds
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/account",
                     json={
@@ -3410,7 +3317,7 @@ class TestExtraCoverageLines:
         m.user_account = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post(
                     "/api/wallet/private_key",
                     json={"password": "x", "ledger_type": "ethereum"},  # nosec
@@ -3424,7 +3331,7 @@ class TestExtraCoverageLines:
         m.password = None
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post(
                     "/api/wallet/private_key",
                     json={"password": "x", "ledger_type": "ethereum"},  # nosec
@@ -3441,7 +3348,7 @@ class TestExtraCoverageLines:
         m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post(
                     "/api/wallet/private_key",
                     json={"password": _TEST_PW_CORRECT, "ledger_type": "ethereum"},
@@ -3458,7 +3365,7 @@ class TestExtraCoverageLines:
         m.service_manager.return_value.exists.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/v2/service/svc1/achievement/ach1/acknowledge")
             assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -3512,7 +3419,7 @@ class TestPutSafeAllChains:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3533,7 +3440,7 @@ class TestPutSafeAllChains:
         wallet_mock = m.wallet_manager.load.return_value
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={"chain": "all", "backup_owner": BACKUP_ADDR},
@@ -3554,7 +3461,7 @@ class TestPutSafeAllChains:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={"chain": "all", "backup_owner": BACKUP_ADDR},
@@ -3574,7 +3481,7 @@ class TestPutSafeAllChains:
         m.user_account.is_valid.return_value = False
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3594,7 +3501,7 @@ class TestPutSafeAllChains:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3611,7 +3518,7 @@ class TestPutSafeAllChains:
         m = _make_mock_operate_with_wallet()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={"chain": "all", "password": "pass"},  # nosec
@@ -3631,7 +3538,7 @@ class TestPutSafeAllChains:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3661,7 +3568,7 @@ class TestPostBackupOwnerSync:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/wallet/safe/backup_owner/sync")
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -3676,7 +3583,7 @@ class TestPostBackupOwnerSync:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/wallet/safe/backup_owner/sync")
         assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -3687,7 +3594,7 @@ class TestPostBackupOwnerSync:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/wallet/safe/backup_owner/sync")
         assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -3710,7 +3617,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -3739,7 +3646,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -3770,7 +3677,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -3785,7 +3692,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -3796,7 +3703,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -3806,7 +3713,7 @@ class TestGetBackupOwnerStatus:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.get("/api/wallet/safe/backup_owner/status")
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "No Master EOA found" in resp.json()["error"]
@@ -3821,7 +3728,7 @@ class TestPutSafeAllChainsEdgeCases:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3841,7 +3748,7 @@ class TestPutSafeAllChainsEdgeCases:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3867,7 +3774,7 @@ class TestPutSafeAllChainsEdgeCases:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.put(
                     "/api/wallet/safe",
                     json={
@@ -3893,7 +3800,7 @@ class TestPostBackupOwnerSyncEdgeCases:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/wallet/safe/backup_owner/sync")
         assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -3903,7 +3810,7 @@ class TestPostBackupOwnerSyncEdgeCases:
 
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = c.post("/api/wallet/safe/backup_owner/sync")
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "No Master EOA found" in resp.json()["error"]
@@ -3930,7 +3837,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/store")
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"data": {}}
@@ -3944,7 +3851,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/store")
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"data": store_data}
@@ -3958,7 +3865,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/store")
 
         assert resp.status_code == HTTPStatus.OK
@@ -3974,7 +3881,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path, migrate_store=False)
         with stack:
             app._server = MagicMock()
-            with TestClient(app, raise_server_exceptions=False) as client:
+            with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/api/store")
         assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -3983,7 +3890,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post("/api/store", json={"value": "test"})
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "key" in resp.json()["error"].lower()
@@ -3993,7 +3900,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post("/api/store", json={"key": "", "value": "test"})
         assert resp.status_code == HTTPStatus.BAD_REQUEST
 
@@ -4002,7 +3909,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post("/api/store", json={"key": "myKey", "value": True})
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"success": True}
@@ -4020,7 +3927,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/store",
                     json={"key": "trader.isInitialFunded", "value": True},
@@ -4041,7 +3948,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 post_resp = client.post(
                     "/api/store",
                     json={"key": "path", "value": {"inner": 123}},
@@ -4069,7 +3976,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/store",
                     json={"key": "trader.isInitialFunded", "value": True},
@@ -4088,7 +3995,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.delete("/api/store/myKey")
         assert resp.status_code == HTTPStatus.OK
         assert resp.json() == {"success": True}
@@ -4107,7 +4014,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.delete("/api/store/trader.isInitialFunded")
         assert resp.status_code == HTTPStatus.OK
         persisted = json.loads(
@@ -4125,7 +4032,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.delete("/api/store/trader.isInitialFunded")
         assert resp.status_code == HTTPStatus.OK
         data = json.loads((tmp_path / "pearl_store.json").read_text(encoding="utf-8"))
@@ -4138,7 +4045,7 @@ class TestPearlStoreEndpoints:
         stack, app, _, _ = self._open_store_app(tmp_path)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/store",
                     json={"key": "a..b", "value": True},
@@ -4163,7 +4070,7 @@ class TestSafeWithdrawableBalanceEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/v2/service/svc_abc/safe_withdrawable_balance")
         assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -4177,7 +4084,7 @@ class TestSafeWithdrawableBalanceEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/v2/service/svc_abc/safe_withdrawable_balance")
         assert resp.status_code == HTTPStatus.NOT_FOUND
 
@@ -4197,7 +4104,7 @@ class TestSafeWithdrawableBalanceEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/v2/service/svc_abc/safe_withdrawable_balance")
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
@@ -4219,7 +4126,7 @@ class TestSafeWithdrawableBalanceEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.get("/api/v2/service/svc_abc/safe_withdrawable_balance")
         assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         assert "error" in resp.json()
@@ -4241,7 +4148,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={"amounts": {}},
@@ -4258,7 +4165,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={"amounts": {}},
@@ -4279,7 +4186,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={
@@ -4308,7 +4215,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={
@@ -4335,7 +4242,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={
@@ -4364,7 +4271,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={
@@ -4384,7 +4291,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     content=b"not valid json {{{",
@@ -4403,7 +4310,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     content=b"[1, 2, 3]",
@@ -4422,7 +4329,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={"amounts": [1, 2, 3]},
@@ -4443,7 +4350,7 @@ class TestWithdrawSafeEndpoint:
         stack, app, _, _ = _open_app(m)
         with stack:
             app._server = MagicMock()
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 resp = client.post(
                     "/api/v2/service/svc_abc/withdraw_safe",
                     json={"amounts": {"gnosis": "not_a_dict"}},
@@ -4459,7 +4366,7 @@ class TestFeedRoute:
     def _get(m: MagicMock, query: str = "") -> Any:
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 return c.get(f"/api/v2/service/svc1/feed{query}")
 
     @staticmethod
@@ -4560,7 +4467,7 @@ class TestChatRoute:
     def _post(m: MagicMock, agent_url: str, **kwargs: Any) -> Any:
         stack, app, _, _ = _open_app(m)
         with stack, patch("operate.cli.AGENT_CHAT_URL", agent_url):
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 return c.post("/api/v2/service/svc1/chat", **kwargs)
 
     def test_not_logged_in(self) -> None:
@@ -4796,7 +4703,7 @@ class TestOwnerChangesRequirePassword:
             request_body["password"] = password
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app, raise_server_exceptions=False) as c:
+            with launch_client(app, raise_server_exceptions=False) as c:
                 resp = getattr(c, method)(path, json=request_body)
         assert resp.status_code == expected_status
         self._assert_nothing_changed(m)
@@ -4858,7 +4765,7 @@ class TestAgentReleasePublisher:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         m.service_manager.return_value.create.assert_not_called()
@@ -4868,7 +4775,7 @@ class TestAgentReleasePublisher:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=["valory-xyz"])
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         m.service_manager.return_value.create.assert_not_called()
@@ -4893,7 +4800,7 @@ class TestAgentReleasePublisher:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = getattr(c, method)("/api/v2/service/svc1", json=template)
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         m.service_manager.return_value.update.assert_not_called()
@@ -4914,7 +4821,7 @@ class TestAgentReleasePublisher:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.OK
         m.service_manager.return_value.create.assert_called_once()
@@ -4925,7 +4832,7 @@ class TestAgentReleasePublisher:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = getattr(c, method)(
                     "/api/v2/service/svc1", json={"env_variables": {}}
                 )
@@ -4979,7 +4886,7 @@ class TestServiceRpc:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         m.service_manager.return_value.create.assert_not_called()
@@ -4990,7 +4897,7 @@ class TestServiceRpc:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = getattr(c, method)(
                     "/api/v2/service/svc1",
                     json={
@@ -5014,7 +4921,7 @@ class TestServiceRpc:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=_with_rpc("gnosis", rpc))
         assert resp.status_code == HTTPStatus.OK
         m.service_manager.return_value.create.assert_called_once()
@@ -5024,7 +4931,7 @@ class TestServiceRpc:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = c.post(
                     "/api/v2/service",
                     json={**_release(), "configurations": {"gnosis": {"nft": "x"}}},
@@ -5037,7 +4944,7 @@ class TestServiceRpc:
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
-            with TestClient(app) as c:
+            with launch_client(app) as c:
                 resp = getattr(c, method)(
                     "/api/v2/service/svc1",
                     json={

@@ -25,7 +25,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.routing import APIRoute
-from starlette.testclient import TestClient
 
 from operate.operate_http.route_checks import (
     ACCOUNT_NOT_FOUND_ERROR,
@@ -37,6 +36,7 @@ from operate.operate_http.route_checks import (
     declares,
 )
 
+from tests.constants import launch_client
 from tests.test_cli_unit import _make_mock_operate, _open_app
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -80,20 +80,20 @@ CHECKED_ROUTES: t.List[t.Tuple[str, str, t.Tuple[RouteCheck, ...]]] = [
     ("POST", "/api/wallet/recovery/complete", (ACCOUNT, LOGOUT)),
 ]
 
-PASSWORD_IN_USE = "the-password"
+PASSWORD_IN_USE = "the-password"  # nosec B105
 
 # For each check: the state that passes it, the state that fails it, and the answer.
 PASSING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     ACCOUNT: {"user_account": MagicMock()},
     LOGIN: {"password": PASSWORD_IN_USE},
-    LOGOUT: {"password": None},
+    LOGOUT: {"password": None},  # nosec B105
     PASSWORD: {"body_password": PASSWORD_IN_USE},
 }
 FAILING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     ACCOUNT: {"user_account": None},
-    LOGIN: {"password": None},
+    LOGIN: {"password": None},  # nosec B105
     LOGOUT: {"password": PASSWORD_IN_USE},
-    PASSWORD: {"body_password": "another-password"},
+    PASSWORD: {"body_password": "another-password"},  # nosec B105
 }
 FAILURE_RESPONSE = {
     ACCOUNT: ACCOUNT_NOT_FOUND_ERROR,
@@ -149,9 +149,9 @@ def test_routes_declare_the_expected_checks() -> None:
 )
 def test_public_requires_reason(checks: t.Tuple[RouteCheck, ...]) -> None:
     """PUBLIC is declared alone and with a reason."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="PUBLIC is declared alone"):
         declares(*checks)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="PUBLIC is declared alone"):
         declares(*checks, reason="")
 
 
@@ -162,13 +162,13 @@ def test_public_with_reason_is_declared() -> None:
 
 def test_declaring_nothing_is_rejected() -> None:
     """A declaration names at least one check."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least one check"):
         declares()
 
 
 def test_only_public_takes_a_reason() -> None:
     """A reason on a non-PUBLIC declaration is rejected."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Only a PUBLIC declaration"):
         declares(LOGIN, reason="not needed")
 
 
@@ -200,7 +200,7 @@ def test_declared_checks_preserve_responses(
         setattr(m, name, value)
     stack, app, _, _ = _open_app(m)
     with stack:
-        with TestClient(app, raise_server_exceptions=False) as client:
+        with launch_client(app, raise_server_exceptions=False) as client:
             resp = client.request(method, path, json={"password": body_password})
 
     expected = FAILURE_RESPONSE[checks[failing]]

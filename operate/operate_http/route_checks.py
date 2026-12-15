@@ -53,7 +53,7 @@ class RouteCheck(str, Enum):
     ACCOUNT_REQUIRED = "account_required"
     LOGIN_REQUIRED = "login_required"
     LOGOUT_REQUIRED = "logout_required"
-    PASSWORD_IN_BODY = "password_in_body"
+    PASSWORD_IN_BODY = "password_in_body"  # nosec B105
     PUBLIC = "public"
 
 
