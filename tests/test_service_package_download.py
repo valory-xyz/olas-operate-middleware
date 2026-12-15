@@ -180,7 +180,7 @@ def test_download_refuses_non_cid_hash(
     tmp_path: Path, ipfs: t.Any, hash_id: str
 ) -> None:
     """A hash that is not an alphanumeric CID is refused before anything is downloaded."""
-    with pytest.raises(PackageCidMismatchError, match="not a package CID"):
+    with pytest.raises(ServicePackageDownloadError, match="not a package CID"):
         download_verified(hash_id, tmp_path)
 
     ipfs.return_value.download.assert_not_called()

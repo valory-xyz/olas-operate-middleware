@@ -24,7 +24,6 @@ import multiprocessing
 import os
 import pickle  # nosec
 import platform
-import re
 import shutil
 import subprocess  # nosec
 import sys
@@ -83,6 +82,7 @@ from operate.constants import (
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_READ_BLOCK_SIZE,
     HEALTHCHECK_JSON,
+    PACKAGE_CID,
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
@@ -147,8 +147,6 @@ AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_a
 
 logger = setup_logger("operate.services.service")
 
-CID_PATTERN = re.compile(r"[A-Za-z0-9]+")
-
 
 def _has_files_outside_cid(path: Path) -> bool:
     """Whether `path` holds files the package CID does not cover (`__pycache__`, `*.pyc`)."""
@@ -161,8 +159,8 @@ def download_verified(
     hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
 ) -> Path:
     """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces`."""
-    if not CID_PATTERN.fullmatch(hash_id):
-        raise PackageCidMismatchError(f"{hash_id!r} is not a package CID.")
+    if not PACKAGE_CID.fullmatch(hash_id):
+        raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:
         package_temp_path = Path(

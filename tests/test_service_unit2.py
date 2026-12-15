@@ -22,7 +22,6 @@
 import json
 import multiprocessing
 import os
-import re
 import shutil
 import sys
 import time
@@ -31,6 +30,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from autonomy.deploy.base import NotValidKeysFile
 
 from operate.constants import (
     DEPLOYMENT_DIR,
@@ -1314,21 +1314,10 @@ class TestHostBuildChildProcess:
 
 
 def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
-    """Under `spawn` (macOS, Windows), the real build's error reaches the caller as it does in-process."""
+    """Under `spawn` (macOS, Windows), the real build's error reaches the caller and the environment is unchanged."""
     service = _make_service(tmp_path)
-    keys = [{"address": _AGENT_ADDR}]
     keys_manager = MagicMock()
-    keys_manager.get.return_value.json = keys[0]
-    in_process: t.Optional[Exception] = None
-    try:
-        Deployment.new(
-            path=service.path
-        )._build_host(  # pylint: disable=protected-access
-            keys=keys
-        )
-    except Exception as e:  # pylint: disable=broad-except
-        in_process = e
-    assert in_process is not None
+    keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
     environment = dict(os.environ)
 
     with (
@@ -1340,7 +1329,7 @@ def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
             "operate.services.service.create_ssl_certificate",
             return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
         ),
-        pytest.raises(type(in_process), match=re.escape(str(in_process))),
+        pytest.raises(NotValidKeysFile, match="Key file incorrectly formatted."),
     ):
         Deployment.new(path=service.path).build(keys_manager=keys_manager)
 

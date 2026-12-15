@@ -873,11 +873,9 @@ def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path
 
     def fake_download(hash_id: str, target_dir: Path) -> str:
         """Create fake service package structure."""
-        # Create minimal service package structure
         package_dir = target_dir / "service_package"
         package_dir.mkdir(parents=True, exist_ok=True)
 
-        # Create aea-config.yaml
         aea_config = package_dir / "aea-config.yaml"
         aea_config.write_text(
             "agent_name: test_agent\n"
@@ -887,7 +885,6 @@ def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path
             "license: Apache-2.0\n"
         )
 
-        # Create service.yaml
         service_config = package_dir / "service.yaml"
         service_config.write_text(
             "name: test_service\n"

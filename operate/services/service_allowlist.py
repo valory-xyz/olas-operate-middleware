@@ -173,6 +173,8 @@ def _expected_fixed_value(spec: FixedEnv, home_chain: t.Any) -> t.Optional[str]:
     """The fixed value a variable must keep; `None` when none is listed for `home_chain`."""
     if "value" in spec:
         return t.cast(FixedValueEnv, spec)["value"]
+    if not isinstance(home_chain, str):
+        return None
     return t.cast(FixedByChainEnv, spec)["value_by_chain"].get(home_chain)
 
 
@@ -263,7 +265,7 @@ class ServiceAllowlist:
         )
 
     def check_update(self, template: t.Dict, service: "Service") -> None:
-        """Raise unless an update moves only to a listed package, keeps its release, and keeps its env rules."""
+        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules."""
         resulting_hash = template.get("hash", service.hash)
         hash_changed = resulting_hash != service.hash
         entry = self.entry(resulting_hash)

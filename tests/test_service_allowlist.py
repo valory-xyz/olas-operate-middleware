@@ -704,6 +704,32 @@ class TestUpdate:
                 service,
             )
 
+    def test_env_refuses_per_chain_value_without_a_chain_name(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A home chain that is not a string has no listed per-chain value, on create and update."""
+        template = {
+            "hash": CONNECT_HASH,
+            "agent_release": CONNECT_RELEASE,
+            "home_chain": [],
+            "env_variables": {
+                "FUND_REQUIREMENTS": _var("fixed", CONNECT_FUND_REQUIREMENTS["polygon"])
+            },
+        }
+        service = _stored_service(
+            service_hash=CONNECT_HASH,
+            agent_release=CONNECT_RELEASE,
+            env_variables={},
+            home_chain="polygon",
+        )
+
+        with pytest.raises(EnvVariableNotAllowedError, match="no listed value"):
+            allowlist.check_create(template)
+        with pytest.raises(EnvVariableNotAllowedError, match="no listed value"):
+            allowlist.check_update(
+                {k: template[k] for k in ("home_chain", "env_variables")}, service
+            )
+
     def test_update_keeps_stored_release_when_none_is_sent(
         self, allowlist: ServiceAllowlist
     ) -> None:
