@@ -415,8 +415,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
 
         if creates_safe:
-            # The resolver reads every Safe's owners over RPC, so it runs
-            # unlocked; a conflict is still reported before its refusal.
+            # Conflicts first, then resolve unlocked: it reads Safe owners over RPC.
             with self._locked():
                 self._replaceable_run()
             # Stored resolved, so the Safe step can tell if the linked one changed.

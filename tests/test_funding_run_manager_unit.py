@@ -799,6 +799,27 @@ class TestBackupOwner:
 
         assert lock_free == [True]
 
+    def test_create_run_rechecks_conflicts_after_resolving(
+        self, tmp_path: Path
+    ) -> None:
+        """A deposit landing while the backup owner resolves still keeps the waiting run."""
+        env = Env(tmp_path)
+        waiting = _deposit_run(env)
+
+        def _resolve(owner: t.Optional[str]) -> t.Optional[str]:
+            env.balances[(Chain.BASE, BASE_USDC)] = 1
+            return owner
+
+        env.wallet.resolve_new_safe_backup_owner.side_effect = _resolve
+
+        with pytest.raises(FundingRunConflictError, match="received a deposit"):
+            _deposit_run(env, source_token=NATIVE)
+
+        active = env.manager.active_run()
+        assert active is not None
+        assert active.id == waiting.id
+        assert active.status == FundingRunStatus.AWAITING_DEPOSIT
+
     def test_backup_owner_linked_mid_run_through_the_real_wallet(
         self, tmp_path: Path
     ) -> None:
