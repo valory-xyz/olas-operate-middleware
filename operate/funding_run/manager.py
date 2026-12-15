@@ -403,9 +403,13 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 service_config_id
             ):
                 raise FundingRunError("Invalid 'service_config_id'.")
-        creates_safe = (
-            run_mode != FundingRunMode.SIGNER_GAS
-            and destination not in self._wallet().safes
+        # A deposit with nothing to add completes without a Safe step.
+        creates_safe = destination not in self._wallet().safes and (
+            run_mode == FundingRunMode.ONBOARD
+            or (
+                run_mode == FundingRunMode.DEPOSIT
+                and any(self._deposit_targets(destination, deposit_amounts).values())
+            )
         )
         if (
             not creates_safe

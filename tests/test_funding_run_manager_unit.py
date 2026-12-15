@@ -459,6 +459,39 @@ class TestBackupOwner:
     """The backup owner a run's Safe gets, at creation and at the Safe step."""
 
     @pytest.mark.parametrize(
+        "amounts",
+        [
+            pytest.param({POLYGON_OLAS: 0}, id="one_token"),
+            pytest.param({POLYGON_OLAS: 0, POLYGON_PUSD: 0}, id="two_tokens"),
+        ],
+    )
+    def test_deposit_with_nothing_to_add_resolves_no_backup_owner(
+        self, tmp_path: Path, amounts: t.Dict[str, int]
+    ) -> None:
+        """A deposit run with only zero amounts completes with no Safe and no backup owner."""
+        env = Env(tmp_path)
+        env.wallet.resolve_new_safe_backup_owner.side_effect = (
+            BackupOwnerNotLinkedError("x")
+        )
+
+        run = _deposit_run(env, amounts=amounts)
+
+        assert run.status == FundingRunStatus.COMPLETED
+        assert run.steps == []
+        assert run.backup_owner is None
+        env.wallet.resolve_new_safe_backup_owner.assert_not_called()
+
+    def test_deposit_with_an_amount_resolves_the_backup_owner(
+        self, tmp_path: Path
+    ) -> None:
+        """A deposit run with an amount to add on a chain with no Safe resolves its owner."""
+        env = Env(tmp_path)
+
+        _deposit_run(env, amounts={POLYGON_OLAS: 0, POLYGON_PUSD: 10})
+
+        env.wallet.resolve_new_safe_backup_owner.assert_called_once_with(None)
+
+    @pytest.mark.parametrize(
         "error",
         [
             pytest.param(BackupOwnerNotLinkedError("x"), id="not_linked"),
