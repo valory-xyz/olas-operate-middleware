@@ -384,9 +384,8 @@ def test_operate_app_provides_what_the_checks_read() -> None:
 
     declared = {n for n, m in vars(Operate).items() if isinstance(m, property)}
     assert declared == {"password", "user_account"}
-    for name, member in vars(Operate).items():
-        if isinstance(member, property):
-            assert isinstance(getattr(OperateApp, name), property), name
+    for name in declared:
+        assert isinstance(getattr(OperateApp, name), property), name
     assert list(inspect.signature(UserAccount.is_valid).parameters) == list(
         inspect.signature(Account.is_valid).parameters
     )
