@@ -6038,6 +6038,19 @@ class TestProviderExternalExecution:
             provider.record_external_execution(req, "0x" + "1" * 64)
 
 
+# Relay's reply to a rate-limited POST /quote, as the CI integration run logged it.
+RELAY_RATE_LIMITED_RESPONSE = {
+    "message": (
+        "You reached the rate limit for quotes without an API key. Relay throttles "
+        "POST /quote and POST /quote/v2 requests without an API key from December "
+        "11, 2026. Migrate to POST /quote/v3 with an API key or access token."
+    ),
+    "errorCode": "RATE_LIMITED",
+    "successor": "https://api.relay.link/quote/v3",
+    "migrationGuide": "https://docs.relay.link/references/api/api_guides/migrating-to-quote-v3",
+}
+
+
 class TestSkipIfRelayRateLimited:
     """``skip_if_relay_rate_limited`` skips only on Relay's ``RATE_LIMITED`` answer."""
 
@@ -6045,7 +6058,7 @@ class TestSkipIfRelayRateLimited:
         """A quote Relay refused with ``RATE_LIMITED`` skips the test."""
         req = _make_request()
         req.quote_data = _make_quote_data(
-            eta=None, provider_data={"response": {"errorCode": "RATE_LIMITED"}}
+            eta=None, provider_data={"response": RELAY_RATE_LIMITED_RESPONSE}
         )
         with pytest.raises(pytest.skip.Exception):
             skip_if_relay_rate_limited(_make_request(), req)
@@ -6055,7 +6068,12 @@ class TestSkipIfRelayRateLimited:
         [
             None,
             {"response": None},
-            {"response": {"errorCode": "NO_SWAP_ROUTES_FOUND"}},
+            {
+                "response": {
+                    **RELAY_RATE_LIMITED_RESPONSE,
+                    "errorCode": "NO_SWAP_ROUTES_FOUND",
+                }
+            },
             {"response": {"details": {}}},
         ],
     )
@@ -6063,4 +6081,7 @@ class TestSkipIfRelayRateLimited:
         """Any other quote, or none, leaves the test running."""
         req = _make_request()
         req.quote_data = _make_quote_data(provider_data=provider_data)
-        skip_if_relay_rate_limited(req, _make_request())
+        try:
+            skip_if_relay_rate_limited(req, _make_request())
+        except pytest.skip.Exception:
+            pytest.fail("Skipped a quote Relay did not rate-limit.")
