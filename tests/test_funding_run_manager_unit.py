@@ -94,7 +94,7 @@ from operate.wallet.gas_abstraction import (
     RECEIPT_TIMEOUT,
     UserOperationReverted,
 )
-from operate.wallet.master import CreateSafeStatus
+from operate.wallet.master import CreateSafeStatus, EthereumMasterWallet
 
 MODULE = "operate.funding_run.manager"
 EOA = "0x" + "a" * 40
@@ -768,6 +768,85 @@ class TestBackupOwner:
             "step_id": STEP_SAFE,
             "message": MESSAGE_TRANSFER_FAILED,
         }
+
+    def test_create_run_resolves_backup_owner_without_the_lock(
+        self, tmp_path: Path
+    ) -> None:
+        """Safe owners are read over RPC with the run lock free for other calls."""
+        env = Env(tmp_path)
+        lock_free = []
+
+        def _resolve(owner: t.Optional[str]) -> t.Optional[str]:
+            # Another thread, since the lock is reentrant for this one.
+            def _try_lock() -> None:
+                acquired = (
+                    env.manager._lock.acquire(  # pylint: disable=protected-access
+                        blocking=False
+                    )
+                )
+                if acquired:
+                    env.manager._lock.release()  # pylint: disable=protected-access
+                lock_free.append(acquired)
+
+            thread = threading.Thread(target=_try_lock)
+            thread.start()
+            thread.join()
+            return owner
+
+        env.wallet.resolve_new_safe_backup_owner.side_effect = _resolve
+
+        _safe_only_run(env)
+
+        assert lock_free == [True]
+
+    def test_backup_owner_linked_mid_run_through_the_real_wallet(
+        self, tmp_path: Path
+    ) -> None:
+        """With the real resolver: linking another owner fails the Safe step, retry uses it."""
+        env = Env(tmp_path)
+        wallet = EthereumMasterWallet(
+            path=tmp_path / "wallets", address=EOA, safes={}, safe_chains=[]
+        )
+        wallet.canonical_backup_owner = RUN_OWNER
+        env.wallet = t.cast(t.Any, wallet)
+        env.manager.wallet_manager.load.return_value = wallet
+        env.funding_manager.destination_targets.return_value = DestinationTargets(
+            {}, {}
+        )
+
+        def _create_safe(chain: Chain, backup_owner: str) -> str:
+            wallet.safes[chain] = SAFE
+            return "0x" + "5" * 64
+
+        with (
+            patch.object(wallet, "ledger_api", return_value=MagicMock()),
+            patch.object(wallet, "store"),
+            patch.object(wallet, "create_safe", side_effect=_create_safe) as create,
+            patch(
+                "operate.wallet.master.get_assets_balances",
+                side_effect=lambda **kw: {a: {} for a in kw["addresses"]},
+            ),
+        ):
+            run = env.manager.create_run(
+                mode="onboard",
+                source_chain="base",
+                source_token=BASE_USDC,
+                destination_chain="polygon",
+                service_config_id="sc-1",
+            )
+            assert run.backup_owner == RUN_OWNER
+            wallet.canonical_backup_owner = LINKED
+
+            run = env.tick_until(run, FundingRunStatus.FAILED)
+            assert run.error is not None
+            assert run.error["error_code"] == "BACKUP_OWNER_CHANGED"
+            create.assert_not_called()
+
+            run = env.manager.retry(run.id)
+            assert run.backup_owner == LINKED
+            env.tick_until(run, FundingRunStatus.COMPLETED)
+
+        create.assert_called_once_with(chain=Chain.POLYGON, backup_owner=LINKED)
 
 
 # ---------------------------------------------------------------------------

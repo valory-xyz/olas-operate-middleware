@@ -414,24 +414,18 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         ):
             raise FundingRunError(f"Invalid backup_owner {backup_owner}.")
 
-        with self._locked():
-            current = self.active_run()
-            if current and current.status in (
-                FundingRunStatus.PROCESSING,
-                FundingRunStatus.FAILED,
-            ):
-                raise FundingRunConflictError(
-                    f"Funding run {current.id} is {current.status}."
-                )
-            if current:
-                self._require_no_deposit(current)
+        if creates_safe:
+            # The resolver reads every Safe's owners over RPC, so it runs
+            # unlocked; a conflict is still reported before its refusal.
+            with self._locked():
+                self._replaceable_run()
             # Stored resolved, so the Safe step can tell if the linked one changed.
-            backup_owner = (
-                self._wallet().resolve_new_safe_backup_owner(backup_owner)
-                if creates_safe
-                else None
-            )
+            backup_owner = self._wallet().resolve_new_safe_backup_owner(backup_owner)
+        else:
+            backup_owner = None
 
+        with self._locked():
+            current = self._replaceable_run()
             gross, net, netted = self._targets(
                 run_mode, destination, service_config_id, deposit_amounts
             )
@@ -669,6 +663,20 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 # The source leg may have delegated the Master EOA.
                 self._queue_clear(run)
             return run
+
+    def _replaceable_run(self) -> t.Optional[FundingRun]:
+        """The active run a new one may replace; raise if it may not."""
+        current = self.active_run()
+        if current and current.status in (
+            FundingRunStatus.PROCESSING,
+            FundingRunStatus.FAILED,
+        ):
+            raise FundingRunConflictError(
+                f"Funding run {current.id} is {current.status}."
+            )
+        if current:
+            self._require_no_deposit(current)
+        return current
 
     def _require_no_deposit(self, run: FundingRun) -> None:
         """Refuse to drop a waiting run that received a deposit, read live."""
