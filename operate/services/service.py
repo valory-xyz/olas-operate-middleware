@@ -175,18 +175,26 @@ def download_verified(
             raise PackageFilesOutsideCidError(
                 f"Downloaded package {hash_id} holds files its CID does not cover."
             )
-        target_path = target_dir / package_temp_path.name
-        if target_path.exists():
-            shutil.rmtree(target_path)
-        shutil.move(package_temp_path, target_path)
-    if (
-        replaces is not None
-        and replaces.parent.resolve() == target_dir.resolve()
-        and replaces.resolve() != target_path.resolve()
-        and replaces.is_dir()
-    ):
-        shutil.rmtree(replaces)
-    return target_path
+        # Normalise and confine to `target_dir`, as `ServiceManager.exists` does.
+        root = os.path.join(os.path.abspath(target_dir), "")
+        target = os.path.abspath(os.path.join(root, package_temp_path.name))
+        if not target.startswith(root) or target == root:
+            raise PackageFilesOutsideCidError(
+                f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
+            )
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        shutil.move(package_temp_path, target)
+    if replaces is not None:
+        old = os.path.abspath(replaces)
+        if (
+            old.startswith(root)
+            and os.path.dirname(old) == root.rstrip(os.sep)
+            and old != target
+            and os.path.isdir(old)
+        ):
+            shutil.rmtree(old)
+    return Path(target)
 
 
 def mkdirs(build_dir: Path) -> None:

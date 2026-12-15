@@ -175,6 +175,31 @@ def test_download_keeps_replaced_package_on_mismatch(
     assert [p.name for p in tmp_path.iterdir()] == ["old_package"]
 
 
+def test_download_refuses_a_package_named_outside_target_dir(tmp_path: Path) -> None:
+    """A download whose name resolves outside `target_dir` is refused and nothing is moved."""
+    target_dir = tmp_path / "service"
+
+    def _serve_parent(hash_id: str, target_dir: t.Union[str, Path]) -> str:
+        del hash_id
+        return str(Path(target_dir) / "..")
+
+    with (
+        patch("operate.services.service.IPFSTool") as tool,
+        patch(
+            "operate.services.service.IPFSHashOnly.get",
+            return_value=TRADER_PEARL_CID,
+        ),
+    ):
+        tool.return_value.download.side_effect = _serve_parent
+        with pytest.raises(
+            PackageFilesOutsideCidError, match="not named as a directory"
+        ):
+            download_verified(TRADER_PEARL_CID, target_dir)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["service"]
+    assert not list(target_dir.iterdir())
+
+
 @pytest.mark.parametrize("outside", ["../elsewhere", "nested/old_package"])
 def test_download_removes_only_a_package_in_target_dir(
     tmp_path: Path, ipfs: t.Any, outside: str
