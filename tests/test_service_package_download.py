@@ -175,6 +175,20 @@ def test_download_keeps_replaced_package_on_mismatch(
     assert [p.name for p in tmp_path.iterdir()] == ["old_package"]
 
 
+@pytest.mark.parametrize("outside", ["../elsewhere", "nested/old_package"])
+def test_download_removes_only_a_package_in_target_dir(
+    tmp_path: Path, ipfs: t.Any, outside: str
+) -> None:
+    """A `replaces` that is not a direct child of `target_dir` is left in place."""
+    target_dir = tmp_path / "service"
+    replaced = (target_dir / outside).resolve()
+    replaced.mkdir(parents=True)
+
+    download_verified(TRADER_PEARL_CID, target_dir, replaces=target_dir / outside)
+
+    assert replaced.is_dir()
+
+
 @pytest.mark.parametrize("hash_id", ["", "../escape", "bafy/../x", "bafy\\x"])
 def test_download_refuses_non_cid_hash(
     tmp_path: Path, ipfs: t.Any, hash_id: str

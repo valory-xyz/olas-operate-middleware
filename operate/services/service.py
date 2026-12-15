@@ -158,7 +158,7 @@ def _has_files_outside_cid(path: Path) -> bool:
 def download_verified(
     hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
 ) -> Path:
-    """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces`."""
+    """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces` (a package directory in `target_dir`)."""
     if not PACKAGE_CID.fullmatch(hash_id):
         raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -179,7 +179,12 @@ def download_verified(
         if target_path.exists():
             shutil.rmtree(target_path)
         shutil.move(package_temp_path, target_path)
-    if replaces is not None and replaces != target_path and replaces.is_dir():
+    if (
+        replaces is not None
+        and replaces.parent.resolve() == target_dir.resolve()
+        and replaces.resolve() != target_path.resolve()
+        and replaces.is_dir()
+    ):
         shutil.rmtree(replaces)
     return target_path
 
