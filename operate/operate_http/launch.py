@@ -154,20 +154,17 @@ class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
 
 
 def _empty_body_as_object(receive: Receive) -> Receive:
-    """``receive`` with an empty body replaced by ``{}``."""
-    first = True
+    """``receive`` with an empty body, however many messages carry it, replaced by ``{}``."""
+    has_body = False
 
     async def _receive() -> Message:
-        nonlocal first
+        nonlocal has_body
         message = await receive()
-        if (
-            first
-            and message["type"] == "http.request"
-            and not message.get("body")
-            and not message.get("more_body", False)
-        ):
+        if message["type"] != "http.request":
+            return message
+        has_body = has_body or bool(message.get("body"))
+        if not has_body and not message.get("more_body", False):
             message = {**message, "body": b"{}"}
-        first = False
         return message
 
     return _receive

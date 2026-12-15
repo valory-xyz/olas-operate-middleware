@@ -485,16 +485,18 @@ def test_json_write_body_is_passed_on() -> None:
 
 
 @pytest.mark.parametrize(
-    "chunks",
+    ("chunks", "expected"),
     [
-        [(b"", True), (b"[1]", False)],
-        [(b'{"a":1}', True), (b"", False)],
+        ([(b"", True), (b"[1]", False)], [b"", b"[1]"]),
+        ([(b'{"a":1}', True), (b"", False)], [b'{"a":1}', b""]),
+        ([(b"", True), (b"", False)], [b"", b"{}"]),
+        ([(b"{", True), (b"}", False)], [b"{", b"}"]),
     ],
 )
-async def test_chunked_body_is_passed_on_unchanged(
-    chunks: t.List[t.Tuple[bytes, bool]],
+async def test_chunked_body_reads_empty_as_an_object(
+    chunks: t.List[t.Tuple[bytes, bool]], expected: t.List[bytes]
 ) -> None:
-    """A body sent in chunks is passed on as it arrives."""
+    """A chunked body is passed on as it arrives; one with no bytes at all ends as ``{}``."""
     messages = [
         {"type": "http.request", "body": body, "more_body": more}
         for body, more in chunks
@@ -513,7 +515,7 @@ async def test_chunked_body_is_passed_on_unchanged(
     await JsonWritesMiddleware(inner)(
         scope, AsyncMock(side_effect=messages), AsyncMock()
     )
-    assert [message["body"] for message in received] == [body for body, _ in chunks]
+    assert [message["body"] for message in received] == expected
 
 
 # ── Stopping a previous instance ──────────────────────────────────────────────
