@@ -31,16 +31,23 @@ from starlette.responses import JSONResponse
 from operate.constants import MSG_INVALID_PASSWORD
 
 
-class _Account(t.Protocol):  # pylint: disable=too-few-public-methods
+class Account(t.Protocol):  # pylint: disable=too-few-public-methods
+    """What the checks read from ``UserAccount``."""
+
     def is_valid(self, password: str) -> bool:
         """Whether ``password`` is the account's password."""
 
 
-class _Operate(t.Protocol):  # pylint: disable=too-few-public-methods
+class Operate(t.Protocol):
     """What the checks read from ``OperateApp``."""
 
-    password: t.Optional[str]
-    user_account: t.Optional[_Account]
+    @property
+    def password(self) -> t.Optional[str]:
+        """The password given at login, if logged in."""
+
+    @property
+    def user_account(self) -> t.Optional[Account]:
+        """The account, if one exists."""
 
 
 USER_NOT_LOGGED_IN_ERROR = JSONResponse(
@@ -79,7 +86,7 @@ class RouteCheckFailed(Exception):
         self.response = response
 
 
-def _operate(request: Request) -> _Operate:
+def _operate(request: Request) -> Operate:
     """The ``OperateApp`` that ``create_app`` attached to the app."""
     return request.app.state.operate
 

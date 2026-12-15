@@ -574,6 +574,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     launch: LaunchConfig,
 ) -> FastAPI:
     """Create FastAPI object."""
+    if not launch["token"]:
+        raise ValueError("The launch token is empty.")
     HEALTH_CHECKER_OFF = os.environ.get("HEALTH_CHECKER_OFF", "0") == "1"
     number_of_fails = int(
         os.environ.get(
@@ -591,9 +593,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     health_checker = HealthChecker(
         operate.service_manager(), number_of_fails=number_of_fails, logger=logger
     )
-    kill_endpoint = uuid.uuid4().hex
+    kill_route_id = uuid.uuid4().hex
+    kill_endpoint = kill_route(kill_route_id)
     (operate._path / KILL_FILE).write_text(  # pylint: disable=protected-access
-        kill_endpoint
+        kill_route_id
     )
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
 
@@ -773,7 +776,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     app.add_middleware(
         LaunchTokenMiddleware,
         token=launch["token"],
-        token_free_path=kill_route(kill_endpoint),
+        token_free_path=kill_endpoint,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -795,7 +798,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return response
 
     @app.get(
-        kill_route(kill_endpoint),
+        kill_endpoint,
         dependencies=declares(
             RouteCheck.PUBLIC,
             reason="its path is the secret in the kill file",
