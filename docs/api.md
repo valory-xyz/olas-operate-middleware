@@ -979,7 +979,7 @@ The endpoint automatically skips Safe creation if one already exists for the cha
 | none | a backup owner of any existing Master Safe | that one |
 | none | any other | `400` `BACKUP_OWNER_NOT_LINKED` |
 | none | none | the backup owner every existing Master Safe shares; `400` `BACKUP_OWNER_NOT_LINKED` if they differ, one has none, or there are no Safes |
-| none | any, but an existing Safe's owners cannot be read | `503` `BACKUP_OWNER_CHECK_FAILED`; nothing is created |
+| none | any, but an existing Safe's owners cannot be read, or read as none | `503` `BACKUP_OWNER_CHECK_FAILED`; nothing is created |
 
 A sent or linked backup owner that is not an address, or is the Master EOA, is `400` `BACKUP_OWNER_INVALID`. A refusal is returned before any transaction.
 
@@ -1112,14 +1112,14 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 ```json
 {
-  "error": "The backup wallet must be the one linked to this account.",
+  "error": "This backup wallet can't be used for a new Pearl Safe.",
   "error_code": "BACKUP_OWNER_NOT_LINKED"
 }
 ```
 
 | `error_code` | Status | `error` |
 |---|---|---|
-| `BACKUP_OWNER_NOT_LINKED` | `400` | `"The backup wallet must be the one linked to this account."` |
+| `BACKUP_OWNER_NOT_LINKED` | `400` | `"This backup wallet can't be used for a new Pearl Safe."` |
 | `BACKUP_OWNER_INVALID` | `400` | `"The backup wallet address is not valid."` |
 | `BACKUP_OWNER_CHECK_FAILED` | `503` | `"Couldn't check the backup wallet. Please try again."` — retryable |
 
@@ -1236,8 +1236,8 @@ Update safe settings, such as backup owner. Omitting `backup_owner` removes the 
 When `chain` is `"all"` the call sets the **canonical backup owner** across every chain
 where the Master Safe exists. `password` is required.
 
-With no Master Safe yet, it only stores `backup_owner`, checksummed. An address that is not
-valid, or is the Master EOA, is refused and nothing is stored:
+`backup_owner` is stored checksummed; with no Master Safe yet, that is all the call does. An
+address that is not valid, or is the Master EOA, is refused and nothing is stored or sent:
 
 ```json
 {

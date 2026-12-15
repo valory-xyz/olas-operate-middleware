@@ -126,7 +126,7 @@ class BackupOwnerNotLinkedError(BackupOwnerError):
     """The backup owner is neither the linked one nor allowed without one."""
 
     error_code = "BACKUP_OWNER_NOT_LINKED"
-    public_message = "The backup wallet must be the one linked to this account."
+    public_message = "This backup wallet can't be used for a new Pearl Safe."
 
 
 class BackupOwnerCheckFailedError(BackupOwnerError):
