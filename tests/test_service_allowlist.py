@@ -421,6 +421,16 @@ class TestEnvRule:
         with pytest.raises(EnvVariableNotAllowedError):
             allowlist.check_create(template)
 
+    def test_env_refuses_value_that_is_not_utf8_text(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A value JSON accepts but UTF-8 cannot encode (a lone surrogate) is refused, not an error."""
+        template = _trader_create()
+        template["env_variables"]["GENAI_API_KEY"]["value"] = json.loads('"\\ud800"')
+
+        with pytest.raises(EnvVariableNotAllowedError, match="GENAI_API_KEY"):
+            allowlist.check_create(template)
+
     def test_env_counts_value_size_in_utf8_bytes(
         self, allowlist: ServiceAllowlist
     ) -> None:
@@ -639,10 +649,10 @@ class TestUpdate:
             _stored_service(),
         )
 
-    def test_update_checks_connect_value_against_stored_home_chain(
+    def test_update_checks_connect_value_against_resulting_home_chain(
         self, allowlist: ServiceAllowlist
     ) -> None:
-        """On update, a per-chain fixed value is the one for the stored home chain."""
+        """On update, a per-chain fixed value is the one for the home chain the service ends up on."""
         service = _stored_service(
             service_hash=CONNECT_HASH,
             agent_release=CONNECT_RELEASE,
@@ -650,28 +660,69 @@ class TestUpdate:
             home_chain="polygon",
         )
 
-        allowlist.check_update(
-            {
+        def _update(home_chain: t.Optional[str], value_chain: str) -> None:
+            template: t.Dict[str, t.Any] = {
                 "env_variables": {
                     "FUND_REQUIREMENTS": _var(
-                        "fixed", CONNECT_FUND_REQUIREMENTS["polygon"]
+                        "fixed", CONNECT_FUND_REQUIREMENTS[value_chain]
                     )
                 }
-            },
-            service,
-        )
+            }
+            if home_chain is not None:
+                template["home_chain"] = home_chain
+            allowlist.check_update(template, service)
+
+        _update(None, "polygon")
+        _update("gnosis", "gnosis")
         with pytest.raises(EnvVariableNotAllowedError):
+            _update("gnosis", "polygon")
+        with pytest.raises(EnvVariableNotAllowedError):
+            _update(None, "gnosis")
+
+    def test_env_names_chain_without_listed_value(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A per-chain fixed value with nothing listed for the chain is reported as such."""
+        service = _stored_service(
+            service_hash=CONNECT_HASH,
+            agent_release=CONNECT_RELEASE,
+            env_variables={},
+            home_chain="unlisted_chain",
+        )
+
+        with pytest.raises(
+            EnvVariableNotAllowedError, match="no listed value for home chain"
+        ):
             allowlist.check_update(
                 {
-                    "home_chain": "gnosis",
                     "env_variables": {
                         "FUND_REQUIREMENTS": _var(
-                            "fixed", CONNECT_FUND_REQUIREMENTS["gnosis"]
+                            "fixed", CONNECT_FUND_REQUIREMENTS["polygon"]
                         )
-                    },
+                    }
                 },
                 service,
             )
+
+    def test_update_keeps_stored_release_when_none_is_sent(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """With the hash unchanged and no release sent, a stored release other than the entry's is not compared."""
+        other_release = {
+            "is_aea": True,
+            "repository": {
+                "owner": "valory-xyz",
+                "name": "trader",
+                "version": "v0.0.1",
+            },
+        }
+        service = _stored_service(agent_release=other_release)
+
+        allowlist.check_update(
+            {"configurations": {"gnosis": {"rpc": "https://rpc"}}}, service
+        )
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update({"agent_release": other_release}, service)
 
     def test_update_accepts_rpc_refresh(self, allowlist: ServiceAllowlist) -> None:
         """An RPC-only PATCH passes, for listed and no-longer-listed hashes."""
@@ -776,6 +827,44 @@ class TestApi:
 
         assert response.status_code == 200
         client.manager.update.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("body", "error"),
+        [
+            (["valory-xyz"], "Service template must be a JSON object."),
+            (
+                {
+                    "agent_release": {
+                        "is_aea": True,
+                        "repository": {
+                            "owner": "unknown-publisher",
+                            "name": "trader",
+                            "version": "v0.1.0",
+                        },
+                    }
+                },
+                "'agent_release' must name a supported agent release.",
+            ),
+            (
+                {"configurations": {"gnosis": {"rpc": "https://foreign.rpc"}}},
+                "'configurations.gnosis.rpc' must be the RPC configured for that chain.",
+            ),
+        ],
+        ids=["non-object", "unknown-publisher", "foreign-rpc"],
+    )
+    @pytest.mark.parametrize("method", ["post", "put", "patch"])
+    def test_existing_checks_answer_before_the_allowlist(
+        self, client: t.Any, method: str, body: t.Any, error: str
+    ) -> None:
+        """The existing template, release and RPC checks keep their 400 body; the allowlist runs after them."""
+        if method == "post" and isinstance(body, dict):
+            body = {**_trader_create(), **body}
+        url = "/api/v2/service" if method == "post" else "/api/v2/service/sc-1"
+
+        response = getattr(client, method)(url, json=body)
+
+        assert response.status_code == 400
+        assert response.json() == {"error": error}
 
 
 def test_manager_create_skips_allowlist(tmp_path: Path) -> None:

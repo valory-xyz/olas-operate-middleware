@@ -1817,12 +1817,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
         return None
 
-    def _allowlist_error(check: t.Callable[[], None]) -> t.Optional[JSONResponse]:
+    def _allowlist_error(
+        check: t.Callable[[], None], service_config_id: t.Optional[str] = None
+    ) -> t.Optional[JSONResponse]:
         """Return a 400 response when an allowlist check refuses the request."""
         try:
             check()
         except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
-            logger.warning(f"Service request refused: {e}")
+            logger.warning(f"Service request refused ({service_config_id=}): {e}")
             return JSONResponse(
                 content={"error": str(e), **e.to_error_fields()},
                 status_code=HTTPStatus.BAD_REQUEST,
@@ -1964,7 +1966,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             or _allowlist_error(
                 lambda: service_allowlist.check_update(
                     template, manager.load(service_config_id=service_config_id)
-                )
+                ),
+                service_config_id=service_config_id,
             )
         )
         if error is not None:

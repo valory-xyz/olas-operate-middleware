@@ -23,7 +23,7 @@ import typing as t
 from pathlib import Path
 
 from pydantic import ConfigDict, TypeAdapter, ValidationError
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from operate.data import DATA_DIR
 from operate.exceptions import (
@@ -64,14 +64,22 @@ FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
 _STRICT = ConfigDict(extra="forbid", strict=True)
 
 
-class FixedEnv(TypedDict):
-    """A fixed env variable: one value, or one value per home chain."""
+class FixedValueEnv(TypedDict):
+    """A fixed env variable with one value."""
 
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
     provision_type: t.Literal["fixed"]
-    value: NotRequired[str]
-    value_by_chain: NotRequired[t.Dict[str, str]]
+    value: str
+
+
+class FixedByChainEnv(TypedDict):
+    """A fixed env variable with one value per home chain."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+
+    provision_type: t.Literal["fixed"]
+    value_by_chain: t.Dict[str, str]
 
 
 class OpenEnv(TypedDict):
@@ -82,8 +90,8 @@ class OpenEnv(TypedDict):
     provision_type: t.Literal["user", "computed"]
 
 
-class Repository(TypedDict):
-    """The repository of an agent release."""
+class ListedRepository(TypedDict):
+    """The repository of a listed agent release (`AgentReleaseRepo`, validated strictly)."""
 
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
@@ -92,16 +100,17 @@ class Repository(TypedDict):
     version: str
 
 
-class AgentRelease(TypedDict):
-    """The agent release paired with a service package."""
+class ListedAgentRelease(TypedDict):
+    """The agent release listed for a package (`AgentRelease`, validated strictly)."""
 
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
     is_aea: bool
-    repository: Repository
+    repository: ListedRepository
 
 
-EnvSpec = t.Dict[str, t.Union[FixedEnv, OpenEnv]]
+FixedEnv = t.Union[FixedValueEnv, FixedByChainEnv]
+EnvSpec = t.Dict[str, t.Union[FixedValueEnv, FixedByChainEnv, OpenEnv]]
 
 
 class AllowlistEntry(TypedDict):
@@ -110,7 +119,7 @@ class AllowlistEntry(TypedDict):
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
     hash: str
-    agent_release: AgentRelease
+    agent_release: ListedAgentRelease
     env_variables: EnvSpec
 
 
@@ -146,7 +155,7 @@ def _stored_env_spec(service: "Service") -> EnvSpec:
         provision_type = attributes.get("provision_type")
         if provision_type == ServiceEnvProvisionType.FIXED:
             spec[name] = t.cast(
-                FixedEnv,
+                FixedValueEnv,
                 {
                     "provision_type": ServiceEnvProvisionType.FIXED.value,
                     "value": attributes.get("value", ""),
@@ -161,9 +170,18 @@ def _stored_env_spec(service: "Service") -> EnvSpec:
 
 
 def _expected_fixed_value(spec: FixedEnv, home_chain: t.Any) -> t.Optional[str]:
+    """The fixed value a variable must keep; `None` when none is listed for `home_chain`."""
     if "value" in spec:
-        return spec["value"]
-    return spec.get("value_by_chain", {}).get(home_chain)
+        return t.cast(FixedValueEnv, spec)["value"]
+    return t.cast(FixedByChainEnv, spec)["value_by_chain"].get(home_chain)
+
+
+def _utf8_size(value: str) -> t.Optional[int]:
+    """The UTF-8 size of `value`; `None` when it is not valid text (e.g. a lone surrogate)."""
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
 
 
 def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) -> None:
@@ -185,14 +203,17 @@ def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) 
         value = attributes.get("value")
         if provision_type == ServiceEnvProvisionType.FIXED.value:
             expected = _expected_fixed_value(t.cast(FixedEnv, declared), home_chain)
-            if expected is None or value != expected:
+            if expected is None:
+                raise EnvVariableNotAllowedError(
+                    name, f"has no listed value for home chain {home_chain!r}"
+                )
+            if value != expected:
                 raise EnvVariableNotAllowedError(
                     name, "must keep the value the package declares"
                 )
-        elif (
-            not isinstance(value, str)
-            or len(value.encode("utf-8")) > ENV_VALUE_MAX_BYTES
-        ):
+            continue
+        size = _utf8_size(value) if isinstance(value, str) else None
+        if size is None or size > ENV_VALUE_MAX_BYTES:
             raise EnvVariableNotAllowedError(
                 name, f"must be a string of at most {ENV_VALUE_MAX_BYTES} bytes"
             )
@@ -220,15 +241,6 @@ class ServiceAllowlist:
             raise ServiceAllowlistError(
                 f"Invalid service allowlist at {path}: {e}"
             ) from e
-        for entry in data["services"]:
-            for name, spec in entry["env_variables"].items():
-                if spec["provision_type"] == ServiceEnvProvisionType.FIXED.value and (
-                    ("value" in spec) == ("value_by_chain" in spec)
-                ):
-                    raise ServiceAllowlistError(
-                        f"Env variable {name} of {entry['hash']} needs exactly one "
-                        "of 'value' and 'value_by_chain'."
-                    )
         return cls(data["services"])
 
     def entry(self, service_hash: t.Any) -> t.Optional[AllowlistEntry]:
@@ -242,7 +254,7 @@ class ServiceAllowlist:
         entry = self.entry(template.get("hash"))
         if entry is None or template.get("agent_release") != entry["agent_release"]:
             raise ServicePackageNotAllowedError(
-                "The service package and agent release must be a listed pair."
+                f"The service package {template.get('hash')} and its agent release must be a listed pair."
             )
         check_env_variables(
             template.get("env_variables", {}),
@@ -251,26 +263,30 @@ class ServiceAllowlist:
         )
 
     def check_update(self, template: t.Dict, service: "Service") -> None:
-        """Raise unless an update keeps the service on a listed package and its env rules."""
+        """Raise unless an update moves only to a listed package, keeps its release, and keeps its env rules."""
         resulting_hash = template.get("hash", service.hash)
+        hash_changed = resulting_hash != service.hash
         entry = self.entry(resulting_hash)
-        if resulting_hash != service.hash and entry is None:
+        if hash_changed and entry is None:
             raise ServicePackageNotAllowedError(
-                "The service package must be a listed package."
+                f"The service package {resulting_hash} must be a listed package."
             )
 
         expected_release = (
             entry["agent_release"] if entry is not None else service.agent_release
         )
-        hash_changed = resulting_hash != service.hash
         if ("agent_release" in template or hash_changed) and template.get(
             "agent_release", service.agent_release
         ) != expected_release:
             raise ServicePackageNotAllowedError(
-                "The agent release must be the one listed for the service package."
+                f"The agent release must be the one listed for the service package {resulting_hash}."
             )
 
         spec = (
             entry["env_variables"] if entry is not None else _stored_env_spec(service)
         )
-        check_env_variables(template.get("env_variables", {}), spec, service.home_chain)
+        check_env_variables(
+            template.get("env_variables", {}),
+            spec,
+            template.get("home_chain", service.home_chain),
+        )
