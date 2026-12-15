@@ -57,7 +57,7 @@ from operate.constants import ZERO_ADDRESS
 from operate.ledger.profiles import OLAS, USDC
 from operate.operate_types import Chain, ChainAmounts, LedgerType
 
-from tests.conftest import CASSETTE_WALLET_MNEMONIC
+from tests.conftest import CASSETTE_WALLET_MNEMONIC, skip_if_relay_rate_limited
 from tests.constants import OPERATE_TEST, RUNNING_IN_CI
 
 COINGECKO_PLATFORM_IDS = {
@@ -335,6 +335,9 @@ class TestBridgeManager:
             requests_params=params, force_update=False
         )
         timestamp2 = time.time()
+        bundle = bridge_manager.data.last_requested_bundle
+        assert bundle is not None, "Unexpected bundle."
+        skip_if_relay_rate_limited(*bundle.provider_requests)
         expected_brr = {
             "id": brr["id"],
             "balances": {
@@ -459,6 +462,7 @@ class TestBridgeManager:
 
         bundle = bridge_manager.data.last_requested_bundle
         assert bundle is not None, "Unexpected bundle."
+        skip_if_relay_rate_limited(*bundle.provider_requests)
 
         request = bundle.provider_requests[0]
         bridge = bridge_manager._providers[request.provider_id]
@@ -769,6 +773,9 @@ class TestBridgeManager:
         refill_requirements = bridge_manager.bridge_refill_requirements(
             requests_params=params, force_update=False
         )
+        bundle = bridge_manager.data.last_requested_bundle
+        assert bundle is not None, "Wrong bundle."
+        skip_if_relay_rate_limited(*bundle.provider_requests)
 
         for request_status in refill_requirements["bridge_request_status"]:
             if request_status["message"] == "no routes found":
@@ -792,8 +799,6 @@ class TestBridgeManager:
                 request_status["status"] == ProviderRequestStatus.QUOTE_DONE
             ), f"Wrong bundle for params\n{params}"
 
-        bundle = bridge_manager.data.last_requested_bundle
-        assert bundle is not None, "Wrong bundle."
         assert len(bundle.provider_requests) == 1, "Wrong bundle."
         request = bundle.provider_requests[0]
         bridge = bridge_manager._providers[request.provider_id]

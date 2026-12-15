@@ -55,6 +55,8 @@ from operate.constants import ZERO_ADDRESS
 from operate.exceptions import InsufficientFundsException
 from operate.operate_types import Chain
 
+from tests.conftest import skip_if_relay_rate_limited
+
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
@@ -6034,3 +6036,31 @@ class TestProviderExternalExecution:
 
         with pytest.raises(RuntimeError, match="Cannot record execution"):
             provider.record_external_execution(req, "0x" + "1" * 64)
+
+
+class TestSkipIfRelayRateLimited:
+    """``skip_if_relay_rate_limited`` skips only on Relay's ``RATE_LIMITED`` answer."""
+
+    def test_rate_limited_quote_skips(self) -> None:
+        """A quote Relay refused with ``RATE_LIMITED`` skips the test."""
+        req = _make_request()
+        req.quote_data = _make_quote_data(
+            eta=None, provider_data={"response": {"errorCode": "RATE_LIMITED"}}
+        )
+        with pytest.raises(pytest.skip.Exception):
+            skip_if_relay_rate_limited(_make_request(), req)
+
+    @pytest.mark.parametrize(
+        "provider_data",
+        [
+            None,
+            {"response": None},
+            {"response": {"errorCode": "NO_SWAP_ROUTES_FOUND"}},
+            {"response": {"details": {}}},
+        ],
+    )
+    def test_other_quotes_do_not_skip(self, provider_data: t.Optional[t.Dict]) -> None:
+        """Any other quote, or none, leaves the test running."""
+        req = _make_request()
+        req.quote_data = _make_quote_data(provider_data=provider_data)
+        skip_if_relay_rate_limited(req, _make_request())

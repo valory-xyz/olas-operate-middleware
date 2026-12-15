@@ -45,6 +45,7 @@ from fastapi.testclient import TestClient
 from web3 import Web3
 
 from operate.bridge.bridge_manager import BridgeManager
+from operate.bridge.providers.provider import ProviderRequest
 from operate.cli import OperateApp, create_app
 from operate.constants import AGENT_PERSISTENT_STORAGE_DIR, OPERATE, ZERO_ADDRESS
 from operate.data import DATA_DIR
@@ -194,6 +195,17 @@ def random_mnemonic(num_words: int = 12) -> str:
     w3.eth.account.enable_unaudited_hdwallet_features()
     _, mnemonic = w3.eth.account.create_with_mnemonic(num_words=num_words)
     return mnemonic
+
+
+def skip_if_relay_rate_limited(*provider_requests: ProviderRequest) -> None:
+    """Skip the test when Relay answered a live quote with ``RATE_LIMITED``."""
+    for provider_request in provider_requests:
+        quote_data = provider_request.quote_data
+        if quote_data is None:
+            continue
+        response = (quote_data.provider_data or {}).get("response") or {}
+        if response.get("errorCode") == "RATE_LIMITED":
+            pytest.skip(f"Relay rate-limited the quote: {quote_data.message}")
 
 
 def reencrypt_key(

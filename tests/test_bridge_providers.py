@@ -58,7 +58,7 @@ from operate.ledger.profiles import OLAS, USDC
 from operate.operate_types import Chain, ChainAmounts, LedgerType
 from operate.serialization import BigInt
 
-from tests.conftest import CASSETTE_WALLET_MNEMONIC
+from tests.conftest import CASSETTE_WALLET_MNEMONIC, skip_if_relay_rate_limited
 from tests.constants import OPERATE_TEST, RUNNING_IN_CI
 
 TRANSFER_TOPIC = Web3.keccak(text="Transfer(address,address,uint256)").to_0x_hex()
@@ -1050,6 +1050,7 @@ class TestProvider:
         for _ in range(2):
             timestamp = int(time.time())
             provider.quote(provider_request=provider_request)
+            skip_if_relay_rate_limited(provider_request)
             qd = provider_request.quote_data
             assert qd is not None, "Missing quote data."
             assert qd.eta is None, "Wrong quote data."
@@ -1272,6 +1273,7 @@ class TestProvider:
 
         for _ in range(2):
             provider.quote(provider_request=provider_request)
+            skip_if_relay_rate_limited(provider_request)
             assert provider_request.quote_data is not None, "Wrong request."
             assert provider_request.quote_data.eta is not None, "Wrong quote data."
             assert provider_request.quote_data.eta > 0, "Wrong quote data."
@@ -1606,6 +1608,7 @@ class TestRelayProviderUsdcRoutes:
 
         # Quote
         provider.quote(provider_request)
+        skip_if_relay_rate_limited(provider_request)
         assert provider_request.quote_data is not None
         assert provider_request.status == ProviderRequestStatus.QUOTE_DONE
         assert provider_request.quote_data.eta is not None
