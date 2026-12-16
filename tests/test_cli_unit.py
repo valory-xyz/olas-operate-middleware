@@ -30,13 +30,14 @@ import threading
 from contextlib import ExitStack, contextmanager
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterator, Optional
+from typing import Any, Awaitable, Callable, Iterator, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import psutil
 import pytest
 from aiohttp import web
 from starlette.testclient import TestClient
+from web3 import Web3
 
 from operate import __version__, cli, constants
 from operate.cli import (
@@ -48,6 +49,10 @@ from operate.cli import (
 from operate.constants import DEPLOYMENT_DIR, OPERATE, SERVICES_DIR, ZERO_ADDRESS
 from operate.exceptions import (
     AgentCouldNotEnableRecoveryModuleError,
+    BackupOwnerCheckFailedError,
+    BackupOwnerError,
+    BackupOwnerInvalidError,
+    BackupOwnerNotLinkedError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
@@ -64,7 +69,11 @@ from operate.services.deployment_runner import (
 )
 from operate.services.funding_manager import FundingInProgressError
 from operate.services.service import Deployment
-from operate.wallet.master import CreateSafeStatus, InsufficientFundsException
+from operate.wallet.master import (
+    CreateSafeStatus,
+    EthereumMasterWallet,
+    InsufficientFundsException,
+)
 from operate.wallet.wallet_recovery_manager import WalletRecoveryError
 
 from tests.test_deployment_runner_unit2 import _free_tcp_port, _spawn_listener
@@ -1154,6 +1163,43 @@ class TestCreateSafeRoute:
                 backup_owner="0xbackup",
                 initial_funds=expected_initial_funds,
             )
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (BackupOwnerNotLinkedError("detail"), HTTPStatus.BAD_REQUEST),
+            (BackupOwnerCheckFailedError("rpc detail"), HTTPStatus.SERVICE_UNAVAILABLE),
+            (BackupOwnerInvalidError("detail"), HTTPStatus.BAD_REQUEST),
+        ],
+    )
+    def test_backup_owner_refusal_carries_error_code(
+        self, error: BackupOwnerError, status: HTTPStatus
+    ) -> None:
+        """A refused backup owner returns its status, fixed text and error_code."""
+        m = self._setup()
+        m.wallet_manager.exists.return_value = True
+        wallet_mock = MagicMock()
+        wallet_mock.create_safe_and_transfer_excess.side_effect = error
+        m.wallet_manager.load.return_value = wallet_mock
+        stack, app, _, _ = _open_app(m)
+        with stack, patch("operate.cli.logger") as mock_logger:
+            with TestClient(app) as client:
+                resp = client.post(
+                    "/api/wallet/safe", json={"chain": "gnosis", "backup_owner": "0x1"}
+                )
+        assert resp.status_code == status
+        assert resp.json() == {
+            "error": error.public_message,
+            "error_code": error.error_code,
+        }
+        refusal_logs = [
+            c for c in mock_logger.method_calls if error.error_code in str(c)
+        ]
+        if status == HTTPStatus.BAD_REQUEST:
+            assert [c[0] for c in refusal_logs] == ["warning"]
+        else:
+            assert [c[0] for c in refusal_logs] == ["error"]
+            assert refusal_logs[0].kwargs["exc_info"] is error
 
 
 class TestUpdateSafeRoute:
@@ -3396,6 +3442,9 @@ def _make_mock_operate_with_wallet(
     wallet_mock.safes = safes if safes is not None else {Chain.GNOSIS: "0x" + "b" * 40}
     wallet_mock.safe_chains = safe_chains if safe_chains is not None else [Chain.GNOSIS]
     wallet_mock.address = EOA_ADDR
+    wallet_mock.checked_backup_owner.side_effect = (
+        lambda owner: EthereumMasterWallet.checked_backup_owner(wallet_mock, owner)
+    )
     wallet_mock.update_backup_owner.return_value = True
     wallet_mock.store = MagicMock()
 
@@ -3411,10 +3460,6 @@ class TestPutSafeAllChains:
         """Add (canonical not set) with the password succeeds."""
         m = _make_mock_operate_with_wallet()
         wallet_mock = m.wallet_manager.load.return_value
-        # Simulate checksum returning the same address
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
-        )
         wallet_mock.canonical_backup_owner = None  # not yet set
 
         stack, app, _, _ = _open_app(m)
@@ -3430,7 +3475,7 @@ class TestPutSafeAllChains:
                 )
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
-        assert body["canonical_backup_owner"] == BACKUP_ADDR
+        assert body["canonical_backup_owner"] == Web3.to_checksum_address(BACKUP_ADDR)
         assert "results" in body
         assert "all_succeeded" in body
 
@@ -3455,10 +3500,6 @@ class TestPutSafeAllChains:
         m = _make_mock_operate_with_wallet(
             canonical_backup_owner="0x" + "a" * 40  # different from BACKUP_ADDR
         )
-        wallet_mock = m.wallet_manager.load.return_value
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
-        )
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app, raise_server_exceptions=False) as c:
@@ -3473,10 +3514,6 @@ class TestPutSafeAllChains:
         """Update (canonical already set): wrong password returns 401."""
         m = _make_mock_operate_with_wallet(
             canonical_backup_owner="0x" + "a" * 40  # different from BACKUP_ADDR
-        )
-        wallet_mock = m.wallet_manager.load.return_value
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
         )
         m.user_account.is_valid.return_value = False
         stack, app, _, _ = _open_app(m)
@@ -3494,10 +3531,8 @@ class TestPutSafeAllChains:
 
     def test_put_safe_all_chains_already_linked(self) -> None:
         """chain='all' returns 400 when canonical already equals new address."""
-        m = _make_mock_operate_with_wallet(canonical_backup_owner=BACKUP_ADDR)
-        wallet_mock = m.wallet_manager.load.return_value
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
+        m = _make_mock_operate_with_wallet(
+            canonical_backup_owner=Web3.to_checksum_address(BACKUP_ADDR)
         )
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -3740,12 +3775,12 @@ class TestPutSafeAllChainsEdgeCases:
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "No Master EOA found" in resp.json()["error"]
 
-    def test_put_safe_all_chains_no_safes_skips_checksum(self) -> None:
-        """When wallet has no safes the raw backup_owner is used (line 1017)."""
-        m = _make_mock_operate_with_wallet(safes={})
+    @staticmethod
+    def _put_all(
+        backup_owner: str, safes: Optional[dict] = None
+    ) -> Tuple[Any, MagicMock]:
+        m = _make_mock_operate_with_wallet(safes=safes)
         wallet_mock = m.wallet_manager.load.return_value
-        wallet_mock.canonical_backup_owner = None
-
         stack, app, _, _ = _open_app(m)
         with stack:
             with TestClient(app, raise_server_exceptions=False) as c:
@@ -3753,23 +3788,53 @@ class TestPutSafeAllChainsEdgeCases:
                     "/api/wallet/safe",
                     json={
                         "chain": "all",
-                        "backup_owner": BACKUP_ADDR,
+                        "backup_owner": backup_owner,
                         "password": "pass",  # nosec
                     },
                 )
+        return resp, wallet_mock
+
+    def test_link_backup_owner_without_safes_stores_checksummed(self) -> None:
+        """With no Safes, a lowercase address is stored checksummed."""
+        resp, wallet_mock = self._put_all(BACKUP_ADDR, safes={})
+
         assert resp.status_code == HTTPStatus.OK
-        body = resp.json()
-        # canonical_backup_owner is the raw address (no checksum call needed)
-        assert body["canonical_backup_owner"] == BACKUP_ADDR
+        checksummed = Web3.to_checksum_address(BACKUP_ADDR)
+        assert resp.json()["canonical_backup_owner"] == checksummed
+        assert wallet_mock.canonical_backup_owner == checksummed
+        wallet_mock.store.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "safes",
+        [
+            pytest.param({}, id="without_safes"),
+            pytest.param(None, id="with_safes"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "backup_owner",
+        [
+            pytest.param("not-an-address", id="not_an_address"),
+            pytest.param(EOA_ADDR, id="master_eoa"),
+        ],
+    )
+    def test_link_backup_owner_refuses_invalid_address(
+        self, backup_owner: str, safes: Optional[dict]
+    ) -> None:
+        """An invalid address or the Master EOA is refused before any swap, unstored."""
+        resp, wallet_mock = self._put_all(backup_owner, safes=safes)
+
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        assert resp.json()["error_code"] == "BACKUP_OWNER_INVALID"
+        wallet_mock.update_backup_owner.assert_not_called()
+        assert wallet_mock.canonical_backup_owner is None
+        wallet_mock.store.assert_not_called()
 
     def test_put_safe_all_chains_update_backup_owner_exception(self) -> None:
         """Exception during update_backup_owner is captured in results (lines 1045-1053)."""
         m = _make_mock_operate_with_wallet()
         wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.canonical_backup_owner = None
-        wallet_mock.ledger_api.return_value.api.to_checksum_address.return_value = (
-            BACKUP_ADDR
-        )
         wallet_mock.update_backup_owner.side_effect = RuntimeError("tx failed")
 
         stack, app, _, _ = _open_app(m)

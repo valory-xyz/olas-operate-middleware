@@ -78,6 +78,8 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.exceptions import (
+    BackupOwnerError,
+    BackupOwnerInvalidError,
     EnvVariableNotAllowedError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
@@ -157,6 +159,7 @@ ACCOUNT_NOT_FOUND_ERROR = JSONResponse(
     content={"error": "User account not found."},
     status_code=HTTPStatus.NOT_FOUND,
 )
+MSG_INVALID_FUNDING_RUN = "Invalid funding run request."
 TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE = True
 
 logger = setup_logger(name="operate")
@@ -168,6 +171,14 @@ def service_not_found_error(service_config_id: str) -> JSONResponse:
         content={"error": f"Service {service_config_id} not found"},
         status_code=HTTPStatus.NOT_FOUND,
     )
+
+
+def _log_backup_owner_refusal(context: str, e: BackupOwnerError) -> None:
+    """Log a refused backup owner; an unreadable Safe is an error, with its traceback."""
+    if e.http_status == HTTPStatus.BAD_REQUEST:
+        logger.warning(f"{context} refused ({e.error_code}): {e}")
+    else:
+        logger.error(f"{context} failed ({e.error_code}): {e}", exc_info=e)
 
 
 async def forward_chat_to_agent(text: str, client_id: str) -> Response:
@@ -1176,15 +1187,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         transfer_excess_assets = (
             str(data.get("transfer_excess_assets", "false")).lower() == "true"
         )
-        result = wallet.create_safe_and_transfer_excess(
-            chain=chain,
-            backup_owner=data.get("backup_owner"),
-            initial_funds=(
-                None
-                if transfer_excess_assets
-                else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
-            ),
-        )
+        try:
+            result = wallet.create_safe_and_transfer_excess(
+                chain=chain,
+                backup_owner=data.get("backup_owner"),
+                initial_funds=(
+                    None
+                    if transfer_excess_assets
+                    else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
+                ),
+            )
+        except BackupOwnerError as e:
+            _log_backup_owner_refusal("POST /api/wallet/safe", e)
+            return JSONResponse(content=e.to_response_body(), status_code=e.http_status)
         return JSONResponse(content=result, status_code=HTTPStatus.OK)
 
     @app.put("/api/wallet/safe")
@@ -1233,13 +1248,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
             wallet = manager.load(ledger_type=LedgerType.ETHEREUM)
 
-            # Use web3 from any chain ledger api to checksum the address.
-            sample_chain = next(iter(wallet.safes)) if wallet.safes else None
-            if sample_chain is not None:
-                ledger_api = wallet.ledger_api(chain=sample_chain)
-                backup_owner = ledger_api.api.to_checksum_address(backup_owner_raw)
-            else:
-                backup_owner = backup_owner_raw
+            try:
+                backup_owner = wallet.checked_backup_owner(backup_owner_raw)
+            except BackupOwnerInvalidError as e:
+                _log_backup_owner_refusal("PUT /api/wallet/safe", e)
+                return JSONResponse(
+                    content=e.to_response_body(), status_code=e.http_status
+                )
 
             # Guard: trying to set the same address that is already canonical.
             if (
@@ -2324,8 +2339,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         The body carries a fixed message per status: exception text can
         embed provider or RPC detail, so it goes to the log only.
         """
+        if isinstance(e, BackupOwnerError):
+            _log_backup_owner_refusal("Funding run", e)
+            message = (
+                MSG_INVALID_FUNDING_RUN
+                if e.http_status == HTTPStatus.BAD_REQUEST
+                else e.public_message
+            )
+            return JSONResponse(
+                content={"error": message, "error_code": e.error_code},
+                status_code=e.http_status,
+            )
         for error_type, status, message in (
-            (FundingRunError, HTTPStatus.BAD_REQUEST, "Invalid funding run request."),
+            (FundingRunError, HTTPStatus.BAD_REQUEST, MSG_INVALID_FUNDING_RUN),
             (FundingRunNotFoundError, HTTPStatus.NOT_FOUND, "Funding run not found."),
             (
                 FundingRunConflictError,
@@ -2355,7 +2381,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         if operate.password is None:
             return USER_NOT_LOGGED_IN_ERROR
         invalid_request = JSONResponse(
-            content={"error": "Invalid funding run request."},
+            content={"error": MSG_INVALID_FUNDING_RUN},
             status_code=HTTPStatus.BAD_REQUEST,
         )
         try:
@@ -2413,7 +2439,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         service_config_ids = request.query_params.getlist("service_config_id")
         if not service_config_ids:
             return JSONResponse(
-                content={"error": "Invalid funding run request."},
+                content={"error": MSG_INVALID_FUNDING_RUN},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
 

@@ -970,6 +970,19 @@ Create or ensure a Gnosis Safe exists for the specified chain and fund it if nee
 
 The endpoint automatically skips Safe creation if one already exists for the chain. It will only perform transfers if additional funds are required (or if excess assets should be swept when `transfer_excess_assets` is enabled).
 
+**Backup owner of a new Safe.** Checked only when the chain has no Master Safe yet; an existing Safe ignores `backup_owner`. Addresses are compared checksummed.
+
+| Linked backup owner (`canonical_backup_owner`) | `backup_owner` sent | Result |
+|---|---|---|
+| set | none, or the linked one | the linked one |
+| set | any other | `400` `BACKUP_OWNER_NOT_LINKED` |
+| none | a backup owner of any existing Master Safe | that one |
+| none | any other | `400` `BACKUP_OWNER_NOT_LINKED` |
+| none | none | the backup owner every existing Master Safe shares; `400` `BACKUP_OWNER_NOT_LINKED` if they differ, one has none, or there are no Safes |
+| none | any, but an existing Safe's owners cannot be read, or read as none | `503` `BACKUP_OWNER_CHECK_FAILED`; nothing is created |
+
+A sent or linked backup owner that is not an address, or is the Master EOA, is `400` `BACKUP_OWNER_INVALID`. A refusal is returned before any transaction.
+
 **Important note on transactions:**  
 The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) for actions actually executed **during the current request**. If the Safe already exists and is sufficiently funded, no transactions are performed and the fields will be `null` / empty. The client is responsible for tracking transaction hashes across multiple calls if needed (e.g. for confirmation or monitoring).
 
@@ -1093,6 +1106,23 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 }
 ```
 
+**Response (Backup owner refused - 400 / 503):**
+
+`error` is fixed per `error_code`; the detail is logged, not returned.
+
+```json
+{
+  "error": "This backup wallet can't be used for a new Pearl Safe.",
+  "error_code": "BACKUP_OWNER_NOT_LINKED"
+}
+```
+
+| `error_code` | Status | `error` |
+|---|---|---|
+| `BACKUP_OWNER_NOT_LINKED` | `400` | `"This backup wallet can't be used for a new Pearl Safe."` |
+| `BACKUP_OWNER_INVALID` | `400` | `"The backup wallet address is not valid."` |
+| `BACKUP_OWNER_CHECK_FAILED` | `503` | `"Couldn't check the backup wallet. Please try again."` — retryable |
+
 **Response (No wallet - 404):**
 
 ```json
@@ -1205,6 +1235,17 @@ Update safe settings, such as backup owner. Omitting `backup_owner` removes the 
 
 When `chain` is `"all"` the call sets the **canonical backup owner** across every chain
 where the Master Safe exists. `password` is required.
+
+`backup_owner` is stored checksummed; with no Master Safe yet, that is all the call does. With
+`chain: "all"`, with or without Master Safes, an address that is not valid, or is the Master
+EOA, is refused with `400` `BACKUP_OWNER_INVALID`, and nothing is stored or sent:
+
+```json
+{
+  "error": "The backup wallet address is not valid.",
+  "error_code": "BACKUP_OWNER_INVALID"
+}
+```
 
 **Request Body:**
 
@@ -3122,7 +3163,7 @@ Create a run, or replace a run that is still `AWAITING_DEPOSIT` / `QUOTE_FAILED`
   - `onboard`: the target is the service's net shortfall on its home chain. Requires `service_config_id`; `destination.chain` must be the service's home chain.
   - `deposit`: requires `deposit_amounts` (`{"<token>": "<amount>"}`), the **amounts to add** to the Pearl Wallet on `destination.chain`; what it already holds is not netted. `service_config_id` is ignored.
   - `signer_gas`: tops up the Master EOA native reserve (`DEFAULT_EOA_TOPUPS`) on `destination.chain`; the same value as `prefill_amount_wei` in `INSUFFICIENT_SIGNER_GAS` errors.
-- `backup_owner` is used only if the Master Safe has to be created.
+- `backup_owner` is used only if the Master Safe has to be created (an `onboard` run, or a `deposit` run with a non-zero amount, with no Master Safe on `destination.chain`). It is then checked as in [`POST /api/wallet/safe`](#post-apiwalletsafe), and the run stores the backup owner the Safe will get, also when none is sent; a refusal is one of the `error_code`s under **Errors**. When the run creates no Safe, `backup_owner` is not stored, and one that is not an address is a plain `400`.
 - `source.token` is one of `GET /api/funding_run/sources` for `source.chain`, or, in `onboard`/`deposit` mode, the run's single required token when `source.chain == destination.chain`, it is the only non-zero net target and the Master Safe exists on that chain. Any other token is a `400`.
 
 If every net target is already met, the run is created directly as `COMPLETED` with empty `steps` and `to_receive`. The exception is an `onboard` run whose `destination.chain` has no Master Safe: it is created as `PROCESSING` with only the hidden `SAFE_AND_TRANSFER` step, `quote: null` and empty `to_receive`, and the background loop creates the Safe and moves the excess into it. The Safe's creation gas comes out of that excess, so the Safe can land short by that gas; the next `onboard` run quotes the gap.
@@ -3137,6 +3178,7 @@ If every net target is already met, the run is created directly as `COMPLETED` w
   "source": { "chain": "base", "token": "0x8335...", "symbol": "USDC", "decimals": 6, "deposit_address": "0x<MasterEOA>" },
   "destination": { "chain": "polygon", "wallet": "master_safe" },
   "service_config_id": "sc-...",
+  "backup_owner": "0x...",
   "quote": { "required_amount": "15000000", "received_amount": "4000000", "outstanding_amount": "11000000", "eta_seconds": 180, "quoted_at": 1790592071, "next_refresh_at": 1790592251, "exact": false },
   "quote_message": null,
   "to_receive": [ { "token": "0x0000...", "symbol": "POL", "amount": "6000000000000000000" } ],
@@ -3160,9 +3202,11 @@ If every net target is already met, the run is created directly as `COMPLETED` w
 - `to_receive` is the **net** delivery: the shortfall after existing balances (`onboard`, `signer_gas`) or the entered amounts (`deposit`); it can be empty. A token outside the known token maps gets its `symbol` from its on-chain ERC-20 `symbol()`, or `null` when that cannot be read.
 - `service_config_id` is the service an `onboard` run funds, so the app can tell one agent's run from another's; `null` for `deposit` and `signer_gas`.
 - `destination.wallet` is `master_safe` for `onboard`/`deposit` and `master_eoa` for `signer_gas`.
-- `error` is `{"step_id", "message"}` when `FAILED`. `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"`. `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- `backup_owner` is the backup owner the run will create the Master Safe with, or `null` when the run creates none.
+- `error` is `{"step_id", "message"}` when `FAILED`, plus `error_code` when the Safe step refused the backup owner (below). `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"` unless the backup owner was refused (below). `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- Before creating the Master Safe, the Safe step checks the run's `backup_owner` again. A refusal fails the step without creating the Safe, with `message` `"Couldn't create your Pearl Wallet"` and an `error_code`: `BACKUP_OWNER_CHANGED` (another backup owner is linked now), `BACKUP_OWNER_NOT_LINKED` (none is linked and the run's is on no existing Master Safe), `BACKUP_OWNER_CHECK_FAILED` (an existing Safe's owners could not be read) or `BACKUP_OWNER_INVALID`.
 
-**Errors:** `400` a malformed body, an unsupported source chain/token (including a required-token source that does not qualify, see `source.token`), a missing `deposit_amounts`/`service_config_id`, a `deposit_amounts` token the Pearl Wallet does not hold on that chain, or an `onboard` destination that is not the service home chain; `409` while another run is `PROCESSING`/`FAILED`, or is waiting and has received a deposit. Every refusal carries one fixed `error` message per status (`"Invalid funding run request."`, `"Funding run not found."`, `"Funding run conflicts with the current run state."`); the detail is logged, not returned.
+**Errors:** `400` / `503` with an `error_code` when a Master Safe would be created and its backup owner is refused: `400` carries `"Invalid funding run request."` with `BACKUP_OWNER_NOT_LINKED` or `BACKUP_OWNER_INVALID` (not an address, the Master EOA, or a linked backup owner that is not valid), `503` carries `"Couldn't check the backup wallet. Please try again."` with `BACKUP_OWNER_CHECK_FAILED`; no run is created. A `409` conflict is returned before the backup owner is checked. `400` a malformed body, an unsupported source chain/token (including a required-token source that does not qualify, see `source.token`), a missing `deposit_amounts`/`service_config_id`, a `deposit_amounts` token the Pearl Wallet does not hold on that chain, or an `onboard` destination that is not the service home chain; `409` while another run is `PROCESSING`/`FAILED`, or is waiting and has received a deposit. Every refusal carries one fixed `error` message per status (`"Invalid funding run request."`, `"Funding run not found."`, `"Funding run conflicts with the current run state."`); the detail is logged, not returned.
 
 ### `GET /api/funding_run/active`
 
@@ -3192,7 +3236,7 @@ Re-quote now. Valid only in `AWAITING_DEPOSIT` / `QUOTE_FAILED`. No request body
 
 ### `POST /api/funding_run/{id}/retry`
 
-Resume a `FAILED` run at its failed step. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
+Resume a `FAILED` run at its failed step. After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner linked now, and after `BACKUP_OWNER_INVALID` or `BACKUP_OWNER_NOT_LINKED` it does too when one is linked. After `BACKUP_OWNER_NOT_LINKED` with none linked, link the run's `backup_owner` first (`PUT /api/wallet/safe`, `chain: "all"`), then retry. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
 
 ### `DELETE /api/funding_run/{id}`
 

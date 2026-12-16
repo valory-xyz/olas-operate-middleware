@@ -960,6 +960,11 @@ class TestFunding(OnFork):
         # -------------------------------------------------
         # Create Safe & bridge funds - Funding requirements
         # -------------------------------------------------
+        response = client.put(
+            url="/api/wallet/safe",
+            json={"chain": "all", "backup_owner": backup_owner, "password": password},
+        )
+        assert response.status_code == HTTPStatus.OK
         master_safes = {}
         for chain in chains:
             response = client.post(
