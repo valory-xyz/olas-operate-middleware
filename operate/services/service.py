@@ -156,8 +156,8 @@ def _has_files_outside_cid(path: Path) -> bool:
     )
 
 
-def _package_dir_in(directory: Path, path: t.Union[str, Path]) -> t.Optional[str]:
-    """`path` (relative to `directory`, or absolute) as an absolute path when it is a direct child of `directory`."""
+def direct_child_path(directory: Path, path: t.Union[str, Path]) -> t.Optional[str]:
+    """`path` (relative to `directory`, or absolute) as an absolute path when it is a direct child of `directory`, else `None`."""
     root = os.path.join(os.path.abspath(directory), "")
     child = os.path.abspath(os.path.join(root, path))
     if child.startswith(root) and os.path.dirname(child) == os.path.dirname(root):
@@ -190,7 +190,7 @@ def download_verified(
             raise PackageFilesOutsideCidError(
                 f"Downloaded package {hash_id} holds files its CID does not cover."
             )
-        target = _package_dir_in(target_dir, package_temp_path.name)
+        target = direct_child_path(target_dir, package_temp_path.name)
         if target is None:
             raise PackageOutsideTargetDirError(
                 f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
@@ -199,7 +199,7 @@ def download_verified(
             shutil.rmtree(target)
         shutil.move(package_temp_path, target)
     if replaces is not None:
-        old = _package_dir_in(target_dir, replaces)
+        old = direct_child_path(target_dir, replaces)
         if old is not None and old != target and os.path.isdir(old):
             shutil.rmtree(old)
     return Path(target)

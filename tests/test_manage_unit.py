@@ -337,14 +337,22 @@ class TestExists:
 
     @pytest.mark.parametrize(
         "service_config_id",
-        ["..", "../sibling", "../services-evil", "", ".", "{tmp_path}/sibling"],
+        [
+            "..",
+            "../sibling",
+            "../services-evil",
+            "",
+            ".",
+            "{tmp_path}/sibling",
+            "nested/service",
+        ],
     )
     def test_exists_false_outside_services_dir(
         self, tmp_path: Path, service_config_id: str
     ) -> None:
-        """`exists` is False, and `load` raises, for an id that resolves to the directory or beyond it."""
+        """`exists` is False, and `load` raises, for an id that is not a direct child of the services directory."""
         services_dir = tmp_path / "services"
-        services_dir.mkdir()
+        (services_dir / "nested" / "service").mkdir(parents=True)
         (tmp_path / "sibling").mkdir()
         # Starts with the services dir's name; only a separator-aware check rejects it.
         (tmp_path / "services-evil").mkdir()
@@ -358,7 +366,9 @@ class TestExists:
             logger=logging.getLogger("test"),
         )
         assert manager.exists(service_config_id) is False
-        with pytest.raises(ValueError, match="outside the services directory"):
+        with pytest.raises(
+            ValueError, match="not a directory in the services directory"
+        ):
             manager.load(service_config_id)
 
 
