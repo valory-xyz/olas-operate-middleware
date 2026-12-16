@@ -125,6 +125,8 @@ In practical terms this means:
 - then it prepares the local execution environment using the service definition,
 - then it runs the service locally with chain-aware runtime parameters derived from the service’s registered participants and on-chain context.
 
+Every build also sets `AGENT_RELEASE_VERSION` to the service's `agent_release.repository.version` (the release tag the template pins), so the service's `service.yaml` can read the release it runs. A service with no release version gets no variable, and its own default applies.
+
 ## Staking and bonding relationship
 
 In this middleware, staking is one part of a service’s on-chain operating context.
