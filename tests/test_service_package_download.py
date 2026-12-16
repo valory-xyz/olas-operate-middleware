@@ -249,3 +249,41 @@ def test_update_keeps_the_package_it_downloaded(
 
     assert (service.path / "trader_pearl" / "service.yaml").exists()
     assert Service.load(service.path).hash == TRADER_PEARL_CID
+
+
+def test_new_refuses_a_package_that_does_not_match_its_cid(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """Creating a service verifies its package and leaves nothing behind when it does not match."""
+    with pytest.raises(PackageCidMismatchError):
+        Service.new(
+            agent_addresses=[],
+            service_template={"hash": OTHER_CID},  # type: ignore[typeddict-item]
+            storage=tmp_path,
+        )
+
+    assert not list(tmp_path.iterdir())
+
+
+def test_service_public_id_reads_only_a_verified_package(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """The public ID comes from a package that matches its CID; any other is refused."""
+    assert Service.get_service_public_id(TRADER_PEARL_CID, tmp_path).startswith(
+        "valory/trader_pearl:"
+    )
+    with pytest.raises(PackageCidMismatchError):
+        Service.get_service_public_id(OTHER_CID, tmp_path)
+
+
+def test_missing_package_is_restored_only_from_a_verified_download(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """A missing package is re-downloaded under the stored hash, and refused when it does not match."""
+    service = _make_service(tmp_path, package_path="missing", hash=OTHER_CID)
+
+    with pytest.raises(PackageCidMismatchError):
+        _ = service.package_absolute_path
+
+    assert service.package_path == Path("missing")
+    assert not (service.path / "trader_pearl").exists()

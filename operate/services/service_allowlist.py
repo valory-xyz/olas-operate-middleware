@@ -178,6 +178,21 @@ def _expected_fixed_value(spec: FixedEnv, home_chain: t.Any) -> t.Optional[str]:
     return t.cast(FixedByChainEnv, spec)["value_by_chain"].get(home_chain)
 
 
+def _check_fixed_value(
+    name: str, value: t.Any, declared: FixedEnv, home_chain: t.Any
+) -> None:
+    """Raise unless `value` is the one `declared` lists for `home_chain`."""
+    expected = _expected_fixed_value(declared, home_chain)
+    if expected is None:
+        raise EnvVariableNotAllowedError(
+            name, f"has no listed value for home chain {home_chain!r}"
+        )
+    if value != expected:
+        raise EnvVariableNotAllowedError(
+            name, "must keep the value the package declares"
+        )
+
+
 def _utf8_size(value: str) -> t.Optional[int]:
     """The UTF-8 size of `value`; `None` when it is not valid text (e.g. a lone surrogate)."""
     try:
@@ -204,21 +219,33 @@ def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) 
             )
         value = attributes.get("value")
         if provision_type == ServiceEnvProvisionType.FIXED.value:
-            expected = _expected_fixed_value(t.cast(FixedEnv, declared), home_chain)
-            if expected is None:
-                raise EnvVariableNotAllowedError(
-                    name, f"has no listed value for home chain {home_chain!r}"
-                )
-            if value != expected:
-                raise EnvVariableNotAllowedError(
-                    name, "must keep the value the package declares"
-                )
+            _check_fixed_value(name, value, t.cast(FixedEnv, declared), home_chain)
             continue
         size = _utf8_size(value) if isinstance(value, str) else None
         if size is None or size > ENV_VALUE_MAX_BYTES:
             raise EnvVariableNotAllowedError(
                 name, f"must be a string of at most {ENV_VALUE_MAX_BYTES} bytes"
             )
+
+
+def _check_kept_fixed_values(
+    env_variables: t.Dict[str, t.Dict], spec: EnvSpec, home_chain: t.Any
+) -> None:
+    """Raise unless every kept variable `spec` declares fixed holds its value for `home_chain`.
+
+    Kept variables `spec` does not declare fixed are left alone: a `PATCH`
+    cannot remove keys, so a later `PUT` drops them.
+    """
+    for name, attributes in env_variables.items():
+        declared = spec.get(name)
+        if (
+            declared is None
+            or declared["provision_type"] != ServiceEnvProvisionType.FIXED.value
+        ):
+            continue
+        _check_fixed_value(
+            name, attributes.get("value"), t.cast(FixedEnv, declared), home_chain
+        )
 
 
 class ServiceAllowlist:
@@ -264,10 +291,18 @@ class ServiceAllowlist:
             template.get("home_chain"),
         )
 
-    def check_update(self, template: t.Dict, service: "Service") -> None:
-        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules."""
+    def check_update(
+        self, template: t.Dict, service: "Service", partial: bool = True
+    ) -> None:
+        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules.
+
+        `partial` is a `PATCH`, which merges the sent env into the stored env;
+        a `PUT` replaces it. Fixed values are checked against the package and
+        home chain the service ends up on, stored ones included.
+        """
         resulting_hash = template.get("hash", service.hash)
         hash_changed = resulting_hash != service.hash
+        resulting_home_chain = template.get("home_chain", service.home_chain)
         entry = self.entry(resulting_hash)
         if hash_changed and entry is None:
             raise ServicePackageNotAllowedError(
@@ -287,8 +322,12 @@ class ServiceAllowlist:
         spec = (
             entry["env_variables"] if entry is not None else _stored_env_spec(service)
         )
-        check_env_variables(
-            template.get("env_variables", {}),
-            spec,
-            template.get("home_chain", service.home_chain),
-        )
+        sent = template.get("env_variables", {})
+        check_env_variables(sent, spec, resulting_home_chain)
+        if partial and (hash_changed or resulting_home_chain != service.home_chain):
+            kept = {
+                name: attributes
+                for name, attributes in service.env_variables.items()
+                if name not in sent
+            }
+            _check_kept_fixed_values(kept, spec, resulting_home_chain)

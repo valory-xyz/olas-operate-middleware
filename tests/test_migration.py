@@ -33,6 +33,8 @@ from operate.migration import MigrationManager
 from operate.operate_types import LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
 
+from tests.test_service_package_download import OTHER_CID, _serve_fixture
+
 
 class TestMigrateWallets:
     """Tests for MigrationManager.migrate_wallets."""
@@ -774,7 +776,7 @@ class TestMigrateServiceVersionMigrationPaths:
         config_data = {
             "name": "Test Service",
             "version": 8,
-            "hash": "bafybeiFakeHash",
+            "hash": OTHER_CID,
             "package_path": "trader_pearl",
             "agent_addresses": ["0xcccccccccccccccccccccccccccccccccccccccc"],
             "home_chain": "gnosis",
@@ -787,14 +789,12 @@ class TestMigrateServiceVersionMigrationPaths:
         existing_pkg = service_dir / "trader_pearl"
         existing_pkg.mkdir()
 
-        with (
-            patch(
-                "operate.migration.download_verified",
-                side_effect=PackageCidMismatchError("mismatch"),
-            ),
-            pytest.raises(PackageCidMismatchError),
-        ):
-            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        with patch("operate.services.service.IPFSTool") as ipfs:
+            ipfs.return_value.download.side_effect = _serve_fixture
+            with pytest.raises(PackageCidMismatchError):
+                manager._migrate_service(
+                    service_dir
+                )  # pylint: disable=protected-access
 
         assert existing_pkg.is_dir()
         stored = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))

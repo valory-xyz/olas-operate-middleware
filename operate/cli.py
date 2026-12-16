@@ -1831,6 +1831,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
         return None
 
+    def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
+        """Return the 502 response for a service package that failed to download or verify."""
+        logger.error(
+            f"Failed to download the service package: {e}\n{traceback.format_exc()}"
+        )
+        return JSONResponse(
+            content={
+                "error": "Failed to download the service package. Please check the logs.",
+                **e.to_error_fields(),
+            },
+            status_code=HTTPStatus.BAD_GATEWAY,
+        )
+
     @app.post("/api/v2/service")
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
@@ -1848,16 +1861,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         try:
             output = manager.create(service_template=template)
         except ServicePackageDownloadError as e:
-            logger.error(
-                f"Failed to download the service package: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to download the service package. Please check the logs.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_GATEWAY,
-            )
+            return _package_download_error(e)
 
         return JSONResponse(content=output.json)
 
@@ -1960,12 +1964,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
+        partial_update = request.method != "PUT"
         error = (
             _agent_release_error(template, required=False)
             or _service_rpc_error(template)
             or _allowlist_error(
                 lambda: service_allowlist.check_update(
-                    template, manager.load(service_config_id=service_config_id)
+                    template,
+                    manager.load(service_config_id=service_config_id),
+                    partial=partial_update,
                 ),
                 service_config_id=service_config_id,
             )
@@ -1976,21 +1983,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             "allow_different_service_public_id", False
         )
 
-        if request.method == "PUT":
-            partial_update = False
-        else:
-            partial_update = True
-
         logger.info(
             f"_update_service {partial_update=} {allow_different_service_public_id=}"
         )
 
-        output = manager.update(
-            service_config_id=service_config_id,
-            service_template=template,
-            allow_different_service_public_id=allow_different_service_public_id,
-            partial_update=partial_update,
-        )
+        try:
+            output = manager.update(
+                service_config_id=service_config_id,
+                service_template=template,
+                allow_different_service_public_id=allow_different_service_public_id,
+                partial_update=partial_update,
+            )
+        except ServicePackageDownloadError as e:
+            return _package_download_error(e)
 
         return JSONResponse(content=output.json)
 

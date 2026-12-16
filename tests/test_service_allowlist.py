@@ -29,7 +29,10 @@ import pytest
 
 from operate.exceptions import (
     EnvVariableNotAllowedError,
+    PackageCidMismatchError,
+    PackageFilesOutsideCidError,
     ServiceAllowlistError,
+    ServicePackageDownloadError,
     ServicePackageNotAllowedError,
 )
 from operate.services.service_allowlist import (
@@ -545,7 +548,95 @@ class TestUpdate:
 
         allowlist.check_update(
             {"hash": TRADER_NEXT_HASH},
-            _stored_service(agent_release=TRADER_NEXT_RELEASE),
+            _stored_service(
+                agent_release=TRADER_NEXT_RELEASE,
+                env_variables={"MECH_URL": _var("fixed", "https://mech/v2")},
+            ),
+        )
+
+    def test_update_patch_checks_kept_fixed_values_against_new_package(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A PATCH moving to a new hash needs the stored fixed values to be that package's."""
+        moving = {"hash": TRADER_NEXT_HASH, "agent_release": TRADER_NEXT_RELEASE}
+
+        with pytest.raises(EnvVariableNotAllowedError) as e:
+            allowlist.check_update(moving, _stored_service())
+        assert e.value.variable == "MECH_URL"
+
+        allowlist.check_update(
+            {**moving, "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")}},
+            _stored_service(),
+        )
+
+    def test_update_patch_leaves_kept_undeclared_variables_for_the_put(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """Kept variables the new package does not declare fixed pass, since a PATCH cannot remove keys."""
+        allowlist.check_update(
+            {
+                "hash": TRADER_NEXT_HASH,
+                "agent_release": TRADER_NEXT_RELEASE,
+                "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
+            },
+            _stored_service(
+                env_variables={
+                    "MECH_URL": _var("fixed", "https://mech"),
+                    "DROPPED_FIXED": _var("fixed", "old"),
+                    "GENAI_API_KEY": _var("user", "key"),
+                }
+            ),
+        )
+
+    def test_update_put_checks_only_the_sent_env(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A PUT replaces the env, so stored values it does not send are not checked."""
+        allowlist.check_update(
+            {
+                "hash": TRADER_NEXT_HASH,
+                "agent_release": TRADER_NEXT_RELEASE,
+                "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
+            },
+            _stored_service(env_variables={"NEW_FIXED": _var("fixed", "stale")}),
+            partial=False,
+        )
+
+    def test_update_patch_checks_kept_fixed_values_against_new_home_chain(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A PATCH changing the home chain needs the stored per-chain values to be that chain's."""
+        service = _stored_service(
+            service_hash=CONNECT_HASH,
+            agent_release=CONNECT_RELEASE,
+            env_variables={
+                "FUND_REQUIREMENTS": _var("fixed", CONNECT_FUND_REQUIREMENTS["polygon"])
+            },
+            home_chain="polygon",
+        )
+
+        with pytest.raises(EnvVariableNotAllowedError):
+            allowlist.check_update({"home_chain": "gnosis"}, service)
+        allowlist.check_update({"home_chain": "polygon"}, service)
+        allowlist.check_update(
+            {
+                "home_chain": "gnosis",
+                "env_variables": {
+                    "FUND_REQUIREMENTS": _var(
+                        "fixed", CONNECT_FUND_REQUIREMENTS["gnosis"]
+                    )
+                },
+            },
+            service,
+        )
+
+    def test_update_patch_on_same_package_and_chain_does_not_recheck_kept_values(
+        self, allowlist: ServiceAllowlist
+    ) -> None:
+        """A PATCH that keeps the hash and home chain checks only what it sends."""
+        allowlist.check_update(
+            {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
+            _stored_service(env_variables={"MECH_URL": _var("fixed", "https://old")}),
         )
 
     def test_update_refuses_release_change_on_same_hash(
@@ -843,6 +934,50 @@ class TestApi:
         assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
         client.manager.update.assert_not_called()
 
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            ServicePackageDownloadError("unreachable"),
+            PackageCidMismatchError("other CID"),
+            PackageFilesOutsideCidError("extra files"),
+        ],
+    )
+    def test_update_package_download_failure_is_502(
+        self, client: t.Any, method: str, failure: Exception
+    ) -> None:
+        """A package that fails to download or verify on update returns the create route's 502."""
+        client.manager.update.side_effect = failure
+
+        response = getattr(client, method)(
+            "/api/v2/service/sc-1",
+            json={
+                "env_variables": {"MECH_URL": _var("fixed", "https://mech")},
+            },
+        )
+
+        assert response.status_code == 502
+        assert response.json() == {
+            "error": "Failed to download the service package. Please check the logs.",
+            **failure.to_error_fields(),  # type: ignore[attr-defined]
+        }
+
+    @pytest.mark.parametrize(("method", "status"), [("put", 200), ("patch", 400)])
+    def test_update_checks_kept_values_only_on_patch(
+        self, client: t.Any, method: str, status: int
+    ) -> None:
+        """PUT replaces the env, so stored fixed values it does not send are checked only on PATCH."""
+        response = getattr(client, method)(
+            "/api/v2/service/sc-1",
+            json={
+                "hash": TRADER_NEXT_HASH,
+                "agent_release": TRADER_NEXT_RELEASE,
+                "env_variables": {"NEW_FIXED": _var("fixed", "1")},
+            },
+        )
+
+        assert response.status_code == status
+
     def test_update_accepted_reaches_manager(self, client: t.Any) -> None:
         """An accepted update reaches the manager."""
         response = client.patch(
@@ -892,8 +1027,8 @@ class TestApi:
         assert response.json() == {"error": error}
 
 
-def test_manager_create_skips_allowlist(tmp_path: Path) -> None:
-    """ServiceManager.create, as Quickstart calls it, does not check the allowlist."""
+def test_allowlist_is_applied_by_the_api_handlers(tmp_path: Path) -> None:
+    """The allowlist is applied by the API handlers, not by `ServiceManager.create`."""
     # pylint: disable-next=import-outside-toplevel
     from operate.services.manage import ServiceManager
 
