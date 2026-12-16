@@ -20,6 +20,7 @@
 """Shared exception classes for the operate package."""
 
 import typing as t
+from http import HTTPStatus
 
 from autonomy.chain.exceptions import ChainInteractionError
 
@@ -107,3 +108,44 @@ class RetiredStakingProgramError(Exception):
             "error_code": self.error_code,
             "staking_program_id": self.staking_program_id,
         }
+
+
+class BackupOwnerError(Exception):
+    """A backup owner was refused; the text is for the log."""
+
+    error_code: t.ClassVar[str]
+    public_message: t.ClassVar[str]
+    http_status: t.ClassVar[HTTPStatus] = HTTPStatus.BAD_REQUEST
+
+    def to_response_body(self) -> t.Dict:
+        """Response body for this refusal."""
+        return {"error": self.public_message, "error_code": self.error_code}
+
+
+class BackupOwnerNotLinkedError(BackupOwnerError):
+    """The backup owner is neither the linked one nor allowed without one."""
+
+    error_code = "BACKUP_OWNER_NOT_LINKED"
+    public_message = "This backup wallet can't be used for a new Pearl Safe."
+
+
+class BackupOwnerCheckFailedError(BackupOwnerError):
+    """The existing Safes' owners could not be read to check the backup owner."""
+
+    error_code = "BACKUP_OWNER_CHECK_FAILED"
+    public_message = "Couldn't check the backup wallet. Please try again."
+    http_status = HTTPStatus.SERVICE_UNAVAILABLE
+
+
+class BackupOwnerInvalidError(BackupOwnerError):
+    """The backup owner is not an address, or is the Master EOA itself."""
+
+    error_code = "BACKUP_OWNER_INVALID"
+    public_message = "The backup wallet address is not valid."
+
+
+class BackupOwnerChangedError(BackupOwnerError):
+    """A funding run's backup owner is no longer the linked one."""
+
+    error_code = "BACKUP_OWNER_CHANGED"
+    public_message = "The backup wallet changed after this funding started."
