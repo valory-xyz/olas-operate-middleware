@@ -1099,8 +1099,9 @@ class TestDeploymentBuild:
     def test_build_refuses_forbidden_env_name(
         self, tmp_path: Path, use_docker: bool
     ) -> None:
-        """A stored service with a forbidden env name fails to build, naming it."""
+        """A stored service with a forbidden env name fails to build, naming it, and leaves the existing build running."""
         depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
         mock_service = self._make_mock_service()
         mock_service.env_variables = {
             "GENAI_API_KEY": {"value": "x", "provision_type": "user"},
@@ -1109,12 +1110,15 @@ class TestDeploymentBuild:
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
             patch.object(depl, "_build_host_in_child_process") as mock_child,
             patch.object(depl, "_build_docker") as mock_docker,
             pytest.raises(EnvVariableNotAllowedError, match="Ld_Preload"),
         ):
             depl.build(keys_manager=MagicMock(), use_docker=use_docker)
 
+        mock_stop.assert_not_called()
+        assert (tmp_path / DEPLOYMENT_DIR).exists()
         mock_child.assert_not_called()
         mock_docker.assert_not_called()
 
@@ -1272,9 +1276,8 @@ class TestHostBuildChildProcess:
         environment = dict(os.environ)
         with patch.dict(os.environ, {"PARENT_VAR": "parent"}):
             depl, path = self._build(tmp_path, _fake_host_build_writing_env)
-            assert "TEMPLATE_VAR" not in os.environ
+            assert dict(os.environ) == {**environment, "PARENT_VAR": "parent"}
 
-        assert dict(os.environ) == environment
         assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
             "TEMPLATE_VAR": "from-template",
             "PARENT_VAR": "parent",
