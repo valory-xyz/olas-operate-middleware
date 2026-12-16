@@ -198,10 +198,11 @@ def test_daemon_passes_launch_config_and_kill_file(tmp_path: Path) -> None:
 def test_daemon_steps_run_in_order(tmp_path: Path) -> None:
     """Standard input is read, then detached, then the previous instance is stopped, then the app is built."""
     steps = _run_daemon(tmp_path)
-    assert [name for name, _, _ in steps.mock_calls if "." not in name] == [
+    assert [name for name, _, _ in steps.mock_calls] == [
         "read_launch_config",
         "detach_stdin",
         "AppSingleInstance",
+        "AppSingleInstance().shutdown_previous_instance",
         "create_app",
     ]
 
@@ -392,15 +393,16 @@ def test_empty_token_is_refused() -> None:
         LaunchTokenMiddleware(AsyncMock(), token="", token_free_path="/x")  # nosec B106
 
 
-def test_preflight_passes_without_token() -> None:
-    """A preflight from Pearl's origin is answered without the token."""
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_preflight_passes_without_token(method: str) -> None:
+    """A preflight from Pearl's origin for any method Pearl uses is answered without the token."""
     stack, app = _app()
     with stack, _client(app) as client:
         resp = client.options(
             "/api/account",
             headers={
                 "Origin": ORIGIN,
-                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Method": method,
                 "Access-Control-Request-Headers": "authorization, content-type",
             },
         )
@@ -409,6 +411,19 @@ def test_preflight_passes_without_token() -> None:
     allowed = resp.headers["access-control-allow-headers"].lower()
     assert "authorization" in allowed
     assert "content-type" in allowed
+
+
+@pytest.mark.parametrize("method", ["HEAD", "TRACE"])
+def test_preflight_refuses_unlisted_method(method: str) -> None:
+    """A preflight asking for a method Pearl does not use is refused (HEAD would pass ``allow_methods=["*"]``)."""
+    stack, app = _app()
+    with stack, _client(app) as client:
+        resp = client.options(
+            "/api/account",
+            headers={"Origin": ORIGIN, "Access-Control-Request-Method": method},
+        )
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+    assert resp.text == "Disallowed CORS method"
 
 
 @pytest.mark.parametrize(
