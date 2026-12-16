@@ -33,7 +33,7 @@ from operate.exceptions import (
     ServiceAllowlistError,
     ServicePackageNotAllowedError,
 )
-from operate.operate_types import ServiceEnvProvisionType
+from operate.operate_types import Chain, ServiceEnvProvisionType
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from operate.services.service import Service
@@ -73,6 +73,12 @@ def _package_cid(value: str) -> str:
     return value
 
 
+def _chain_name(value: str) -> str:
+    """Return `value` when it names a chain."""
+    Chain(value)
+    return value
+
+
 class FixedValueEnv(TypedDict):
     """A fixed env variable with one value."""
 
@@ -88,7 +94,9 @@ class FixedByChainEnv(TypedDict):
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
     provision_type: t.Literal["fixed"]
-    value_by_chain: t.Annotated[t.Dict[str, str], Field(min_length=1)]
+    value_by_chain: t.Annotated[
+        t.Dict[t.Annotated[str, AfterValidator(_chain_name)], str], Field(min_length=1)
+    ]
 
 
 class OpenEnv(TypedDict):

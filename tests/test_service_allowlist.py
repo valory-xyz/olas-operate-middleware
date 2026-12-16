@@ -289,6 +289,23 @@ class TestLoad:
                     ],
                 }
             ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {
+                                "A": {
+                                    "provision_type": "fixed",
+                                    "value_by_chain": {"gnossis": "1"},
+                                },
+                            },
+                        }
+                    ],
+                }
+            ),
         ],
         ids=[
             "missing",
@@ -305,6 +322,7 @@ class TestLoad:
             "empty-hash",
             "non-cid-hash",
             "empty-value-by-chain",
+            "unknown-chain-key",
         ],
     )
     def test_startup_refuses_malformed_allowlist(
