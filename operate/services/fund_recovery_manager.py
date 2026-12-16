@@ -22,7 +22,6 @@
 Security constraints:
 - The mnemonic and derived private key are NEVER persisted to disk, logged, or
   transmitted in any form.
-- Both endpoints that use this manager are intentionally unauthenticated.
 """
 
 import concurrent.futures

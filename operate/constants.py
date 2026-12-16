@@ -30,6 +30,7 @@ OPERATE = ".operate"
 OPERATE_HOME = Path.cwd() / OPERATE
 SERVICES_DIR = "services"
 KEYS_DIR = "keys"
+KILL_FILE = "operate.kill"
 WALLETS_DIR = "wallets"
 WALLET_RECOVERY_DIR = "wallet_recovery"
 FUNDING_RUNS_DIR = "funding_runs"
