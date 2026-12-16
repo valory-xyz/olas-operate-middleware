@@ -73,6 +73,13 @@ def _package_cid(value: str) -> str:
     return value
 
 
+def _allowed_env_name(name: str) -> str:
+    """Return `name` when a service may set it."""
+    if is_forbidden_env_name(name):
+        raise ValueError(f"{name!r} may not be set for a service")
+    return name
+
+
 def _chain_name(value: str) -> str:
     """Return `value` when it names a chain."""
     Chain(value)
@@ -127,7 +134,9 @@ class ListedAgentRelease(TypedDict):
 
 
 FixedEnv = t.Union[FixedValueEnv, FixedByChainEnv]
-EnvSpec = t.Dict[str, t.Union[FixedEnv, OpenEnv]]
+EnvSpec = t.Dict[
+    t.Annotated[str, AfterValidator(_allowed_env_name)], t.Union[FixedEnv, OpenEnv]
+]
 
 
 class AllowlistEntry(TypedDict):
@@ -150,6 +159,7 @@ class ServiceAllowlistFile(TypedDict):
 
 
 _FILE_ADAPTER = TypeAdapter(ServiceAllowlistFile)
+_ENTRIES_ADAPTER = TypeAdapter(t.List[AllowlistEntry])
 
 
 def is_forbidden_env_name(name: str) -> bool:
@@ -245,9 +255,15 @@ class ServiceAllowlist:
     """The service packages the create and update API accept, by hash."""
 
     def __init__(self, entries: t.Iterable[AllowlistEntry]) -> None:
-        """Initialize from validated entries."""
+        """Initialize from entries, validated as `load` validates the file's."""
+        try:
+            validated = _ENTRIES_ADAPTER.validate_python(list(entries))
+        except ValidationError as e:
+            raise ServiceAllowlistError(
+                f"Invalid service allowlist entries: {e}"
+            ) from e
         self._entries: t.Dict[str, AllowlistEntry] = {}
-        for entry in entries:
+        for entry in validated:
             if entry["hash"] in self._entries:
                 raise ServiceAllowlistError(f"Duplicate hash {entry['hash']}.")
             self._entries[entry["hash"]] = entry

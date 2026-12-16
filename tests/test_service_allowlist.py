@@ -537,15 +537,16 @@ class TestEnvRule:
     def test_env_refuses_forbidden_names(
         self, allowlist: ServiceAllowlist, name: str
     ) -> None:
-        """A forbidden name is refused on create and update, even when the spec declares it."""
+        """A forbidden name is refused on create and update, and no list entry may declare it."""
         spec_entry = {**ALLOWLIST_DATA["services"][1]}
         spec_entry["env_variables"] = {**TRADER_ENV, name: {"provision_type": "user"}}
-        allowlist_with_name = ServiceAllowlist([spec_entry])  # type: ignore[list-item]
+        with pytest.raises(ServiceAllowlistError, match="may not be set"):
+            ServiceAllowlist([spec_entry])  # type: ignore[list-item]
+
         template = _trader_create()
         template["env_variables"][name] = _var("user", "x")
-
-        with pytest.raises(EnvVariableNotAllowedError) as e:
-            allowlist_with_name.check_create(template)
+        with pytest.raises(EnvVariableNotAllowedError, match="may not be set") as e:
+            allowlist.check_create(template)
         assert e.value.variable == name
 
         with pytest.raises(EnvVariableNotAllowedError):
