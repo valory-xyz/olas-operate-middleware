@@ -267,7 +267,7 @@ operate daemon
 - **Operate home:** `~/.olas/operate/` (or `OPERATE_HOME`) with `services/`, `keys/`, `wallets/`, `funding_runs/`, and `settings.json`
 - **Service config:** `service.yaml` from open-autonomy with chain-specific `chain_configs` and IPFS hash history
 - **Code exclusions:** `operate/data/` is auto-generated and excluded from linting; see `tox.ini` for mypy exclusions
-- **Service allowlist:** `operate/data/service_allowlist.json` is generated, never edited by hand; see `docs/services-and-deployment.md#service-allowlist`
+- **Service allowlist:** see `docs/services-and-deployment.md#service-allowlist`
 
 ## Working with Smart Contracts
 
