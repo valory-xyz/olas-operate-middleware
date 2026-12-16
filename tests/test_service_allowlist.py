@@ -158,21 +158,6 @@ def _stored_service(
     )
 
 
-def _real_service_manager(path: Path) -> t.Any:
-    """A real ServiceManager over `path`, with its collaborators mocked."""
-    # pylint: disable-next=import-outside-toplevel
-    from operate.services.manage import ServiceManager
-
-    return ServiceManager(
-        path=path,
-        keys_manager=MagicMock(),
-        wallet_manager=MagicMock(),
-        funding_manager=MagicMock(),
-        logger=MagicMock(),
-        skip_dependency_check=True,
-    )
-
-
 class TestLoad:
     """Loading the allowlist file."""
 
@@ -1049,6 +1034,7 @@ class TestApi:
         from operate.services.service import Service
 
         from tests.test_cli_unit import _make_mock_operate, _open_app
+        from tests.test_manage_unit import _make_manager
         from tests.test_service_package_download import serve_fixture_then_fail
         from tests.test_service_unit2 import _write_service_config
 
@@ -1061,7 +1047,7 @@ class TestApi:
         stored = Service.load(service_dir)
         operate = _make_mock_operate()
         operate.password = "password"  # nosec
-        operate.service_manager.return_value = _real_service_manager(tmp_path)
+        operate.service_manager.return_value = _make_manager(tmp_path, path=tmp_path)
         stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
         with (
             stack,
@@ -1157,7 +1143,10 @@ class TestApi:
 
 def test_allowlist_is_applied_by_the_api_handlers(tmp_path: Path) -> None:
     """The allowlist is applied by the API handlers, not by `ServiceManager.create`."""
-    manager = _real_service_manager(tmp_path)
+    # pylint: disable-next=import-outside-toplevel
+    from tests.test_manage_unit import _make_manager
+
+    manager = _make_manager(tmp_path, path=tmp_path)
     new_service = MagicMock(agent_addresses=["0x" + "a" * 40])
     with (
         patch(

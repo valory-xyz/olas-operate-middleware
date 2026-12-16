@@ -71,10 +71,10 @@ _CHAIN = "gnosis"
 _RPC = "http://localhost:8545"
 
 
-def _make_manager(tmp_path: Path) -> ServiceManager:
-    """Create a ServiceManager with mocked dependencies."""
+def _make_manager(tmp_path: Path, path: t.Optional[Path] = None) -> ServiceManager:
+    """Create a ServiceManager over `path` (default `tmp_path / "services"`) with mocked dependencies."""
     return ServiceManager(
-        path=tmp_path / "services",
+        path=path if path is not None else tmp_path / "services",
         keys_manager=MagicMock(),
         wallet_manager=MagicMock(),
         funding_manager=MagicMock(),
