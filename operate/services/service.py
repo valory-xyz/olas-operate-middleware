@@ -89,6 +89,7 @@ from operate.constants import (
 from operate.exceptions import (
     PackageCidMismatchError,
     PackageFilesOutsideCidError,
+    PackageOutsideTargetDirError,
     ServicePackageDownloadError,
 )
 from operate.keys import KeysManager
@@ -177,7 +178,9 @@ def download_verified(
                 IPFSTool().download(hash_id=hash_id, target_dir=temp_dir)
             )
         except (IPFSError, DownloadError) as e:
-            raise ServicePackageDownloadError(str(e)) from e
+            raise ServicePackageDownloadError(
+                f"Failed to download package {hash_id}: {e}"
+            ) from e
         cid = IPFSHashOnly.get(str(package_temp_path))
         if cid != hash_id:
             raise PackageCidMismatchError(
@@ -189,7 +192,7 @@ def download_verified(
             )
         target = _package_dir_in(target_dir, package_temp_path.name)
         if target is None:
-            raise PackageFilesOutsideCidError(
+            raise PackageOutsideTargetDirError(
                 f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
             )
         if os.path.exists(target):

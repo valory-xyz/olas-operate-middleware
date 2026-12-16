@@ -30,6 +30,7 @@ from aea_cli_ipfs.ipfs_client import IPFSError
 from operate.exceptions import (
     PackageCidMismatchError,
     PackageFilesOutsideCidError,
+    PackageOutsideTargetDirError,
     ServicePackageDownloadError,
 )
 from operate.services.service import Service, ServiceHelper, download_verified
@@ -109,28 +110,52 @@ def test_update_keeps_package_on_cid_mismatch(tmp_path: Path, ipfs: t.Any) -> No
     assert Service.load(service.path).hash == stored_hash
 
 
+def serve_fixture_then_fail(
+    failing_call: int, failure: Exception
+) -> t.Callable[..., str]:
+    """Stand in for IPFSTool().download: serve the fixture package until call `failing_call` (1-based), which raises `failure`."""
+    calls = 0
+
+    def _download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == failing_call:
+            raise failure
+        return _serve_fixture(hash_id, target_dir)
+
+    return _download
+
+
 @pytest.mark.parametrize(
     "failure", [IPFSError("unreachable"), DownloadError("Failed to download")]
 )
-@pytest.mark.parametrize("allow_different_service_public_id", [True, False])
+@pytest.mark.parametrize(
+    "failing_call",
+    [pytest.param(1, id="public-id-lookup"), pytest.param(2, id="package-download")],
+)
 def test_update_reports_an_ipfs_failure_as_a_package_download_error(
-    tmp_path: Path, failure: Exception, allow_different_service_public_id: bool
+    tmp_path: Path, failure: Exception, failing_call: int
 ) -> None:
-    """An IPFS failure during update, in the public ID lookup or the download, is a ServicePackageDownloadError and keeps the stored package and hash."""
+    """An IPFS failure during update's public ID lookup or its package download is a ServicePackageDownloadError naming the hash, and keeps the stored package and hash."""
     service = _make_service(tmp_path, package_path="trader_pearl")
     package = service.path / "trader_pearl"
     shutil.copytree(PACKAGES_DIR / "trader_pearl", package)
+    (package / "kept.txt").write_text("kept", encoding="utf-8")
     stored_hash = service.hash
 
     with patch("operate.services.service.IPFSTool") as tool:
-        tool.return_value.download.side_effect = failure
-        with pytest.raises(ServicePackageDownloadError, match=str(failure)):
+        tool.return_value.download.side_effect = serve_fixture_then_fail(
+            failing_call, failure
+        )
+        with pytest.raises(
+            ServicePackageDownloadError, match=f"{TRADER_PEARL_CID}: {failure}"
+        ):
             service.update(
-                {"hash": OTHER_CID},
-                allow_different_service_public_id=allow_different_service_public_id,
+                {"hash": TRADER_PEARL_CID}, allow_different_service_public_id=True
             )
+        assert tool.return_value.download.call_count == failing_call
 
-    assert (package / "service.yaml").exists()
+    assert (package / "kept.txt").exists()
     assert Service.load(service.path).hash == stored_hash
 
 
@@ -218,13 +243,21 @@ def test_download_refuses_a_package_named_outside_target_dir(tmp_path: Path) -> 
         ),
     ):
         tool.return_value.download.side_effect = _serve_parent
-        with pytest.raises(
-            PackageFilesOutsideCidError, match="not named as a directory"
-        ):
+        with pytest.raises(PackageOutsideTargetDirError):
             download_verified(TRADER_PEARL_CID, target_dir)
 
     assert [p.name for p in tmp_path.iterdir()] == ["service"]
     assert not list(target_dir.iterdir())
+
+
+def test_download_skips_a_replaced_package_that_is_already_gone(
+    tmp_path: Path, ipfs: t.Any
+) -> None:
+    """A `replaces` directory that no longer exists is skipped, not an error."""
+    path = download_verified(TRADER_PEARL_CID, tmp_path, replaces=tmp_path / "gone")
+
+    assert path == tmp_path / "trader_pearl"
+    assert (path / "service.yaml").exists()
 
 
 @pytest.mark.parametrize("outside", ["../elsewhere", "nested/old_package"])

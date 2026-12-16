@@ -67,6 +67,10 @@ class PackageFilesOutsideCidError(ServicePackageDownloadError):
     """A downloaded package holds files its CID does not cover."""
 
 
+class PackageOutsideTargetDirError(ServicePackageDownloadError):
+    """A downloaded package is not named as a directory in its target directory."""
+
+
 class ServiceAllowlistError(Exception):
     """The shipped service allowlist is missing or malformed."""
 
