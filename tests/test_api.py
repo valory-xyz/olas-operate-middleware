@@ -40,6 +40,11 @@ from operate.constants import (
     OPERATE,
     ZERO_ADDRESS,
 )
+from operate.exceptions import (
+    BackupOwnerCheckFailedError,
+    BackupOwnerError,
+    BackupOwnerNotLinkedError,
+)
 from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
@@ -55,6 +60,9 @@ from operate.utils.gnosis import get_asset_balance, get_assets_balances
 from operate.wallet.master import CreateSafeStatus, EthereumMasterWallet
 
 from tests.conftest import OnFork, fork_add_balance, random_mnemonic
+from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+
+BACKUP_OWNER = "0x" + "1" * 40
 
 
 @pytest.fixture
@@ -102,18 +110,10 @@ def client(
         )
 
     if not logged_in:
-        app = create_app(home=tmp_path / OPERATE)
-        client = TestClient(app)
+        app = create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
 
     return client
-
-
-@pytest.fixture
-def client_no_account(tmp_path: Path) -> TestClient:
-    """Create a test client for the FastAPI app without an account."""
-    temp_dir = Path(tmp_path)
-    app = create_app(home=temp_dir / OPERATE)
-    return TestClient(app)
 
 
 def test_get_settings(client_no_account: TestClient) -> None:
@@ -393,6 +393,15 @@ def test_get_private_key(
 @pytest.mark.integration
 class TestWalletCreateSafe(OnFork):
     """Tests for wallet-related endpoints."""
+
+    @pytest.fixture(autouse=True)
+    def _linked_backup_owner(self, client: TestClient, password: str) -> None:
+        """Link the backup owner every new Safe in these tests gets."""
+        response = client.put(
+            "/api/wallet/safe",
+            json={"chain": "all", "backup_owner": BACKUP_OWNER, "password": password},
+        )
+        assert response.status_code == HTTPStatus.OK
 
     def _assert_safe_balances(
         self,
@@ -890,9 +899,13 @@ class TestFundingRunRoutes:
 
     def test_routes_require_login(self, tmp_path: Path, password: str) -> None:
         """Every route answers 401 before login (signing needs the keystore)."""
-        client = TestClient(create_app(home=tmp_path / OPERATE))
+        client = launch_client(
+            create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        )
         client.post(url="/api/account", json={"password": password})
-        client = TestClient(create_app(home=tmp_path / OPERATE))
+        client = launch_client(
+            create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+        )
         for method, url in (
             ("get", "/api/funding_run/sources"),
             ("post", "/api/funding_run"),
@@ -1133,6 +1146,44 @@ class TestFundingRunRoutes:
             )
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert response.json() == {"error": "Invalid funding run request."}
+
+    @pytest.mark.parametrize(
+        ("error", "status", "message"),
+        [
+            pytest.param(
+                BackupOwnerNotLinkedError("0xabc is on no existing Safe."),
+                HTTPStatus.BAD_REQUEST,
+                "Invalid funding run request.",
+                id="not_linked",
+            ),
+            pytest.param(
+                BackupOwnerCheckFailedError("rpc detail"),
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                BackupOwnerCheckFailedError.public_message,
+                id="check_failed",
+            ),
+        ],
+    )
+    def test_create_backup_owner_refusal_carries_error_code(
+        self,
+        client: TestClient,
+        error: BackupOwnerError,
+        status: HTTPStatus,
+        message: str,
+    ) -> None:
+        """A refused backup owner keeps the fixed text per status and adds its code."""
+        with mock.patch("operate.cli.FundingRunManager.create_run", side_effect=error):
+            response = client.post(
+                "/api/funding_run",
+                json={
+                    "mode": "onboard",
+                    "source": {"chain": "base", "token": ZERO_ADDRESS},
+                    "destination": {"chain": "polygon"},
+                    "service_config_id": "sc-1",
+                },
+            )
+        assert response.status_code == status
+        assert response.json() == {"error": message, "error_code": error.error_code}
 
     def test_create_conflict_is_409(self, client: TestClient) -> None:
         """A second run while one is processing is refused."""

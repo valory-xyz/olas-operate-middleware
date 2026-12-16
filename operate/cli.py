@@ -70,7 +70,6 @@ from operate.constants import (
     MSG_INVALID_PASSWORD,
     MSG_NEW_PASSWORD_MISSING,
     OPERATE,
-    OPERATE_HOME,
     SERVICES_DIR,
     USER_JSON,
     VERSION_FILE,
@@ -78,6 +77,8 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.exceptions import (
+    BackupOwnerError,
+    BackupOwnerInvalidError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
@@ -93,6 +94,22 @@ from operate.keys import KeysManager
 from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
+from operate.operate_http.launch import (
+    JsonWritesMiddleware,
+    LaunchConfig,
+    LaunchTokenMiddleware,
+    detach_stdin,
+    read_launch_config,
+    require_token,
+)
+from operate.operate_http.route_checks import (
+    ACCOUNT_NOT_FOUND_ERROR,
+    INVALID_PASSWORD_ERROR,
+    RouteCheck,
+    USER_NOT_LOGGED_IN_ERROR,
+    add_route_check_handler,
+    declares,
+)
 from operate.operate_types import (
     Chain,
     ChainAmounts,
@@ -122,6 +139,7 @@ from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
 from operate.settings import Settings
+from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
@@ -143,17 +161,7 @@ autonomy.chain.tx.ERRORS_TO_RETRY |= {"replacement transaction underpriced"}
 
 
 DEFAULT_MAX_RETRIES = 3
-USER_NOT_LOGGED_IN_ERROR = JSONResponse(
-    content={"error": "User not logged in."}, status_code=HTTPStatus.UNAUTHORIZED
-)
-USER_LOGGED_IN_ERROR = JSONResponse(
-    content={"error": "User must be logged out to perform this operation."},
-    status_code=HTTPStatus.FORBIDDEN,
-)
-ACCOUNT_NOT_FOUND_ERROR = JSONResponse(
-    content={"error": "User account not found."},
-    status_code=HTTPStatus.NOT_FOUND,
-)
+MSG_INVALID_FUNDING_RUN = "Invalid funding run request."
 TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE = True
 
 logger = setup_logger(name="operate")
@@ -165,6 +173,14 @@ def service_not_found_error(service_config_id: str) -> JSONResponse:
         content={"error": f"Service {service_config_id} not found"},
         status_code=HTTPStatus.NOT_FOUND,
     )
+
+
+def _log_backup_owner_refusal(context: str, e: BackupOwnerError) -> None:
+    """Log a refused backup owner; an unreadable Safe is an error, with its traceback."""
+    if e.http_status == HTTPStatus.BAD_REQUEST:
+        logger.warning(f"{context} refused ({e.error_code}): {e}")
+    else:
+        logger.error(f"{context} failed ({e.error_code}): {e}", exc_info=e)
 
 
 async def forward_chat_to_agent(text: str, client_id: str) -> Response:
@@ -264,7 +280,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         home: t.Optional[Path] = None,
     ) -> None:
         """Initialize object."""
-        self._path = (home or OPERATE_HOME).resolve()
+        self._path = operate_home(home)
         self._services = self._path / SERVICES_DIR
         self._keys = self._path / KEYS_DIR
         self.setup()
@@ -554,6 +570,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._keys.mkdir(exist_ok=True)
 
     @property
+    def kill_file(self) -> Path:
+        """The file holding this app's kill route secret."""
+        return kill_file(self._path)
+
+    @property
     def json(self) -> dict:
         """Json representation of the app."""
         return {
@@ -565,8 +586,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
 def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-statements
     home: t.Optional[Path] = None,
+    *,
+    launch: LaunchConfig,
 ) -> FastAPI:
     """Create FastAPI object."""
+    require_token(launch["token"])
     HEALTH_CHECKER_OFF = os.environ.get("HEALTH_CHECKER_OFF", "0") == "1"
     number_of_fails = int(
         os.environ.get(
@@ -584,11 +608,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     health_checker = HealthChecker(
         operate.service_manager(), number_of_fails=number_of_fails, logger=logger
     )
-    # Create shutdown endpoint
-    shutdown_endpoint = uuid.uuid4().hex
-    (operate._path / "operate.kill").write_text(  # pylint: disable=protected-access
-        shutdown_endpoint
-    )
+    kill_route_id = uuid.uuid4().hex
+    kill_endpoint = kill_route(kill_route_id)
+    operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
@@ -753,6 +775,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             await watchdog.stop()
 
     app = FastAPI(lifespan=lifespan)
+    app.state.operate = operate
+    add_route_check_handler(app)
 
     # Sub-router carrying every endpoint that reads a ``service_config_id``
     # from the URL path. ``ValidatedServiceRoute`` rejects malformed values
@@ -760,10 +784,18 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
 
+    # Starlette runs the last-added middleware first: CORS, then the token, then the JSON rule.
+    app.add_middleware(JsonWritesMiddleware)
+    app.add_middleware(
+        LaunchTokenMiddleware,
+        token=launch["token"],
+        token_free_path=kill_endpoint,
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=[launch["allowed_origin"]],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     @app.middleware("http")
@@ -778,13 +810,25 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
         return response
 
-    @app.get(f"/{shutdown_endpoint}")
+    @app.get(
+        kill_endpoint,
+        dependencies=declares(
+            RouteCheck.PUBLIC,
+            reason="its path is the secret in the kill file",
+        ),
+    )
     async def _kill_server(request: Request) -> JSONResponse:
         """Kill backend server from inside."""
         os.kill(os.getpid(), signal.SIGINT)
         return JSONResponse(content={})
 
-    @app.get("/shutdown")
+    @app.get(
+        "/shutdown",
+        dependencies=declares(
+            RouteCheck.PUBLIC,
+            reason="stops this daemon, which Pearl does when it quits",
+        ),
+    )
     async def _shutdown(request: Request) -> JSONResponse:
         """Kill backend server from inside."""
         logger.info("Stopping services on demand...")
@@ -825,7 +869,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         data = await run_in_executor(PearlStore.read, _pearl_store.path)
         return JSONResponse(content={"data": data}, status_code=HTTPStatus.OK)
 
-    @app.post("/api/store")
+    store_write_checks = declares(
+        RouteCheck.PUBLIC, reason="Pearl's own UI store, written before login"
+    )
+
+    @app.post(
+        "/api/store",
+        dependencies=store_write_checks,
+    )
     async def _set_store_key(request: Request) -> JSONResponse:
         """Set a key in the pearl store (supports dot-notation)."""
         body = await request.json()
@@ -847,7 +898,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         await run_in_executor(_pearl_store.set_key, key, value)
         return JSONResponse(content={"success": True}, status_code=HTTPStatus.OK)
 
-    @app.delete("/api/store/{key}")
+    @app.delete(
+        "/api/store/{key}",
+        dependencies=store_write_checks,
+    )
     async def _delete_store_key(key: str) -> JSONResponse:
         """Delete a key from the pearl store (supports dot-notation)."""
         await run_in_executor(_pearl_store.delete_key, key)
@@ -862,7 +916,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    @app.post("/api/account")
+    @app.post(
+        "/api/account",
+        dependencies=declares(
+            RouteCheck.PUBLIC, reason="creates the account, and refuses when one exists"
+        ),
+    )
     async def _setup_account(request: Request) -> t.Dict:
         """Setup account."""
         if operate.user_account is not None:
@@ -883,14 +942,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         operate.create_user_account(password=password)
         return JSONResponse(content={"error": None})
 
-    @app.put("/api/account")
+    @app.put("/api/account", dependencies=declares(RouteCheck.ACCOUNT_REQUIRED))
     async def _update_password(  # pylint: disable=too-many-return-statements
         request: Request,
     ) -> t.Dict:
         """Update password."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
         data = await request.json()
         old_password = data.get("old_password")
         new_password = data.get("new_password")
@@ -952,18 +1008,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
-    @app.post("/api/account/login")
+    @app.post("/api/account/login", dependencies=declares(RouteCheck.ACCOUNT_REQUIRED))
     async def _validate_password(request: Request) -> t.Dict:
         """Validate password."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
         data = await request.json()
         if not operate.user_account.is_valid(password=data["password"]):
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
+            return INVALID_PASSWORD_ERROR
 
         operate.password = data["password"]
         schedule_funding_job()
@@ -985,15 +1035,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    @app.post("/api/wallet")
+    @app.post(
+        "/api/wallet",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGIN_REQUIRED),
+    )
     async def _create_wallet(request: Request) -> t.List[t.Dict]:
         """Create wallet"""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         data = await request.json()
         ledger_type = LedgerType(data["ledger_type"])
         manager = operate.wallet_manager
@@ -1007,42 +1054,34 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         wallet, mnemonic = manager.create(ledger_type=ledger_type)
         return JSONResponse(content={"wallet": wallet.json, "mnemonic": mnemonic})
 
-    @app.post("/api/wallet/private_key")
+    @app.post(
+        "/api/wallet/private_key",
+        dependencies=declares(
+            RouteCheck.ACCOUNT_REQUIRED,
+            RouteCheck.LOGIN_REQUIRED,
+            RouteCheck.PASSWORD_IN_BODY,
+        ),
+    )
     async def _get_private_key(request: Request) -> t.List[t.Dict]:
         """Get Master EOA private key."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
         data = await request.json()
-        password = data.get("password")
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-        if operate.password != password:
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
-
         # TODO Should fail if not provided
         ledger_type = data.get("ledger_type", LedgerType.ETHEREUM.value)
         wallet = operate.wallet_manager.load(ledger_type=LedgerType(ledger_type))
         return JSONResponse(content={"private_key": wallet.crypto.private_key})
 
-    @app.post("/api/wallet/mnemonic")
+    @app.post(
+        "/api/wallet/mnemonic",
+        dependencies=declares(
+            RouteCheck.ACCOUNT_REQUIRED,
+            RouteCheck.LOGIN_REQUIRED,
+            RouteCheck.PASSWORD_IN_BODY,
+        ),
+    )
     async def _get_mnemonic(request: Request) -> t.List[t.Dict]:
         """Get Master EOA mnemonic."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
         data = await request.json()
         password = data.get("password")
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-        if operate.password != password:
-            return JSONResponse(
-                content={"error": "Password is not valid."},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
 
         try:
             ledger_type = LedgerType(data.get("ledger_type"))
@@ -1129,23 +1168,17 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.BAD_REQUEST,
             )
         if not operate.user_account.is_valid(password=password):
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
+            return INVALID_PASSWORD_ERROR
         return None
 
-    @app.post("/api/wallet/safe")
+    @app.post(
+        "/api/wallet/safe",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGIN_REQUIRED),
+    )
     async def _create_safe(  # pylint: disable=too-many-return-statements
         request: Request,
     ) -> t.List[t.Dict]:
         """Create wallet safe"""
-
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
 
         data = await request.json()
 
@@ -1172,29 +1205,29 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         transfer_excess_assets = (
             str(data.get("transfer_excess_assets", "false")).lower() == "true"
         )
-        result = wallet.create_safe_and_transfer_excess(
-            chain=chain,
-            backup_owner=data.get("backup_owner"),
-            initial_funds=(
-                None
-                if transfer_excess_assets
-                else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
-            ),
-        )
+        try:
+            result = wallet.create_safe_and_transfer_excess(
+                chain=chain,
+                backup_owner=data.get("backup_owner"),
+                initial_funds=(
+                    None
+                    if transfer_excess_assets
+                    else data.get("initial_funds", DEFAULT_NEW_SAFE_FUNDS[chain])
+                ),
+            )
+        except BackupOwnerError as e:
+            _log_backup_owner_refusal("POST /api/wallet/safe", e)
+            return JSONResponse(content=e.to_response_body(), status_code=e.http_status)
         return JSONResponse(content=result, status_code=HTTPStatus.OK)
 
-    @app.put("/api/wallet/safe")
+    @app.put(
+        "/api/wallet/safe",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGIN_REQUIRED),
+    )
     async def _update_safe(  # pylint: disable=too-many-return-statements
         request: Request,
     ) -> t.List[t.Dict]:
         """Update wallet safe — single-chain or bulk (chain == "all")."""
-        # TODO: Extract login check as decorator
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         data = await request.json()
 
         if "chain" not in data:
@@ -1229,13 +1262,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
             wallet = manager.load(ledger_type=LedgerType.ETHEREUM)
 
-            # Use web3 from any chain ledger api to checksum the address.
-            sample_chain = next(iter(wallet.safes)) if wallet.safes else None
-            if sample_chain is not None:
-                ledger_api = wallet.ledger_api(chain=sample_chain)
-                backup_owner = ledger_api.api.to_checksum_address(backup_owner_raw)
-            else:
-                backup_owner = backup_owner_raw
+            try:
+                backup_owner = wallet.checked_backup_owner(backup_owner_raw)
+            except BackupOwnerInvalidError as e:
+                _log_backup_owner_refusal("PUT /api/wallet/safe", e)
+                return JSONResponse(
+                    content=e.to_response_body(), status_code=e.http_status
+                )
 
             # Guard: trying to set the same address that is already canonical.
             if (
@@ -1319,17 +1352,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             }
         )
 
-    @app.post("/api/wallet/safe/backup_owner/sync")
+    @app.post(
+        "/api/wallet/safe/backup_owner/sync",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGIN_REQUIRED),
+    )
     async def _sync_backup_owner(
         request: Request,
     ) -> JSONResponse:  # pylint: disable=unused-variable
         """Sync canonical backup owner to all chains."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         manager = operate.wallet_manager
         if not manager.exists(ledger_type=LedgerType.ETHEREUM):
             return JSONResponse(
@@ -1375,20 +1405,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    @app.post("/api/wallet/withdraw")
+    @app.post(
+        "/api/wallet/withdraw",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED, RouteCheck.PASSWORD_IN_BODY),
+    )
     async def _wallet_withdraw(request: Request) -> JSONResponse:
         """Withdraw from Master Safe / master eoa"""
 
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         data = await request.json()
-        if not operate.user_account.is_valid(password=data["password"]):
-            return JSONResponse(
-                content={"error": MSG_INVALID_PASSWORD},
-                status_code=HTTPStatus.UNAUTHORIZED,
-            )
-
         try:
             withdraw_assets = data.get("withdraw_assets", {})
             to = data["to"]
@@ -1553,16 +1577,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return await run_in_executor(_fn)
 
     @service_router.post(
-        "/api/v2/service/{service_config_id}/achievement/{achievement_id}/acknowledge"
+        "/api/v2/service/{service_config_id}/achievement/{achievement_id}/acknowledge",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
     async def _acknowledge_achievement(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         achievement_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
         """Update a service."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         manager = operate.service_manager()
 
         if not manager.exists(service_config_id=service_config_id):
@@ -1654,15 +1676,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    @service_router.post("/api/v2/service/{service_config_id}/chat")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}/chat",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _chat_with_agent(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> Response:
         """Forward a chat message to the service's agent while it is deployed."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         service_manager = operate.service_manager()
 
         if not service_manager.exists(service_config_id=service_config_id):
@@ -1813,11 +1835,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
         return None
 
-    @app.post("/api/v2/service")
+    @app.post("/api/v2/service", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
         template = await request.json()
         error = _agent_release_error(template, required=True) or _service_rpc_error(
             template
@@ -1841,15 +1861,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return JSONResponse(content=output.json)
 
-    @service_router.post("/api/v2/service/{service_config_id}")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _deploy_and_run_service(  # pylint: disable=too-many-return-statements
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
         """Deploy a service."""
         logger.info("Deploy and run service")
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         manager = operate.service_manager()
 
         if not manager.exists(service_config_id=service_config_id):
@@ -1924,16 +1944,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
         )
 
-    @service_router.put("/api/v2/service/{service_config_id}")
-    @service_router.patch("/api/v2/service/{service_config_id}")
+    @service_router.put(
+        "/api/v2/service/{service_config_id}",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
+    @service_router.patch(
+        "/api/v2/service/{service_config_id}",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _update_service(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
         """Update a service."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         manager = operate.service_manager()
 
         if not manager.exists(service_config_id=service_config_id):
@@ -1967,7 +1990,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return JSONResponse(content=output.json)
 
-    @service_router.post("/api/v2/service/{service_config_id}/deployment/stop")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}/deployment/stop",
+        dependencies=declares(
+            RouteCheck.PUBLIC, reason="stopping a service needs no login"
+        ),
+    )
     async def _stop_service_locally(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
@@ -1996,14 +2024,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         logger.info(f"Cancelling funding job for {service_config_id}")
         return JSONResponse(content=deployment.json)
 
-    @service_router.post("/api/v2/service/{service_config_id}/terminate_and_withdraw")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}/terminate_and_withdraw",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _terminate_and_withdraw(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
         """Terminate the service and withdraw all the funds to Master Safe"""
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
 
         service_manager = operate.service_manager()
         wallet_manager = operate.wallet_manager
@@ -2105,15 +2133,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return JSONResponse(content=result)
 
-    @service_router.post("/api/v2/service/{service_config_id}/withdraw_safe")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}/withdraw_safe",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _withdraw_safe(  # pylint: disable=too-many-return-statements
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
         """Withdraw user-specified amounts from Agent Safe to Master Safe."""
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
 
         service_manager = operate.service_manager()
 
@@ -2207,15 +2235,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             }
         )
 
-    @service_router.post("/api/v2/service/{service_config_id}/fund")
+    @service_router.post(
+        "/api/v2/service/{service_config_id}/fund",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def fund_service(  # pylint: disable=too-many-return-statements
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
         """Fund agent or service safe via Master Safe"""
-
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
 
         service_manager = operate.service_manager()
 
@@ -2292,8 +2320,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         The body carries a fixed message per status: exception text can
         embed provider or RPC detail, so it goes to the log only.
         """
+        if isinstance(e, BackupOwnerError):
+            _log_backup_owner_refusal("Funding run", e)
+            message = (
+                MSG_INVALID_FUNDING_RUN
+                if e.http_status == HTTPStatus.BAD_REQUEST
+                else e.public_message
+            )
+            return JSONResponse(
+                content={"error": message, "error_code": e.error_code},
+                status_code=e.http_status,
+            )
         for error_type, status, message in (
-            (FundingRunError, HTTPStatus.BAD_REQUEST, "Invalid funding run request."),
+            (FundingRunError, HTTPStatus.BAD_REQUEST, MSG_INVALID_FUNDING_RUN),
             (FundingRunNotFoundError, HTTPStatus.NOT_FOUND, "Funding run not found."),
             (
                 FundingRunConflictError,
@@ -2317,13 +2356,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return USER_NOT_LOGGED_IN_ERROR
         return JSONResponse(content={"sources": FundingRunManager.sources()})
 
-    @app.post("/api/funding_run")
+    @app.post("/api/funding_run", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
     async def _create_funding_run(request: Request) -> JSONResponse:
         """Create a funding run, or replace one still awaiting its deposit."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
         invalid_request = JSONResponse(
-            content={"error": "Invalid funding run request."},
+            content={"error": MSG_INVALID_FUNDING_RUN},
             status_code=HTTPStatus.BAD_REQUEST,
         )
         try:
@@ -2381,7 +2418,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         service_config_ids = request.query_params.getlist("service_config_id")
         if not service_config_ids:
             return JSONResponse(
-                content={"error": "Invalid funding run request."},
+                content={"error": MSG_INVALID_FUNDING_RUN},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
 
@@ -2399,9 +2436,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _funding_run_action(
         run_id: str, action: t.Callable[[FundingRunManager, str], t.Any]
     ) -> JSONResponse:
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         def _fn() -> JSONResponse:
             manager = operate.funding_run_manager
             return JSONResponse(content=manager.run_json(action(manager, run_id)))
@@ -2411,33 +2445,41 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except Exception as e:  # pylint: disable=broad-except
             return _funding_run_error(e)
 
-    @app.post("/api/funding_run/{run_id}/refresh_quote")
+    @app.post(
+        "/api/funding_run/{run_id}/refresh_quote",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _refresh_funding_run_quote(run_id: str) -> JSONResponse:
         """Re-quote a run awaiting its deposit."""
         return await _funding_run_action(
             run_id, lambda manager, rid: manager.refresh_quote(rid)
         )
 
-    @app.post("/api/funding_run/{run_id}/retry")
+    @app.post(
+        "/api/funding_run/{run_id}/retry",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _retry_funding_run(run_id: str) -> JSONResponse:
         """Resume a failed run at its failed step."""
         return await _funding_run_action(
             run_id, lambda manager, rid: manager.retry(rid)
         )
 
-    @app.delete("/api/funding_run/{run_id}")
+    @app.delete(
+        "/api/funding_run/{run_id}", dependencies=declares(RouteCheck.LOGIN_REQUIRED)
+    )
     async def _cancel_funding_run(run_id: str) -> JSONResponse:
         """Cancel a waiting run, or a FAILED one with nothing in flight."""
         return await _funding_run_action(
             run_id, lambda manager, rid: manager.cancel(rid)
         )
 
-    @app.post("/api/bridge/bridge_refill_requirements")
+    @app.post(
+        "/api/bridge/bridge_refill_requirements",
+        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
+    )
     async def _bridge_refill_requirements(request: Request) -> JSONResponse:
         """Get the bridge refill requirements."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         try:
             data = await request.json()
             output = operate.bridge_manager.bridge_refill_requirements(
@@ -2466,12 +2508,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
-    @app.post("/api/bridge/execute")
+    @app.post("/api/bridge/execute", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
     async def _bridge_execute(request: Request) -> JSONResponse:
         """Execute bridge transaction."""
-        if operate.password is None:
-            return USER_NOT_LOGGED_IN_ERROR
-
         try:
             data = await request.json()
             output = operate.bridge_manager.execute_bundle(bundle_id=data["id"])
@@ -2546,15 +2585,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
-    @app.post("/api/wallet/recovery/prepare")
+    @app.post(
+        "/api/wallet/recovery/prepare",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGOUT_REQUIRED),
+    )
     async def _wallet_recovery_prepare(request: Request) -> JSONResponse:
         """Prepare wallet recovery."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password:
-            return USER_LOGGED_IN_ERROR
-
         data = await request.json()
         new_password = data.get("new_password")
 
@@ -2633,20 +2669,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
-    @app.post("/api/wallet/recovery/complete")
+    @app.post(
+        "/api/wallet/recovery/complete",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED, RouteCheck.LOGOUT_REQUIRED),
+    )
     async def _wallet_recovery_complete(request: Request) -> JSONResponse:
         """Complete wallet recovery."""
-        if operate.user_account is None:
-            return ACCOUNT_NOT_FOUND_ERROR
-
-        if operate.password:
-            return USER_LOGGED_IN_ERROR
-
-        data = {}
-        if request.headers.get("content-type", "").startswith("application/json"):
-            body = await request.body()
-            if body:
-                data = await request.json()
+        data = await request.json()
 
         raise_if_inconsistent_owners = data.get("require_consistent_owners", True)
 
@@ -2680,15 +2709,20 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
 
     # ---------------------------------------------------------------------------
-    # Fund recovery endpoints (unauthenticated — user has no Pearl account)
+    # Fund recovery endpoints
     # ---------------------------------------------------------------------------
 
-    @app.post("/api/fund_recovery/scan")
+    fund_recovery_checks = declares(
+        RouteCheck.PUBLIC,
+        reason="recovers funds after the .operate folder is lost, with no account on this device",
+    )
+
+    @app.post(
+        "/api/fund_recovery/scan",
+        dependencies=fund_recovery_checks,
+    )
     async def _fund_recovery_scan(request: Request) -> JSONResponse:
         """Scan for on-chain funds recoverable from a BIP-39 mnemonic.
-
-        This endpoint is intentionally unauthenticated: the user has lost their
-        .operate folder and has no Pearl account on this device.
 
         Security: the mnemonic is NEVER logged, persisted, or transmitted beyond
         the lifetime of this request.
@@ -2737,12 +2771,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             mnemonic = ""
             del mnemonic
 
-    @app.post("/api/fund_recovery/execute")
+    @app.post(
+        "/api/fund_recovery/execute",
+        dependencies=fund_recovery_checks,
+    )
     async def _fund_recovery_execute(request: Request) -> JSONResponse:
         """Execute the full fund recovery sequence from a BIP-39 mnemonic.
-
-        This endpoint is intentionally unauthenticated: the user has lost their
-        .operate folder and has no Pearl account on this device.
 
         Security: the mnemonic and derived private key are NEVER logged,
         persisted, or transmitted beyond the lifetime of this request.
@@ -2854,12 +2888,14 @@ def _daemon(
     ] = None,
 ) -> None:
     """Launch operate daemon."""
-    # try automatically shutdown previous instance before creating the app
+    launch = read_launch_config(sys.stdin)
+    detach_stdin()
+    # Before create_app, which replaces the previous instance's kill file.
     if TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE:
-        app_single_instance = AppSingleInstance(port)
+        app_single_instance = AppSingleInstance(port, kill_file=kill_file(home))
         app_single_instance.shutdown_previous_instance()
 
-    app = create_app(home=home)
+    app = create_app(home=home, launch=launch)
 
     config_kwargs = {
         "app": app,

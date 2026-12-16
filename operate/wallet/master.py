@@ -53,7 +53,12 @@ from operate.constants import (
     ON_CHAIN_INTERACT_TIMEOUT,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import (
+    BackupOwnerCheckFailedError,
+    BackupOwnerInvalidError,
+    BackupOwnerNotLinkedError,
+    InsufficientFundsException,
+)
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     EOA_DRAIN_RETRY_GAS_MULTIPLIER_STEP,
@@ -97,6 +102,19 @@ from operate.utils.gnosis import (
 )
 
 logger = setup_logger(name="master_wallet")
+
+
+def _shared_backup_owner(
+    master_eoa: str, safe_owners: t.Sequence[t.Sequence[str]]
+) -> t.Optional[str]:
+    """The backup owner of every Safe, when each is owned by the Master EOA and that one owner."""
+    backup_owners = set()
+    for owners in safe_owners:
+        non_master_owners = [owner for owner in owners if owner != master_eoa]
+        if master_eoa not in owners or len(non_master_owners) != 1:
+            return None
+        backup_owners.add(non_master_owners[0])
+    return backup_owners.pop() if len(backup_owners) == 1 else None
 
 
 class CreateSafeStatus(str, enum.Enum):
@@ -1254,8 +1272,8 @@ class EthereumMasterWallet(
         create_tx = None
 
         if self.safes is None or chain not in self.safes:
-            if backup_owner:
-                backup_owner = ledger_api.api.to_checksum_address(backup_owner)
+            # Outside the try below: a refused backup owner is not a failed creation.
+            backup_owner = self.resolve_new_safe_backup_owner(backup_owner)
             try:
                 create_tx = self.create_safe(chain=chain, backup_owner=backup_owner)
             except Exception as e:  # pylint: disable=broad-except
@@ -1546,6 +1564,62 @@ class EthereumMasterWallet(
             "all_succeeded": all_succeeded,
         }
 
+    def checked_backup_owner(self, backup_owner: str) -> str:
+        """Return `backup_owner` checksummed; raise if it cannot back a Safe."""
+        if not Web3.is_address(backup_owner):
+            raise BackupOwnerInvalidError(f"Not an address: {backup_owner!r}.")
+        checksummed = Web3.to_checksum_address(backup_owner)
+        if checksummed == Web3.to_checksum_address(self.address):
+            raise BackupOwnerInvalidError("The Master EOA cannot be a backup owner.")
+        return checksummed
+
+    def _safe_owners(self) -> t.List[t.List[str]]:
+        """Checksummed owners of each existing Safe; raise if any cannot be read."""
+        safe_owners = []
+        for chain, safe in (self.safes or {}).items():
+            try:
+                owners = [
+                    Web3.to_checksum_address(owner)
+                    for owner in get_owners(
+                        ledger_api=self.ledger_api(chain=chain), safe=safe
+                    )
+                ]
+            except Exception as e:  # pylint: disable=broad-except
+                raise BackupOwnerCheckFailedError(
+                    f"Cannot read the owners of Safe {safe} on {chain.value}: {e}"
+                ) from e
+            if not owners:  # get_owners returns [] when the read finds none
+                raise BackupOwnerCheckFailedError(
+                    f"Read no owners for Safe {safe} on {chain.value}."
+                )
+            safe_owners.append(owners)
+        return safe_owners
+
+    def resolve_new_safe_backup_owner(self, backup_owner: t.Optional[str]) -> str:
+        """Backup owner a new Safe must get; raises BackupOwnerError."""
+        requested = (
+            None if backup_owner is None else self.checked_backup_owner(backup_owner)
+        )
+        if self.canonical_backup_owner is not None:
+            linked = self.checked_backup_owner(self.canonical_backup_owner)
+            if requested in (None, linked):
+                return linked
+            raise BackupOwnerNotLinkedError(f"{requested} is not the linked {linked}.")
+
+        safe_owners = self._safe_owners()
+        if requested is not None:
+            if any(requested in owners for owners in safe_owners):
+                return requested
+            raise BackupOwnerNotLinkedError(f"{requested} is on no existing Safe.")
+        shared = _shared_backup_owner(
+            Web3.to_checksum_address(self.address), safe_owners
+        )
+        if shared is None:
+            raise BackupOwnerNotLinkedError(
+                f"No linked backup owner and no single shared one: {safe_owners}."
+            )
+        return shared
+
     def backup_owner_status(self) -> t.Dict:
         """Return per-chain backup owner status relative to the canonical value.
 
@@ -1671,31 +1745,11 @@ class EthereumMasterWallet(
     @classmethod
     def _infer_canonical_backup_owner(cls, data: t.Dict) -> t.Optional[str]:
         """Infer a shared backup owner when every Safe matches the same topology."""
-        master_eoa_address = data["address"]
-        backup_owners = set()
-        all_safes_valid = True
-
-        for chain, safe in data["safes"].items():
-            chain_type = Chain(chain)
-            ledger_api = get_default_ledger_api(chain=chain_type)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
-            if master_eoa_address not in owners:
-                all_safes_valid = False
-                continue
-
-            non_master_owners = [
-                owner for owner in owners if owner != master_eoa_address
-            ]
-            if len(non_master_owners) != 1:
-                all_safes_valid = False
-                continue
-
-            backup_owners.add(non_master_owners[0])
-
-        if not all_safes_valid or len(backup_owners) != 1:
-            return None
-
-        return next(iter(backup_owners))
+        safe_owners = [
+            get_owners(ledger_api=get_default_ledger_api(chain=Chain(chain)), safe=safe)
+            for chain, safe in data["safes"].items()
+        ]
+        return _shared_backup_owner(data["address"], safe_owners)
 
     @classmethod
     def migrate_format(cls, path: Path) -> bool:

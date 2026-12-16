@@ -22,9 +22,10 @@
 import json
 import time
 import typing as t
+from contextlib import contextmanager
 from pathlib import Path
 from platform import system
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
@@ -57,8 +58,12 @@ from operate.constants import ZERO_ADDRESS
 from operate.ledger.profiles import OLAS, USDC
 from operate.operate_types import Chain, ChainAmounts, LedgerType
 
-from tests.conftest import CASSETTE_WALLET_MNEMONIC
-from tests.constants import OPERATE_TEST, RUNNING_IN_CI
+from tests.conftest import CASSETTE_WALLET_MNEMONIC, skip_if_relay_rate_limited
+from tests.constants import (
+    OPERATE_TEST,
+    RELAY_RATE_LIMITED_ERROR_CODE,
+    RUNNING_IN_CI,
+)
 
 COINGECKO_PLATFORM_IDS = {
     "ethereum": "ethereum",
@@ -87,6 +92,17 @@ COINGECKO_NATIVE_IDS = {
     "gnosis": "xdai",
     "celo": "celo",
 }
+
+
+@contextmanager
+def _skip_if_relay_rate_limited_during(
+    bridge_manager: BridgeManager,
+) -> t.Iterator[None]:
+    """Skip the test if Relay rate-limits any quote in the block, even one a fallback replaced."""
+    relay = bridge_manager._providers[RELAY_PROVIDER_ID]
+    with patch.object(relay, "quote", wraps=relay.quote) as relay_quote:
+        yield
+    skip_if_relay_rate_limited(*(call.args[0] for call in relay_quote.call_args_list))
 
 
 @pytest.mark.integration
@@ -331,9 +347,10 @@ class TestBridgeManager:
         ]
 
         timestamp1 = time.time()
-        brr = bridge_manager.bridge_refill_requirements(
-            requests_params=params, force_update=False
-        )
+        with _skip_if_relay_rate_limited_during(bridge_manager):
+            brr = bridge_manager.bridge_refill_requirements(
+                requests_params=params, force_update=False
+            )
         timestamp2 = time.time()
         expected_brr = {
             "id": brr["id"],
@@ -452,9 +469,10 @@ class TestBridgeManager:
         bundle = bridge_manager.data.last_requested_bundle
         assert bundle is None, "Unexpected bundle."
         timestamp1 = time.time()
-        brr = bridge_manager.bridge_refill_requirements(
-            requests_params=params, force_update=False
-        )
+        with _skip_if_relay_rate_limited_during(bridge_manager):
+            brr = bridge_manager.bridge_refill_requirements(
+                requests_params=params, force_update=False
+            )
         timestamp2 = time.time()
 
         bundle = bridge_manager.data.last_requested_bundle
@@ -766,9 +784,10 @@ class TestBridgeManager:
 
         bundle = bridge_manager.data.last_requested_bundle
         assert bundle is None, "Wrong bundle."
-        refill_requirements = bridge_manager.bridge_refill_requirements(
-            requests_params=params, force_update=False
-        )
+        with _skip_if_relay_rate_limited_during(bridge_manager):
+            refill_requirements = bridge_manager.bridge_refill_requirements(
+                requests_params=params, force_update=False
+            )
 
         for request_status in refill_requirements["bridge_request_status"]:
             if request_status["message"] == "no routes found":
@@ -1036,6 +1055,53 @@ class TestQuoteBundleFallback:
 
         assert bundle.provider_requests[0].provider_id == MAYAN_PROVIDER_ID
         assert bundle.provider_requests[0].status == ProviderRequestStatus.QUOTE_DONE
+
+    def test_relay_rate_limit_replaced_by_fallback_still_skips(self) -> None:
+        """A Relay ``RATE_LIMITED`` quote skips the live test even after Mayan answers."""
+        mgr = _make_bare_manager()
+
+        def relay_quote(req: ProviderRequest) -> None:
+            req.status = ProviderRequestStatus.QUOTE_FAILED
+            req.quote_data = QuoteData(
+                eta=None,
+                elapsed_time=0.1,
+                message="You reached the rate limit for quotes without an API key.",
+                timestamp=int(time.time()),
+                provider_data={
+                    "response": {"errorCode": RELAY_RATE_LIMITED_ERROR_CODE}
+                },
+            )
+
+        mgr._providers[RELAY_PROVIDER_ID].quote.side_effect = relay_quote
+
+        def mayan_quote(req: ProviderRequest) -> None:
+            req.status = ProviderRequestStatus.QUOTE_DONE
+
+        mayan_mock = mgr._providers[MAYAN_PROVIDER_ID]
+        mayan_mock.create_request.return_value = _make_provider_request(
+            provider_id=MAYAN_PROVIDER_ID,
+            status=ProviderRequestStatus.CREATED,
+        )
+        mayan_mock.quote.side_effect = mayan_quote
+        bundle = ProviderRequestBundle(
+            id="rb-test",
+            requests_params=[_route_params()],
+            provider_requests=[
+                _make_provider_request(
+                    provider_id=RELAY_PROVIDER_ID,
+                    fallback_provider_ids=[MAYAN_PROVIDER_ID],
+                )
+            ],
+            timestamp=int(time.time()),
+        )
+
+        def quote_while_watching_relay() -> None:
+            with _skip_if_relay_rate_limited_during(mgr):
+                mgr.quote_bundle(bundle)
+
+        with pytest.raises(pytest.skip.Exception):
+            quote_while_watching_relay()
+        assert bundle.provider_requests[0].provider_id == MAYAN_PROVIDER_ID
 
     def test_all_fallbacks_fail(self) -> None:
         """Primary and all fallbacks fail → final status is QUOTE_FAILED."""
