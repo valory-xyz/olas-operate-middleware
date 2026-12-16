@@ -27,10 +27,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from operate.constants import PEARL_STORE_JSON
+from operate.exceptions import PackageCidMismatchError
 from operate.keys import KeysManager
 from operate.migration import MigrationManager
 from operate.operate_types import LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
+
+from tests.test_service_package_download import OTHER_CID, _serve_fixture
 
 
 class TestMigrateWallets:
@@ -603,7 +606,7 @@ class TestMigrateKeysNonKeyFile:
 
 
 class TestMigrateServiceVersionMigrationPaths:
-    """Tests for _migrate_service version migration paths with IPFSTool mocked."""
+    """Tests for _migrate_service version migration paths with the download mocked."""
 
     def test_migrate_service_v7_replaces_0xm_multisig(self, tmp_path: Path) -> None:
         """Test v<7 migration replaces '0xm' multisig with NON_EXISTENT_MULTISIG (line 347)."""
@@ -648,13 +651,13 @@ class TestMigrateServiceVersionMigrationPaths:
         mock_pkg = service_dir / "trader_pearl"
         mock_pkg.mkdir(exist_ok=True)
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_pkg)
+        with patch("operate.migration.download_verified", return_value=mock_pkg):
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
 
         assert result is True
+        assert mock_pkg.exists()
         updated = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
         # multisig should have been replaced (no longer "0xm")
         assert updated["chain_configs"]["gnosis"]["chain_data"]["multisig"] != "0xm"
@@ -704,8 +707,7 @@ class TestMigrateServiceVersionMigrationPaths:
         mock_pkg = service_dir / "trader_pearl"
         mock_pkg.mkdir(exist_ok=True)
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_pkg)
+        with patch("operate.migration.download_verified", return_value=mock_pkg):
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
@@ -723,7 +725,7 @@ class TestMigrateServiceVersionMigrationPaths:
     def test_migrate_service_service_path_in_final_cleanup_and_rmtree(
         self, tmp_path: Path
     ) -> None:
-        """Test final cleanup uses service_path (lines 410-411) and removes existing pkg dir (line 416)."""
+        """Test final cleanup uses service_path and has `download_verified` replace the existing package dir."""
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
 
         service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v8sptest"
@@ -744,22 +746,59 @@ class TestMigrateServiceVersionMigrationPaths:
             json.dumps(config_data), encoding="utf-8"
         )
 
-        # Create a pre-existing package dir to trigger shutil.rmtree (line 416)
         existing_pkg = service_dir / "trader_pearl"
         existing_pkg.mkdir()
 
         mock_new_pkg = service_dir / "trader_pearl_new"
         mock_new_pkg.mkdir()
 
-        with patch("operate.migration.IPFSTool") as mock_ipfs_cls:
-            mock_ipfs_cls.return_value.download.return_value = str(mock_new_pkg)
+        with patch(
+            "operate.migration.download_verified", return_value=mock_new_pkg
+        ) as download:
             result = manager._migrate_service(  # pylint: disable=protected-access
                 service_dir
             )
 
         assert result is True
-        # The old existing package dir should have been removed (line 416)
-        assert not existing_pkg.exists()
+        download.assert_called_once_with(
+            hash_id="bafybeiFakeHash", target_dir=service_dir, replaces=existing_pkg
+        )
+        stored = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert stored["package_path"] == "trader_pearl_new"
+
+    def test_migrate_service_keeps_package_when_download_is_rejected(
+        self, tmp_path: Path
+    ) -> None:
+        """A rejected download propagates and leaves the stored package and config as they were."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v8sptest"
+        service_dir.mkdir()
+        config_data = {
+            "name": "Test Service",
+            "version": 8,
+            "hash": OTHER_CID,
+            "package_path": "trader_pearl",
+            "agent_addresses": ["0xcccccccccccccccccccccccccccccccccccccccc"],
+            "home_chain": "gnosis",
+            "chain_configs": {},
+            "env_variables": {},
+        }
+        (service_dir / "config.json").write_text(
+            json.dumps(config_data), encoding="utf-8"
+        )
+        existing_pkg = service_dir / "trader_pearl"
+        existing_pkg.mkdir()
+
+        with patch("operate.services.service.IPFSTool") as ipfs:
+            ipfs.return_value.download.side_effect = _serve_fixture
+            with pytest.raises(PackageCidMismatchError):
+                manager._migrate_service(
+                    service_dir
+                )  # pylint: disable=protected-access
+
+        assert existing_pkg.is_dir()
+        stored = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert stored["package_path"] == "trader_pearl"
 
 
 class TestMigrateKeysIntegerLedger:

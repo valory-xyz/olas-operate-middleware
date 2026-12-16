@@ -100,6 +100,7 @@ from operate.services.service import (
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
     Service,
+    direct_child_path,
 )
 from operate.utils.gnosis import (
     get_asset_balance,
@@ -309,11 +310,8 @@ class ServiceManager:
 
     def exists(self, service_config_id: str) -> bool:
         """Check if service exists."""
-        # Normalise and confine to the services directory: the id comes from the URL.
-        path = os.path.abspath(self.path / service_config_id)
-        if not path.startswith(os.path.join(os.path.abspath(self.path), "")):
-            return False
-        return os.path.exists(path)
+        path = direct_child_path(self.path, service_config_id)
+        return path is not None and os.path.exists(path)
 
     def get_eth_safe_tx_builder(self, ledger_config: LedgerConfig) -> EthSafeTxBuilder:
         """Get EthSafeTxBuilder instance."""
@@ -368,8 +366,12 @@ class ServiceManager:
         :param service_id: Service id
         :return: Service instance
         """
-        path = self.path / service_config_id
-        return Service.load(path=path)
+        path = direct_child_path(self.path, service_config_id)
+        if path is None:
+            raise ValueError(
+                f"Service config id {service_config_id!r} is not a direct child of the services directory."
+            )
+        return Service.load(path=Path(path))
 
     def create(
         self,

@@ -79,10 +79,12 @@ from operate.constants import (
 from operate.exceptions import (
     BackupOwnerError,
     BackupOwnerInvalidError,
+    EnvVariableNotAllowedError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
     ServicePackageDownloadError,
+    ServicePackageNotAllowedError,
 )
 from operate.funding_run.manager import (
     FundingRunConflictError,
@@ -138,6 +140,7 @@ from operate.services.funding_manager import FundingInProgressError, FundingMana
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
+from operate.services.service_allowlist import ServiceAllowlist
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
@@ -600,6 +603,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     if HEALTH_CHECKER_OFF:
         logger.warning("Healthchecker is off!!!")
+    service_allowlist = ServiceAllowlist.load()
     operate = OperateApp(home=home)
 
     funding_job: t.Optional[asyncio.Task] = None
@@ -1835,12 +1839,41 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
         return None
 
+    def _allowlist_error(
+        check: t.Callable[[], None], service_config_id: t.Optional[str] = None
+    ) -> t.Optional[JSONResponse]:
+        """Return a 400 response when an allowlist check refuses the request."""
+        try:
+            check()
+        except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
+            logger.warning(f"Service request refused ({service_config_id=}): {e}")
+            return JSONResponse(
+                content={"error": str(e), **e.to_error_fields()},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+        return None
+
+    def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
+        """Return the 502 response for a service package that failed to download or verify."""
+        logger.error(
+            f"Failed to download the service package: {e}\n{traceback.format_exc()}"
+        )
+        return JSONResponse(
+            content={
+                "error": "Failed to download the service package. Please check the logs.",
+                **e.to_error_fields(),
+            },
+            status_code=HTTPStatus.BAD_GATEWAY,
+        )
+
     @app.post("/api/v2/service", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         template = await request.json()
-        error = _agent_release_error(template, required=True) or _service_rpc_error(
-            template
+        error = (
+            _agent_release_error(template, required=True)
+            or _service_rpc_error(template)
+            or _allowlist_error(lambda: service_allowlist.check_create(template))
         )
         if error is not None:
             return error
@@ -1848,16 +1881,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         try:
             output = manager.create(service_template=template)
         except ServicePackageDownloadError as e:
-            logger.error(
-                f"Failed to download the service package: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to download the service package. Please check the logs.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_GATEWAY,
-            )
+            return _package_download_error(e)
 
         return JSONResponse(content=output.json)
 
@@ -1963,8 +1987,18 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return service_not_found_error(service_config_id=service_config_id)
 
         template = await request.json()
-        error = _agent_release_error(template, required=False) or _service_rpc_error(
-            template
+        partial_update = request.method != "PUT"
+        error = (
+            _agent_release_error(template, required=False)
+            or _service_rpc_error(template)
+            or _allowlist_error(
+                lambda: service_allowlist.check_update(
+                    template,
+                    manager.load(service_config_id=service_config_id),
+                    partial=partial_update,
+                ),
+                service_config_id=service_config_id,
+            )
         )
         if error is not None:
             return error
@@ -1972,21 +2006,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             "allow_different_service_public_id", False
         )
 
-        if request.method == "PUT":
-            partial_update = False
-        else:
-            partial_update = True
-
         logger.info(
             f"_update_service {partial_update=} {allow_different_service_public_id=}"
         )
 
-        output = manager.update(
-            service_config_id=service_config_id,
-            service_template=template,
-            allow_different_service_public_id=allow_different_service_public_id,
-            partial_update=partial_update,
-        )
+        try:
+            output = manager.update(
+                service_config_id=service_config_id,
+                service_template=template,
+                allow_different_service_public_id=allow_different_service_public_id,
+                partial_update=partial_update,
+            )
+        except ServicePackageDownloadError as e:
+            return _package_download_error(e)
 
         return JSONResponse(content=output.json)
 

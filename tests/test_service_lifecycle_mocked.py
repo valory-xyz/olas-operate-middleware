@@ -39,51 +39,12 @@ from operate.services.service import NON_EXISTENT_MULTISIG, NON_EXISTENT_TOKEN, 
 
 
 @pytest.fixture
-def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path], str]:
-    """Mock IPFS download to avoid network calls."""
-
-    def fake_download(hash_id: str, target_dir: Path) -> str:
-        """Create fake service package structure."""
-        # Create minimal service package structure
-        package_dir = target_dir / "service_package"
-        package_dir.mkdir(parents=True, exist_ok=True)
-
-        # Create aea-config.yaml
-        aea_config = package_dir / "aea-config.yaml"
-        aea_config.write_text(
-            "agent_name: test_agent\n"
-            "author: valory\n"
-            "version: 0.1.0\n"
-            "description: Test service\n"
-            "license: Apache-2.0\n"
-        )
-
-        # Create service.yaml
-        service_config = package_dir / "service.yaml"
-        service_config.write_text(
-            "name: test_service\n"
-            "author: valory\n"
-            "version: 0.1.0\n"
-            "number_of_agents: 4\n"
-        )
-
-        return str(package_dir)
-
-    # Patch IPFSTool
-    mock_ipfs_tool = MagicMock()
-    mock_ipfs_tool.return_value.download = fake_download
-    monkeypatch.setattr("operate.services.service.IPFSTool", mock_ipfs_tool)
-
-    return fake_download
-
-
-@pytest.fixture
 def service_template() -> t.Dict[str, t.Any]:
     """Create a minimal service template for testing."""
     return {
         "name": "test_service",
         "description": "Test service for unit tests",
-        "hash": "bafytest123",
+        "hash": "bafytest123aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "home_chain": "ethereum",
         "configurations": {
             "ethereum": {
@@ -135,7 +96,7 @@ class TestServiceCreationMocked:
         # Verify service was created
         assert service.service_config_id.startswith("sc-")
         assert service.path.exists()
-        assert service.hash == "bafytest123"
+        assert service.hash == service_template["hash"]
 
         # Verify chain configs were created
         assert "ethereum" in service.chain_configs
@@ -182,7 +143,7 @@ class TestServiceCreationMocked:
         multi_chain_template = {
             "name": "multi_chain_service",
             "description": "Service with multiple chain configs",
-            "hash": "bafytest456",
+            "hash": "bafytest456aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "home_chain": "ethereum",
             "configurations": {
                 "ethereum": {
@@ -540,7 +501,7 @@ class TestServiceChainConfigManagement:
         multi_chain_template = {
             "name": "multi_chain_test",
             "description": "Test independence of chain configs",
-            "hash": "bafytest999",
+            "hash": "bafytest999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "home_chain": "ethereum",
             "configurations": {
                 "ethereum": {
