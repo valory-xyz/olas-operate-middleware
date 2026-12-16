@@ -24,7 +24,7 @@ def service_template() -> t.Dict[str, t.Any]:
     return {
         "name": "test_service",
         "description": "Test service for balance tests",
-        "hash": "bafytest123",
+        "hash": "bafytest123aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "home_chain": "ethereum",
         "configurations": {
             "ethereum": {

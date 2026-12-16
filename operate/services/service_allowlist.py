@@ -19,13 +19,14 @@
 """The service packages, agent releases and env variables the API accepts."""
 
 import json
+import re
 import typing as t
 from pathlib import Path
 
+from aea.helpers.base import IPFS_HASH_REGEX
 from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
-from operate.constants import PACKAGE_CID
 from operate.data import DATA_DIR
 from operate.exceptions import (
     EnvVariableNotAllowedError,
@@ -67,7 +68,7 @@ _STRICT = ConfigDict(extra="forbid", strict=True)
 
 def _package_cid(value: str) -> str:
     """Return `value` when it is a package CID."""
-    if not PACKAGE_CID.fullmatch(value):
+    if not re.fullmatch(IPFS_HASH_REGEX, value):
         raise ValueError(f"{value!r} is not a package CID")
     return value
 

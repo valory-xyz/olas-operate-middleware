@@ -126,8 +126,6 @@ NO_STAKING_PROGRAM_ID = "no_staking"
 AGENT_RELEASE_PUBLISHERS = frozenset({"valory-xyz"})
 # A release's repository name and tag are single path segments of plain characters.
 AGENT_RELEASE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-# A package hash (IPFS CID) is a single path segment of letters and digits.
-PACKAGE_CID = re.compile(r"[A-Za-z0-9]+")
 
 DEPLOYMENT_START_TRIES_NUM = 3
 IPFS_CHECK_URL = "https://gateway.autonolas.tech/ipfs/bafybeigcllaxn4ycjjvika3zd6eicksuriez2wtg67gx7pamhcazl3tv54/echo/README.md"

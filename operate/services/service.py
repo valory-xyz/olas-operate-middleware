@@ -24,6 +24,7 @@ import multiprocessing
 import os
 import pickle  # nosec
 import platform
+import re
 import shutil
 import subprocess  # nosec
 import sys
@@ -45,6 +46,7 @@ from aea.configurations.constants import (
     PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
 )
+from aea.helpers.base import IPFS_HASH_REGEX
 from aea.helpers.ipfs.base import IPFSHashOnly
 from aea.helpers.logging import setup_logger
 from aea.helpers.yaml_utils import yaml_dump, yaml_load, yaml_load_all
@@ -82,7 +84,6 @@ from operate.constants import (
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_READ_BLOCK_SIZE,
     HEALTHCHECK_JSON,
-    PACKAGE_CID,
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
@@ -169,7 +170,7 @@ def download_verified(
     hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
 ) -> Path:
     """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces` (a package directory in `target_dir`)."""
-    if not PACKAGE_CID.fullmatch(hash_id):
+    if not re.fullmatch(IPFS_HASH_REGEX, hash_id):
         raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:

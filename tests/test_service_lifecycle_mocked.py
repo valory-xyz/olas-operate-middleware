@@ -44,7 +44,7 @@ def service_template() -> t.Dict[str, t.Any]:
     return {
         "name": "test_service",
         "description": "Test service for unit tests",
-        "hash": "bafytest123",
+        "hash": "bafytest123aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "home_chain": "ethereum",
         "configurations": {
             "ethereum": {
@@ -96,7 +96,10 @@ class TestServiceCreationMocked:
         # Verify service was created
         assert service.service_config_id.startswith("sc-")
         assert service.path.exists()
-        assert service.hash == "bafytest123"
+        assert (
+            service.hash
+            == "bafytest123aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
 
         # Verify chain configs were created
         assert "ethereum" in service.chain_configs
@@ -143,7 +146,7 @@ class TestServiceCreationMocked:
         multi_chain_template = {
             "name": "multi_chain_service",
             "description": "Service with multiple chain configs",
-            "hash": "bafytest456",
+            "hash": "bafytest456aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "home_chain": "ethereum",
             "configurations": {
                 "ethereum": {
@@ -501,7 +504,7 @@ class TestServiceChainConfigManagement:
         multi_chain_template = {
             "name": "multi_chain_test",
             "description": "Test independence of chain configs",
-            "hash": "bafytest999",
+            "hash": "bafytest999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "home_chain": "ethereum",
             "configurations": {
                 "ethereum": {
