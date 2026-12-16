@@ -36,6 +36,7 @@ import uuid
 from copy import copy
 from dataclasses import dataclass
 from json import JSONDecodeError
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import requests
@@ -740,7 +741,7 @@ class Deployment(LocalResource):
         chain: t.Optional[str] = None,
         with_tm: bool = True,
     ) -> None:
-        """Build host depployment."""
+        """Build host deployment."""
         build = self.path / DEPLOYMENT_DIR
         service = Service.load(path=self.path)
         if service.helper.config.number_of_agents > 1:
@@ -864,19 +865,28 @@ class Deployment(LocalResource):
             )
 
     def _build_host_in_child_process(
-        self, env: t.Dict[str, str], **kwargs: t.Any
+        self,
+        env: t.Dict[str, str],
+        keys: t.List[t.Dict],
+        chain: t.Optional[str],
+        with_tm: bool,
     ) -> None:
         """Run `_build_host` in a child process with `env`, so this process's environment is left as is."""
         receiver, sender = multiprocessing.Pipe(duplex=False)
         process = multiprocessing.Process(
-            target=_run_host_build, args=(sender, self.path, env, kwargs)
+            target=Deployment._run_host_build,
+            args=(sender, self.path, env, keys, chain, with_tm),
         )
         process.start()
         sender.close()
+        reported = False
+        error: t.Optional[BaseException] = None
+        child_traceback: t.Optional[str] = None
         try:
             error, child_traceback = receiver.recv()
+            reported = True
         except EOFError:
-            error, child_traceback = None, None
+            pass
         finally:
             receiver.close()
             process.join()
@@ -885,11 +895,40 @@ class Deployment(LocalResource):
                 f"Host build of service {self.path.name} failed in the child process:\n{child_traceback}"
             )
             raise error
-        if process.exitcode != 0:
-            message = f"Host build of service {self.path.name} exited with code {process.exitcode}."
+        # A child that reported success may still exit non-zero (aea + PyInstaller exit hooks on Linux), so the code counts only when nothing was reported.
+        if not reported:
+            message = f"Host build of service {self.path.name} exited with code {process.exitcode} without reporting a result."
             logger.error(message)
             raise RuntimeError(message)
         self.status = Deployment.load(path=self.path).status
+
+    @staticmethod
+    def _run_host_build(  # pragma: no cover
+        sender: Connection,
+        path: Path,
+        env: t.Dict[str, str],
+        keys: t.List[t.Dict],
+        chain: t.Optional[str],
+        with_tm: bool,
+    ) -> None:
+        """Child-process entry point of a host build; sends back `(error, traceback)`, both `None` on success, with an unpicklable error replaced by `RuntimeError("<type>: <message>")`."""
+        error: t.Optional[BaseException] = None
+        child_traceback: t.Optional[str] = None
+        try:
+            os.environ.clear()
+            os.environ.update(env)
+            Deployment.load(path=path)._build_host(
+                keys=keys, chain=chain, with_tm=with_tm
+            )
+        except Exception as e:  # pylint: disable=broad-except
+            error = e
+            child_traceback = traceback.format_exc()
+        try:
+            pickle.loads(pickle.dumps(error))  # nosec
+        except Exception:  # pylint: disable=broad-except
+            error = RuntimeError(f"{type(error).__name__}: {error}")
+        sender.send((error, child_traceback))
+        sender.close()
 
     def start(
         self,
@@ -1705,26 +1744,3 @@ class Service(LocalResource):
                         funding_requests[chain_str][address][asset] = 0
 
         return funding_requests
-
-
-def _run_host_build(  # pragma: no cover
-    sender: t.Any, path: Path, env: t.Dict[str, str], kwargs: t.Dict[str, t.Any]
-) -> None:
-    """Child-process entry point of a host build; sends back `(error, traceback)`, both `None` on success, with an unpicklable error replaced by `RuntimeError("<type>: <message>")`."""
-    error: t.Optional[BaseException] = None
-    child_traceback: t.Optional[str] = None
-    try:
-        os.environ.clear()
-        os.environ.update(env)
-        Deployment.load(path=path)._build_host(  # pylint: disable=protected-access
-            **kwargs
-        )
-    except Exception as e:  # pylint: disable=broad-except
-        error = e
-        child_traceback = traceback.format_exc()
-    try:
-        pickle.loads(pickle.dumps(error))  # nosec
-    except Exception:  # pylint: disable=broad-except
-        error = RuntimeError(f"{type(error).__name__}: {error}")
-    sender.send((error, child_traceback))
-    sender.close()

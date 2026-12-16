@@ -1175,6 +1175,17 @@ def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
     os._exit(3)  # pylint: disable=protected-access
 
 
+def _report_success_then_exit_1(sender: t.Any, path: Path, *args: t.Any) -> None:
+    """Stand in for Deployment._run_host_build: report success, store BUILT, then exit 1."""
+    del args
+    depl = Deployment.load(path=path)
+    depl.status = DeploymentStatus.BUILT
+    depl.store()
+    sender.send((None, None))
+    sender.close()
+    os._exit(1)  # pylint: disable=protected-access
+
+
 class TestClearHostBuild:
     """Deployment._clear_host_build stops and removes a build in this process."""
 
@@ -1271,12 +1282,12 @@ class TestHostBuildChildProcess:
         return depl, service.path
 
     def test_host_build_leaves_environment_unchanged(self, tmp_path: Path) -> None:
-        """Template variables reach the build; this process's environment does not change."""
-        os.environ.pop("TEMPLATE_VAR", None)
+        """Template variables reach the build over the middleware's own; this process's environment does not change."""
         environment = dict(os.environ)
-        with patch.dict(os.environ, {"PARENT_VAR": "parent"}):
+        parent = {"PARENT_VAR": "parent", "TEMPLATE_VAR": "stale"}
+        with patch.dict(os.environ, parent):
             depl, path = self._build(tmp_path, _fake_host_build_writing_env)
-            assert dict(os.environ) == {**environment, "PARENT_VAR": "parent"}
+            assert dict(os.environ) == {**environment, **parent}
 
         assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
             "TEMPLATE_VAR": "from-template",
@@ -1309,6 +1320,19 @@ class TestHostBuildChildProcess:
         """An error that pickles but cannot be unpickled arrives as a RuntimeError naming it."""
         with pytest.raises(RuntimeError, match="_TwoArgumentError: two parts"):
             self._build(tmp_path, _fake_host_build_unloadable)
+
+    def test_host_build_reported_success_wins_over_exit_code(
+        self, tmp_path: Path
+    ) -> None:
+        """A child that reports success and then exits non-zero (aea + PyInstaller on Linux) builds."""
+        with patch.object(
+            Deployment,
+            "_run_host_build",
+            staticmethod(_report_success_then_exit_1),
+        ):
+            depl, _ = self._build(tmp_path, _fake_host_build_writing_env)
+
+        assert depl.status == DeploymentStatus.BUILT
 
     def test_host_build_child_exit_reaches_caller(self, tmp_path: Path) -> None:
         """A child that dies without reporting raises, and logs, its exit code and the service."""
