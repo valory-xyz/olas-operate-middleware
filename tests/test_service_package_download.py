@@ -159,12 +159,8 @@ def test_update_reports_an_ipfs_failure_as_a_package_download_error(
     assert Service.load(service.path).hash == stored_hash
 
 
-def test_update_replaces_package_once_verified(tmp_path: Path, ipfs: t.Any) -> None:
-    """An update to a matching package replaces the stored one."""
-    service = _make_service(tmp_path, package_path="old_package")
-    old_package = service.path / "old_package"
-    old_package.mkdir()
-
+def _update_to_trader_pearl(service: Service) -> None:
+    """Partially update `service` to the trader_pearl CID, without the public ID lookup or ledger config."""
     with (
         patch.object(
             Service, "service_public_id", return_value="valory/trader_pearl:0.1.0"
@@ -176,6 +172,15 @@ def test_update_replaces_package_once_verified(tmp_path: Path, ipfs: t.Any) -> N
             allow_different_service_public_id=True,
             partial_update=True,
         )
+
+
+def test_update_replaces_package_once_verified(tmp_path: Path, ipfs: t.Any) -> None:
+    """An update to a matching package replaces the stored one."""
+    service = _make_service(tmp_path, package_path="old_package")
+    old_package = service.path / "old_package"
+    old_package.mkdir()
+
+    _update_to_trader_pearl(service)
 
     assert not old_package.exists()
     assert (service.path / "trader_pearl" / "service.yaml").exists()
@@ -295,17 +300,7 @@ def test_update_keeps_the_package_it_downloaded(
     if package_path:
         shutil.copytree(PACKAGES_DIR / "trader_pearl", service.path / package_path)
 
-    with (
-        patch.object(
-            Service, "service_public_id", return_value="valory/trader_pearl:0.1.0"
-        ),
-        patch.object(ServiceHelper, "ledger_configs", return_value={}),
-    ):
-        service.update(
-            {"hash": TRADER_PEARL_CID},
-            allow_different_service_public_id=True,
-            partial_update=True,
-        )
+    _update_to_trader_pearl(service)
 
     assert (service.path / "trader_pearl" / "service.yaml").exists()
     assert Service.load(service.path).hash == TRADER_PEARL_CID

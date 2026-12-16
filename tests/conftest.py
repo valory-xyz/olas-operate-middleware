@@ -898,12 +898,18 @@ def test_env(tmp_path: Path, password: str, test_operate: OperateApp) -> Operate
 
 
 @pytest.fixture
-def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path], str]:
+def mock_ipfs_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> t.Callable[[str, t.Union[str, Path]], str]:
     """Mock IPFS download to avoid network calls."""
 
-    def fake_download(hash_id: str, target_dir: Path) -> str:
+    # Patch IPFSTool; the fake package hashes to whatever CID was asked for.
+    requested: t.Dict[str, str] = {}
+
+    def fake_download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
         """Create fake service package structure."""
-        package_dir = target_dir / "service_package"
+        requested["hash"] = hash_id
+        package_dir = Path(target_dir) / "service_package"
         package_dir.mkdir(parents=True, exist_ok=True)
 
         aea_config = package_dir / "aea-config.yaml"
@@ -925,15 +931,8 @@ def mock_ipfs_download(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[str, Path
 
         return str(package_dir)
 
-    # Patch IPFSTool; the fake package hashes to whatever CID was asked for.
-    requested: t.Dict[str, str] = {}
-
-    def download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
-        requested["hash"] = hash_id
-        return fake_download(hash_id, Path(target_dir))
-
     mock_ipfs_tool = MagicMock()
-    mock_ipfs_tool.return_value.download = download
+    mock_ipfs_tool.return_value.download = fake_download
     monkeypatch.setattr("operate.services.service.IPFSTool", mock_ipfs_tool)
     monkeypatch.setattr(
         "operate.services.service.IPFSHashOnly.get", lambda _path: requested["hash"]
