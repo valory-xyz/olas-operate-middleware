@@ -1182,17 +1182,43 @@ class TestDeploymentBuildAgentReleaseEnv:
 
         assert seen[AGENT_RELEASE_ENV_VAR] == "v0.43.1"
 
-    def test_build_leaves_no_release_variable_behind(self, tmp_path: Path) -> None:
-        """os.environ after the build equals os.environ before it."""
+    def test_build_puts_back_a_preset_release_variable(self, tmp_path: Path) -> None:
+        """A value the daemon already had is back once the build has overwritten it."""
         mock_service = self._make_mock_service(
             {"is_aea": True, "repository": {"version": "v0.43.1"}}
         )
-        os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
-        env_before = dict(os.environ)
 
-        self._build_and_capture_env(tmp_path, mock_service)
+        with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "prior"}):
+            seen = self._build_and_capture_env(tmp_path, mock_service)
+            after = os.environ[AGENT_RELEASE_ENV_VAR]
 
-        assert dict(os.environ) == env_before
+        assert seen[AGENT_RELEASE_ENV_VAR] == "v0.43.1"
+        assert after == "prior"
+
+    def test_failed_build_leaves_no_release_variable_behind(
+        self, tmp_path: Path
+    ) -> None:
+        """A build that raises does not leak its tag into the next service's build."""
+        depl = Deployment.new(path=tmp_path)
+        mock_service = self._make_mock_service(
+            {"is_aea": True, "repository": {"version": "v0.43.1"}}
+        )
+
+        with (
+            patch.dict(os.environ, clear=False),
+            patch("operate.services.service.Service.load", return_value=mock_service),
+            patch(
+                "operate.services.service.create_ssl_certificate",
+                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+            ),
+            patch.object(depl, "_build_host", side_effect=RuntimeError("boom")),
+        ):
+            os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+            with pytest.raises(RuntimeError, match="boom"):
+                depl.build(keys_manager=MagicMock())
+            leaked = os.environ.get(AGENT_RELEASE_ENV_VAR)
+
+        assert leaked is None
 
     def test_next_build_sets_the_updated_tag(self, tmp_path: Path) -> None:
         """After the template moves the service to a new tag, the next build uses it."""

@@ -771,49 +771,52 @@ class Deployment(LocalResource):
         """
         # TODO: Maybe remove usage of chain and use home_chain always?
         original_env = os.environ.copy()
-        service = Service.load(path=self.path)
+        try:
+            service = Service.load(path=self.path)
 
-        if use_docker or use_kubernetes:
-            ssl_key_path, ssl_cert_path = create_ssl_certificate(
-                ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
-            )
-            service.update_env_variables_values(
-                {
-                    "STORE_PATH": "/data",
-                    "SSL_KEY_PATH": (
-                        Path("/data") / "ssl" / ssl_key_path.name
-                    ).as_posix(),
-                    "SSL_CERT_PATH": (
-                        Path("/data") / "ssl" / ssl_cert_path.name
-                    ).as_posix(),
-                }
-            )
-            _consume_deployment_env(service)
-            if use_docker:
-                self._build_docker(keys_manager=keys_manager, force=force, chain=chain)
-            if use_kubernetes:
-                self._build_kubernetes(keys_manager=keys_manager, force=force)
-        else:
-            ssl_key_path, ssl_cert_path = create_ssl_certificate(
-                ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
-            )
-            service.update_env_variables_values(
-                {
-                    "SSL_KEY_PATH": str(ssl_key_path),
-                    "SSL_CERT_PATH": str(ssl_cert_path),
-                }
-            )
-            _consume_deployment_env(service)
-            is_aea = service.agent_release["is_aea"]
-            self._build_host(
-                keys_manager=keys_manager,
-                force=force,
-                chain=chain,
-                with_tm=is_aea,
-            )
-
-        os.environ.clear()
-        os.environ.update(original_env)
+            if use_docker or use_kubernetes:
+                ssl_key_path, ssl_cert_path = create_ssl_certificate(
+                    ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
+                )
+                service.update_env_variables_values(
+                    {
+                        "STORE_PATH": "/data",
+                        "SSL_KEY_PATH": (
+                            Path("/data") / "ssl" / ssl_key_path.name
+                        ).as_posix(),
+                        "SSL_CERT_PATH": (
+                            Path("/data") / "ssl" / ssl_cert_path.name
+                        ).as_posix(),
+                    }
+                )
+                _consume_deployment_env(service)
+                if use_docker:
+                    self._build_docker(
+                        keys_manager=keys_manager, force=force, chain=chain
+                    )
+                if use_kubernetes:
+                    self._build_kubernetes(keys_manager=keys_manager, force=force)
+            else:
+                ssl_key_path, ssl_cert_path = create_ssl_certificate(
+                    ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
+                )
+                service.update_env_variables_values(
+                    {
+                        "SSL_KEY_PATH": str(ssl_key_path),
+                        "SSL_CERT_PATH": str(ssl_cert_path),
+                    }
+                )
+                _consume_deployment_env(service)
+                is_aea = service.agent_release["is_aea"]
+                self._build_host(
+                    keys_manager=keys_manager,
+                    force=force,
+                    chain=chain,
+                    with_tm=is_aea,
+                )
+        finally:
+            os.environ.clear()
+            os.environ.update(original_env)
 
     def start(
         self,
