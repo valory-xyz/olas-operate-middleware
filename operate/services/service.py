@@ -155,6 +155,15 @@ def _has_files_outside_cid(path: Path) -> bool:
     )
 
 
+def _package_dir_in(directory: Path, path: t.Union[str, Path]) -> t.Optional[str]:
+    """`path` (relative to `directory`, or absolute) as an absolute path when it is a direct child of `directory`."""
+    root = os.path.join(os.path.abspath(directory), "")
+    child = os.path.abspath(os.path.join(root, path))
+    if child.startswith(root) and os.path.dirname(child) == os.path.dirname(root):
+        return child
+    return None
+
+
 def download_verified(
     hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
 ) -> Path:
@@ -163,9 +172,12 @@ def download_verified(
         raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:
-        package_temp_path = Path(
-            IPFSTool().download(hash_id=hash_id, target_dir=temp_dir)
-        )
+        try:
+            package_temp_path = Path(
+                IPFSTool().download(hash_id=hash_id, target_dir=temp_dir)
+            )
+        except (IPFSError, DownloadError) as e:
+            raise ServicePackageDownloadError(str(e)) from e
         cid = IPFSHashOnly.get(str(package_temp_path))
         if cid != hash_id:
             raise PackageCidMismatchError(
@@ -175,10 +187,8 @@ def download_verified(
             raise PackageFilesOutsideCidError(
                 f"Downloaded package {hash_id} holds files its CID does not cover."
             )
-        # Normalise and confine to `target_dir`, as `ServiceManager.exists` does.
-        root = os.path.join(os.path.abspath(target_dir), "")
-        target = os.path.abspath(os.path.join(root, package_temp_path.name))
-        if not target.startswith(root) or target == root:
+        target = _package_dir_in(target_dir, package_temp_path.name)
+        if target is None:
             raise PackageFilesOutsideCidError(
                 f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
             )
@@ -186,13 +196,8 @@ def download_verified(
             shutil.rmtree(target)
         shutil.move(package_temp_path, target)
     if replaces is not None:
-        old = os.path.abspath(replaces)
-        if (
-            old.startswith(root)
-            and os.path.dirname(old) == root.rstrip(os.sep)
-            and old != target
-            and os.path.isdir(old)
-        ):
+        old = _package_dir_in(target_dir, replaces)
+        if old is not None and old != target and os.path.isdir(old):
             shutil.rmtree(old)
     return Path(target)
 
@@ -1100,12 +1105,9 @@ class Service(LocalResource):
         service_template: ServiceTemplate,
     ) -> "Service":
         """Download the service package into `path` and build the service."""
-        try:
-            package_absolute_path = download_verified(
-                hash_id=service_template["hash"], target_dir=path
-            )
-        except (IPFSError, DownloadError) as e:
-            raise ServicePackageDownloadError(str(e)) from e
+        package_absolute_path = download_verified(
+            hash_id=service_template["hash"], target_dir=path
+        )
 
         chain_configs = {}
         for chain_str, config in service_template["configurations"].items():

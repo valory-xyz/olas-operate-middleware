@@ -24,6 +24,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from aea_cli_ipfs.exceptions import DownloadError
+from aea_cli_ipfs.ipfs_client import IPFSError
 
 from operate.exceptions import (
     PackageCidMismatchError,
@@ -102,6 +104,31 @@ def test_update_keeps_package_on_cid_mismatch(tmp_path: Path, ipfs: t.Any) -> No
 
     with pytest.raises(PackageCidMismatchError):
         service.update({"hash": OTHER_CID}, allow_different_service_public_id=True)
+
+    assert (package / "service.yaml").exists()
+    assert Service.load(service.path).hash == stored_hash
+
+
+@pytest.mark.parametrize(
+    "failure", [IPFSError("unreachable"), DownloadError("Failed to download")]
+)
+@pytest.mark.parametrize("allow_different_service_public_id", [True, False])
+def test_update_reports_an_ipfs_failure_as_a_package_download_error(
+    tmp_path: Path, failure: Exception, allow_different_service_public_id: bool
+) -> None:
+    """An IPFS failure during update, in the public ID lookup or the download, is a ServicePackageDownloadError and keeps the stored package and hash."""
+    service = _make_service(tmp_path, package_path="trader_pearl")
+    package = service.path / "trader_pearl"
+    shutil.copytree(PACKAGES_DIR / "trader_pearl", package)
+    stored_hash = service.hash
+
+    with patch("operate.services.service.IPFSTool") as tool:
+        tool.return_value.download.side_effect = failure
+        with pytest.raises(ServicePackageDownloadError, match=str(failure)):
+            service.update(
+                {"hash": OTHER_CID},
+                allow_different_service_public_id=allow_different_service_public_id,
+            )
 
     assert (package / "service.yaml").exists()
     assert Service.load(service.path).hash == stored_hash
