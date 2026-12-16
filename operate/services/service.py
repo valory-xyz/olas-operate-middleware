@@ -881,10 +881,14 @@ class Deployment(LocalResource):
             receiver.close()
             process.join()
         if error is not None:
-            logger.error(f"Host build failed in the child process:\n{child_traceback}")
+            logger.error(
+                f"Host build of service {self.path.name} failed in the child process:\n{child_traceback}"
+            )
             raise error
         if process.exitcode != 0:
-            raise RuntimeError(f"Host build exited with code {process.exitcode}.")
+            message = f"Host build of service {self.path.name} exited with code {process.exitcode}."
+            logger.error(message)
+            raise RuntimeError(message)
         self.status = Deployment.load(path=self.path).status
 
     def start(

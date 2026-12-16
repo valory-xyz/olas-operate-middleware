@@ -1295,6 +1295,7 @@ class TestHostBuildChildProcess:
         assert dict(os.environ) == environment
         logged = mock_logger.error.call_args.args[0]
         assert "_fake_host_build_failing" in logged
+        assert "sc-test" in logged
 
     def test_host_build_unpicklable_error_reaches_caller(self, tmp_path: Path) -> None:
         """An error that cannot cross processes arrives as a RuntimeError naming it."""
@@ -1307,9 +1308,15 @@ class TestHostBuildChildProcess:
             self._build(tmp_path, _fake_host_build_unloadable)
 
     def test_host_build_child_exit_reaches_caller(self, tmp_path: Path) -> None:
-        """A child that dies without reporting raises with its exit code."""
-        with pytest.raises(RuntimeError, match="exited with code 3"):
+        """A child that dies without reporting raises, and logs, its exit code and the service."""
+        with (
+            patch("operate.services.service.logger") as mock_logger,
+            pytest.raises(RuntimeError, match="exited with code 3") as error,
+        ):
             self._build(tmp_path, _fake_host_build_dying)
+
+        assert "sc-test" in str(error.value)
+        mock_logger.error.assert_called_once_with(str(error.value))
 
 
 def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
