@@ -287,7 +287,7 @@ class ServiceAllowlist:
     def check_update(
         self, template: t.Dict, service: "Service", *, partial: bool
     ) -> None:
-        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules."""
+        """Raise unless an update moves only to a listed package and keeps the release and env rules of the package it ends on."""
         resulting_hash = template.get("hash", service.hash)
         hash_changed = resulting_hash != service.hash
         resulting_home_chain = template.get("home_chain", service.home_chain)

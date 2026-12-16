@@ -945,7 +945,7 @@ def test_create_app_refuses_to_start_with_malformed_allowlist() -> None:
 
 
 class TestApi:
-    """The create and update handlers answer refusals with 400."""
+    """The create and update handlers answer refusals with 400, download failures with 502 and accepted requests with 200."""
 
     @pytest.fixture(name="client")
     def fixture_client(self, allowlist: ServiceAllowlist) -> t.Iterator[t.Any]:

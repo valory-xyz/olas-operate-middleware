@@ -725,7 +725,7 @@ class TestMigrateServiceVersionMigrationPaths:
     def test_migrate_service_service_path_in_final_cleanup_and_rmtree(
         self, tmp_path: Path
     ) -> None:
-        """Test final cleanup uses service_path and removes the existing package dir once the new one is downloaded."""
+        """Test final cleanup uses service_path and has `download_verified` replace the existing package dir."""
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
 
         service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v8sptest"

@@ -1710,7 +1710,7 @@ class Service(LocalResource):
 def _run_host_build(  # pragma: no cover
     sender: t.Any, path: Path, env: t.Dict[str, str], kwargs: t.Dict[str, t.Any]
 ) -> None:
-    """Child-process entry point of a host build; sends back `None` or the raised error."""
+    """Child-process entry point of a host build; sends back `(error, traceback)`, both `None` on success, with an unpicklable error replaced by `RuntimeError("<type>: <message>")`."""
     error: t.Optional[BaseException] = None
     child_traceback: t.Optional[str] = None
     try:
