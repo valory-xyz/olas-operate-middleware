@@ -307,13 +307,17 @@ class ServiceManager:
         services, _ = self.get_all_services()
         return [service.json for service in services]
 
-    def exists(self, service_config_id: str) -> bool:
-        """Check if service exists."""
-        # Normalise and confine to the services directory: the id comes from the URL.
+    def _service_path(self, service_config_id: str) -> t.Optional[str]:
+        """The service's directory, normalised; `None` when the id (from the URL) resolves outside the services directory."""
         path = os.path.abspath(self.path / service_config_id)
         if not path.startswith(os.path.join(os.path.abspath(self.path), "")):
-            return False
-        return os.path.exists(path)
+            return None
+        return path
+
+    def exists(self, service_config_id: str) -> bool:
+        """Check if service exists."""
+        path = self._service_path(service_config_id)
+        return path is not None and os.path.exists(path)
 
     def get_eth_safe_tx_builder(self, ledger_config: LedgerConfig) -> EthSafeTxBuilder:
         """Get EthSafeTxBuilder instance."""
@@ -368,8 +372,12 @@ class ServiceManager:
         :param service_id: Service id
         :return: Service instance
         """
-        path = self.path / service_config_id
-        return Service.load(path=path)
+        path = self._service_path(service_config_id)
+        if path is None:
+            raise ValueError(
+                f"Service config id {service_config_id!r} is outside the services directory."
+            )
+        return Service.load(path=Path(path))
 
     def create(
         self,

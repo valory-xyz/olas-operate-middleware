@@ -342,7 +342,7 @@ class TestExists:
     def test_exists_false_outside_services_dir(
         self, tmp_path: Path, service_config_id: str
     ) -> None:
-        """Returns False for an id that resolves to the directory or beyond it."""
+        """`exists` is False, and `load` raises, for an id that resolves to the directory or beyond it."""
         services_dir = tmp_path / "services"
         services_dir.mkdir()
         (tmp_path / "sibling").mkdir()
@@ -358,6 +358,8 @@ class TestExists:
             logger=logging.getLogger("test"),
         )
         assert manager.exists(service_config_id) is False
+        with pytest.raises(ValueError, match="outside the services directory"):
+            manager.load(service_config_id)
 
 
 class TestGetOnChainManagerAndBuilder:
