@@ -246,6 +246,32 @@ class TestLoad:
                     ],
                 }
             ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": "../not-a-cid",
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {},
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "version": 1,
+                    "services": [
+                        {
+                            "hash": TRADER_HASH,
+                            "agent_release": TRADER_RELEASE,
+                            "env_variables": {
+                                "A": {"provision_type": "fixed", "value_by_chain": {}},
+                            },
+                        }
+                    ],
+                }
+            ),
         ],
         ids=[
             "missing",
@@ -258,6 +284,8 @@ class TestLoad:
             "fixed-with-both-values",
             "user-with-value",
             "duplicate-hash",
+            "non-cid-hash",
+            "empty-value-by-chain",
         ],
     )
     def test_startup_refuses_malformed_allowlist(

@@ -82,7 +82,7 @@ class ServicePackageNotAllowedError(Exception):
 
 
 class EnvVariableNotAllowedError(Exception):
-    """A service env variable does not match what its package declares."""
+    """A service env variable is not allowed: its name is forbidden, or it does not match what its package declares."""
 
     error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
 

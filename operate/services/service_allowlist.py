@@ -22,9 +22,10 @@ import json
 import typing as t
 from pathlib import Path
 
-from pydantic import ConfigDict, TypeAdapter, ValidationError
+from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
+from operate.constants import PACKAGE_CID
 from operate.data import DATA_DIR
 from operate.exceptions import (
     EnvVariableNotAllowedError,
@@ -64,6 +65,13 @@ FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
 _STRICT = ConfigDict(extra="forbid", strict=True)
 
 
+def _package_cid(value: str) -> str:
+    """Return `value` when it is a package CID."""
+    if not PACKAGE_CID.fullmatch(value):
+        raise ValueError(f"{value!r} is not a package CID")
+    return value
+
+
 class FixedValueEnv(TypedDict):
     """A fixed env variable with one value."""
 
@@ -79,7 +87,7 @@ class FixedByChainEnv(TypedDict):
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
     provision_type: t.Literal["fixed"]
-    value_by_chain: t.Dict[str, str]
+    value_by_chain: t.Annotated[t.Dict[str, str], Field(min_length=1)]
 
 
 class OpenEnv(TypedDict):
@@ -118,7 +126,7 @@ class AllowlistEntry(TypedDict):
 
     __pydantic_config__ = _STRICT  # type: ignore[misc]
 
-    hash: str
+    hash: t.Annotated[str, AfterValidator(_package_cid)]
     agent_release: ListedAgentRelease
     env_variables: EnvSpec
 
@@ -169,20 +177,15 @@ def _stored_env_spec(service: "Service") -> EnvSpec:
     return spec
 
 
-def _expected_fixed_value(spec: FixedEnv, home_chain: t.Any) -> t.Optional[str]:
-    """The fixed value a variable must keep; `None` when none is listed for `home_chain`."""
-    if "value" in spec:
-        return t.cast(FixedValueEnv, spec)["value"]
-    if not isinstance(home_chain, str):
-        return None
-    return t.cast(FixedByChainEnv, spec)["value_by_chain"].get(home_chain)
-
-
 def _check_fixed_value(
     name: str, value: t.Any, declared: FixedEnv, home_chain: t.Any
 ) -> None:
     """Raise unless `value` is the one `declared` lists for `home_chain`."""
-    expected = _expected_fixed_value(declared, home_chain)
+    expected: t.Optional[str] = None
+    if "value" in declared:
+        expected = t.cast(FixedValueEnv, declared)["value"]
+    elif isinstance(home_chain, str):
+        expected = t.cast(FixedByChainEnv, declared)["value_by_chain"].get(home_chain)
     if expected is None:
         raise EnvVariableNotAllowedError(
             name, f"has no listed value for home chain {home_chain!r}"
@@ -206,7 +209,8 @@ def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) 
     if not isinstance(env_variables, dict):
         raise EnvVariableNotAllowedError("env_variables", "must be a JSON object")
     for name, attributes in env_variables.items():
-        check_env_names([name])
+        if is_forbidden_env_name(name):
+            raise EnvVariableNotAllowedError(name, "may not be set for a service")
         declared = spec.get(name)
         if declared is None:
             raise EnvVariableNotAllowedError(name, "is not declared by the package")
@@ -226,26 +230,6 @@ def check_env_variables(env_variables: t.Any, spec: EnvSpec, home_chain: t.Any) 
             raise EnvVariableNotAllowedError(
                 name, f"must be a string of at most {ENV_VALUE_MAX_BYTES} bytes"
             )
-
-
-def _check_kept_fixed_values(
-    env_variables: t.Dict[str, t.Dict], spec: EnvSpec, home_chain: t.Any
-) -> None:
-    """Raise unless every kept variable `spec` declares fixed holds its value for `home_chain`.
-
-    Kept variables `spec` does not declare fixed are left alone: a `PATCH`
-    cannot remove keys, so a later `PUT` drops them.
-    """
-    for name, attributes in env_variables.items():
-        declared = spec.get(name)
-        if (
-            declared is None
-            or declared["provision_type"] != ServiceEnvProvisionType.FIXED.value
-        ):
-            continue
-        _check_fixed_value(
-            name, attributes.get("value"), t.cast(FixedEnv, declared), home_chain
-        )
 
 
 class ServiceAllowlist:
@@ -294,12 +278,7 @@ class ServiceAllowlist:
     def check_update(
         self, template: t.Dict, service: "Service", partial: bool = True
     ) -> None:
-        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules.
-
-        `partial` is a `PATCH`, which merges the sent env into the stored env;
-        a `PUT` replaces it. Fixed values are checked against the package and
-        home chain the service ends up on, stored ones included.
-        """
+        """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules."""
         resulting_hash = template.get("hash", service.hash)
         hash_changed = resulting_hash != service.hash
         resulting_home_chain = template.get("home_chain", service.home_chain)
@@ -325,9 +304,17 @@ class ServiceAllowlist:
         sent = template.get("env_variables", {})
         check_env_variables(sent, spec, resulting_home_chain)
         if partial and (hash_changed or resulting_home_chain != service.home_chain):
-            kept = {
-                name: attributes
-                for name, attributes in service.env_variables.items()
-                if name not in sent
-            }
-            _check_kept_fixed_values(kept, spec, resulting_home_chain)
+            for name, attributes in service.env_variables.items():
+                declared = spec.get(name)
+                if (
+                    name in sent
+                    or declared is None
+                    or declared["provision_type"] != ServiceEnvProvisionType.FIXED.value
+                ):
+                    continue
+                _check_fixed_value(
+                    name,
+                    attributes.get("value"),
+                    t.cast(FixedEnv, declared),
+                    resulting_home_chain,
+                )
