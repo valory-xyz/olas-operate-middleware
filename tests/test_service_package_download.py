@@ -279,11 +279,22 @@ def test_download_removes_only_a_package_in_target_dir(
     assert replaced.is_dir()
 
 
-@pytest.mark.parametrize("hash_id", ["", "../escape", "bafy/../x", "bafy\\x"])
+@pytest.mark.parametrize(
+    "hash_id",
+    [
+        "",
+        "../escape",
+        "bafy/../x",
+        "bafy\\x",
+        "bafybeiunlisted",
+        "x" * 59,
+        "Qm" + "a" * 43,
+    ],
+)
 def test_download_refuses_non_cid_hash(
     tmp_path: Path, ipfs: t.Any, hash_id: str
 ) -> None:
-    """A hash that is not an alphanumeric CID is refused before anything is downloaded."""
+    """A hash that is not an IPFS CID is refused before anything is downloaded."""
     with pytest.raises(ServicePackageDownloadError, match="not a package CID"):
         download_verified(hash_id, tmp_path)
 

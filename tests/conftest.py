@@ -903,7 +903,7 @@ def mock_ipfs_download(
 ) -> t.Callable[[str, t.Union[str, Path]], str]:
     """Mock IPFS download to avoid network calls."""
 
-    # Patch IPFSTool; the fake package hashes to whatever CID was asked for.
+    # The fake package hashes to whatever CID was asked for.
     requested: t.Dict[str, str] = {}
 
     def fake_download(hash_id: str, target_dir: t.Union[str, Path]) -> str:

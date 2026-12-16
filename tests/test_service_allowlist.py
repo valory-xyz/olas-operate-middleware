@@ -261,7 +261,7 @@ class TestLoad:
                         ],
                     }
                 )
-                for bad_hash in ("bafybeiabc/../x", "")
+                for bad_hash in ("bafybeiabc/../x", "", "bafybeiunlisted")
             ],
             json.dumps(
                 {
@@ -320,6 +320,7 @@ class TestLoad:
             "duplicate-hash",
             "cid-followed-by-a-path",
             "empty-hash",
+            "alphanumeric-non-cid-hash",
             "non-cid-hash",
             "empty-value-by-chain",
             "unknown-chain-key",
