@@ -65,7 +65,6 @@ from operate.constants import (
     FEED_PAGE_LIMIT_MAX,
     FUNDING_RUNS_DIR,
     KEYS_DIR,
-    KILL_FILE,
     MIN_PASSWORD_LENGTH,
     MSG_INVALID_MNEMONIC,
     MSG_INVALID_PASSWORD,
@@ -140,7 +139,7 @@ from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
 from operate.settings import Settings
-from operate.utils import kill_route, operate_home
+from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
@@ -571,6 +570,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._keys.mkdir(exist_ok=True)
 
     @property
+    def kill_file(self) -> Path:
+        """The file holding this app's kill route secret."""
+        return kill_file(self._path)
+
+    @property
     def json(self) -> dict:
         """Json representation of the app."""
         return {
@@ -606,9 +610,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     kill_route_id = uuid.uuid4().hex
     kill_endpoint = kill_route(kill_route_id)
-    (operate._path / KILL_FILE).write_text(  # pylint: disable=protected-access
-        kill_route_id
-    )
+    operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
@@ -867,11 +869,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         data = await run_in_executor(PearlStore.read, _pearl_store.path)
         return JSONResponse(content={"data": data}, status_code=HTTPStatus.OK)
 
+    store_write_checks = declares(
+        RouteCheck.PUBLIC, reason="Pearl's own UI store, written before login"
+    )
+
     @app.post(
         "/api/store",
-        dependencies=declares(
-            RouteCheck.PUBLIC, reason="Pearl's own UI store, written before login"
-        ),
+        dependencies=store_write_checks,
     )
     async def _set_store_key(request: Request) -> JSONResponse:
         """Set a key in the pearl store (supports dot-notation)."""
@@ -896,9 +900,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     @app.delete(
         "/api/store/{key}",
-        dependencies=declares(
-            RouteCheck.PUBLIC, reason="Pearl's own UI store, written before login"
-        ),
+        dependencies=store_write_checks,
     )
     async def _delete_store_key(key: str) -> JSONResponse:
         """Delete a key from the pearl store (supports dot-notation)."""
@@ -2710,12 +2712,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # Fund recovery endpoints
     # ---------------------------------------------------------------------------
 
+    fund_recovery_checks = declares(
+        RouteCheck.PUBLIC,
+        reason="recovers funds after the .operate folder is lost, with no account on this device",
+    )
+
     @app.post(
         "/api/fund_recovery/scan",
-        dependencies=declares(
-            RouteCheck.PUBLIC,
-            reason="recovers funds after the .operate folder is lost, with no account on this device",
-        ),
+        dependencies=fund_recovery_checks,
     )
     async def _fund_recovery_scan(request: Request) -> JSONResponse:
         """Scan for on-chain funds recoverable from a BIP-39 mnemonic.
@@ -2769,10 +2773,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     @app.post(
         "/api/fund_recovery/execute",
-        dependencies=declares(
-            RouteCheck.PUBLIC,
-            reason="recovers funds after the .operate folder is lost, with no account on this device",
-        ),
+        dependencies=fund_recovery_checks,
     )
     async def _fund_recovery_execute(request: Request) -> JSONResponse:
         """Execute the full fund recovery sequence from a BIP-39 mnemonic.
@@ -2891,9 +2892,7 @@ def _daemon(
     detach_stdin()
     # Before create_app, which replaces the previous instance's kill file.
     if TRY_TO_SHUTDOWN_PREVIOUS_INSTANCE:
-        app_single_instance = AppSingleInstance(
-            port, kill_file=operate_home(home) / KILL_FILE
-        )
+        app_single_instance = AppSingleInstance(port, kill_file=kill_file(home))
         app_single_instance.shutdown_previous_instance()
 
     app = create_app(home=home, launch=launch)

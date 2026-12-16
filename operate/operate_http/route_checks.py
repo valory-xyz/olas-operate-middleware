@@ -29,6 +29,7 @@ from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse
 
 from operate.constants import MSG_INVALID_PASSWORD
+from operate.operate_http.exceptions import RouteCheckFailed
 
 
 class Account(t.Protocol):  # pylint: disable=too-few-public-methods
@@ -75,15 +76,6 @@ class RouteCheck(str, Enum):
     LOGOUT_REQUIRED = "logout_required"
     PASSWORD_IN_BODY = "password_in_body"  # nosec B105
     PUBLIC = "public"
-
-
-class RouteCheckFailed(Exception):
-    """A declared check failed; ``response`` is what the route answers."""
-
-    def __init__(self, response: JSONResponse) -> None:
-        """Initialize the exception."""
-        super().__init__(response.status_code)
-        self.response = response
 
 
 def _operate(request: Request) -> Operate:

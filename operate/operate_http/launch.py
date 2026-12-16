@@ -86,6 +86,8 @@ def read_launch_config(
         )
     if not lines:
         raise SystemExit(f"No launch config on stdin within {timeout:g} s.")
+    if not lines[0].strip():
+        raise SystemExit("Standard input closed with no launch config.")
     try:
         data = json.loads(lines[0])
     except ValueError:

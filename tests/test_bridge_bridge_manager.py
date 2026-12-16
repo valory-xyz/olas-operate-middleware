@@ -59,7 +59,11 @@ from operate.ledger.profiles import OLAS, USDC
 from operate.operate_types import Chain, ChainAmounts, LedgerType
 
 from tests.conftest import CASSETTE_WALLET_MNEMONIC, skip_if_relay_rate_limited
-from tests.constants import OPERATE_TEST, RUNNING_IN_CI
+from tests.constants import (
+    OPERATE_TEST,
+    RELAY_RATE_LIMITED_ERROR_CODE,
+    RUNNING_IN_CI,
+)
 
 COINGECKO_PLATFORM_IDS = {
     "ethereum": "ethereum",
@@ -1063,7 +1067,9 @@ class TestQuoteBundleFallback:
                 elapsed_time=0.1,
                 message="You reached the rate limit for quotes without an API key.",
                 timestamp=int(time.time()),
-                provider_data={"response": {"errorCode": "RATE_LIMITED"}},
+                provider_data={
+                    "response": {"errorCode": RELAY_RATE_LIMITED_ERROR_CODE}
+                },
             )
 
         mgr._providers[RELAY_PROVIDER_ID].quote.side_effect = relay_quote

@@ -33,7 +33,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 from pathlib import Path
 
-from operate.constants import DEFAULT_TIMEOUT, OPERATE_HOME
+from operate.constants import DEFAULT_TIMEOUT, KILL_FILE, OPERATE_HOME
 from operate.serialization import BigInt
 
 logger = logging.getLogger(__name__)
@@ -45,8 +45,13 @@ def kill_route(secret: str) -> str:
 
 
 def operate_home(home: t.Optional[Path] = None) -> Path:
-    """The operate home: ``home``, else ``OPERATE_HOME``, resolved."""
+    """The operate home, built here so ``OperateApp`` and the kill file agree on it."""
     return (home or OPERATE_HOME).resolve()
+
+
+def kill_file(home: t.Optional[Path] = None) -> Path:
+    """The file holding the kill route's secret, in the operate home."""
+    return operate_home(home) / KILL_FILE
 
 
 def create_backup(path: Path) -> Path:

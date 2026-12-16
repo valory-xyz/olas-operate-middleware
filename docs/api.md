@@ -8,7 +8,7 @@
 {"token": "<new random value each launch>", "allowed_origin": "http://localhost:<port>"}
 ```
 
-It exits with an error, without serving, if the line does not arrive within 10 seconds, is not valid JSON, has an empty `token`, or has an `allowed_origin` other than `http://localhost:<port>`. The token is kept in memory only.
+It exits with an error, without serving, if stdin cannot be read, closes or sends a blank line, or the line does not arrive within 10 seconds; if the line is not valid JSON or not a JSON object; if `token` is missing, not a string or empty; or if `allowed_origin` is anything other than `http://localhost:<port>`. The token is kept in memory only.
 
 ## Request rules
 
@@ -28,7 +28,7 @@ Apart from CORS preflights, the only request served without the token is a `GET`
 
 ## Authentication
 
-Most endpoints require authentication. Users must first create an account and log in to access protected resources.
+Every request needs the launch token (see [Request rules](#request-rules)). On top of that, routes that need an account or a logged-in user check for them through `declares()`: users must first create an account and log in to use those routes.
 
 Each write route declares its preconditions with `declares()` (`operate/operate_http/route_checks.py`), and the declaration is what runs them: `account_required`, `login_required`, `logout_required`, `password_in_body`, or `public` with a reason. A test fails on any write route, `/shutdown` or the kill route without a declaration.
 
@@ -36,7 +36,7 @@ Each write route declares its preconditions with `declares()` (`operate/operate_
 
 ## Error Handling
 
-All endpoints return consistent error responses in JSON format:
+All endpoints return error responses in JSON format, except the plain-text `400 Disallowed CORS origin` answer to a preflight from another origin:
 
 ```json
 {
@@ -47,9 +47,11 @@ All endpoints return consistent error responses in JSON format:
 The API uses appropriate HTTP status codes:
 
 - `400 Bad Request`: Invalid request parameters
-- `401 Unauthorized`: Authentication required or invalid credentials
+- `401 Unauthorized`: Missing or wrong launch token, not logged in, or invalid credentials
+- `403 Forbidden`: Logged in where a route requires being logged out
 - `404 Not Found`: Resource not found
 - `409 Conflict`: Request conflicts with the current state of the resource
+- `415 Unsupported Media Type`: A write without `Content-Type: application/json`
 - `500 Internal Server Error`: Server-side errors
 
 ## General API Information

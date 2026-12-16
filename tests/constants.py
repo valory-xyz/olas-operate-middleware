@@ -38,6 +38,8 @@ RUNNING_IN_CI = (
     or os.getenv("CI", "").lower() == "true"
 )
 
+RELAY_RATE_LIMITED_ERROR_CODE = "RATE_LIMITED"
+
 CHAINS_TO_TEST = [Chain.GNOSIS, Chain.OPTIMISM]
 
 TEST_LAUNCH_CONFIG = LaunchConfig(

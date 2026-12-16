@@ -1050,7 +1050,6 @@ class TestProvider:
         for _ in range(2):
             timestamp = int(time.time())
             provider.quote(provider_request=provider_request)
-            skip_if_relay_rate_limited(provider_request)
             qd = provider_request.quote_data
             assert qd is not None, "Missing quote data."
             assert qd.eta is None, "Wrong quote data."

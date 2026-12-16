@@ -55,6 +55,11 @@ from tests.test_cli_unit import _make_mock_operate, _open_app
 TOKEN = TEST_LAUNCH_CONFIG["token"]
 ORIGIN = TEST_LAUNCH_CONFIG["allowed_origin"]
 KILL_SECRET = "testkillsecret"  # nosec B105
+JSON_POST_SCOPE = {
+    "type": "http",
+    "method": "POST",
+    "headers": [(b"content-type", b"application/json")],
+}
 UNAUTHORIZED = {"error": "Unauthorized."}
 
 
@@ -102,7 +107,6 @@ def test_daemon_exits_without_launch_config() -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        "",
         "not json\n",
         "[]\n",
         json.dumps({"allowed_origin": ORIGIN}),
@@ -124,6 +128,13 @@ def test_daemon_rejects_bad_launch_config(line: str) -> None:
     with pytest.raises(SystemExit) as raised:
         read_launch_config(io.StringIO(line))
     assert TOKEN not in str(raised.value)
+
+
+@pytest.mark.parametrize("line", ["", "\n", "  \n"])
+def test_closed_or_blank_stdin_is_reported(line: str) -> None:
+    """Stdin that closes or sends a blank line names the missing config, not bad JSON."""
+    with pytest.raises(SystemExit, match="closed with no launch config"):
+        read_launch_config(io.StringIO(line))
 
 
 def test_unreadable_stdin_is_reported() -> None:
@@ -556,13 +567,8 @@ async def test_chunked_body_reads_empty_as_an_object(
         received.append(await receive())
         received.append(await receive())
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "headers": [(b"content-type", b"application/json")],
-    }
     await JsonWritesMiddleware(inner)(
-        scope, AsyncMock(side_effect=messages), AsyncMock()
+        JSON_POST_SCOPE, AsyncMock(side_effect=messages), AsyncMock()
     )
     assert [message["body"] for message in received] == expected
 
@@ -575,13 +581,8 @@ async def test_disconnect_is_passed_on_unchanged() -> None:
     async def inner(_scope: t.Any, receive: t.Any, _send: t.Any) -> None:
         received.append(await receive())
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "headers": [(b"content-type", b"application/json")],
-    }
     await JsonWritesMiddleware(inner)(
-        scope, AsyncMock(return_value=disconnect), AsyncMock()
+        JSON_POST_SCOPE, AsyncMock(return_value=disconnect), AsyncMock()
     )
     assert received == [disconnect]
 
@@ -740,9 +741,7 @@ def test_written_kill_secret_is_the_served_kill_route(tmp_path: Path) -> None:
     """The secret the app writes to its kill file opens its token-free kill route."""
     m = _make_mock_operate()
     stack, app, _, _ = _open_app(m)
-    kill_file_path = m._path.__truediv__  # pylint: disable=protected-access
-    kill_file_path.assert_any_call(KILL_FILE)
-    written = kill_file_path.return_value.write_text.call_args.args[0]
+    written = m.kill_file.write_text.call_args.args[0]
     kill_file = tmp_path / KILL_FILE
     kill_file.write_text(written)
     endpoint = _single_instance(kill_file).kill_endpoint

@@ -115,11 +115,6 @@ NOT_MONITORED_LIVENESS = {
 def _make_mock_operate() -> MagicMock:
     """Return a fully-configured mock OperateApp used across most tests."""
     m = MagicMock()
-    m._path = MagicMock()
-    # Support Path / operator so operate._path / "name" works
-    kill_mock = MagicMock()
-    kill_mock.write_text = MagicMock()
-    m._path.__truediv__ = MagicMock(return_value=kill_mock)
     m.password = None
     m.user_account = None
     m.json = {

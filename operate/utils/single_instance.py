@@ -49,13 +49,7 @@ class AppSingleInstance:
         shutdown_endpoint: str = "/shutdown",
         kill_file: Optional[Path] = None,
     ) -> None:
-        """Initialize the AppSingleInstance manager.
-
-        :param port_number: the port the previous instance may hold.
-        :param shutdown_endpoint: the endpoint tried first.
-        :param kill_file: the previous instance's kill file, read now; its route
-            is tried second.
-        """
+        """Initialize; ``shutdown_endpoint`` is tried first, then the route read from ``kill_file``."""
         self.port_number = port_number
         self.shutdown_endpoint = shutdown_endpoint
         self.logger = logging.getLogger("app_single_instance")
@@ -118,10 +112,7 @@ class AppSingleInstance:
         raise RuntimeError(f"Port {self.port_number} is in use, cannot continue!")
 
     def try_shutdown_with_endpoint(self, endpoint: Optional[str] = None) -> None:
-        """Attempt to gracefully shut down the previous instance via HTTP or HTTPS.
-
-        :param endpoint: the path to call; ``shutdown_endpoint`` by default.
-        """
+        """Attempt to gracefully shut down the previous instance via HTTP or HTTPS."""
         endpoint = endpoint or self.shutdown_endpoint
         try:
             self.logger.warning(

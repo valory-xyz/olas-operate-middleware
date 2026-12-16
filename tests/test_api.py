@@ -116,14 +116,6 @@ def client(
     return client
 
 
-@pytest.fixture
-def client_no_account(tmp_path: Path) -> TestClient:
-    """Create a test client for the FastAPI app without an account."""
-    temp_dir = Path(tmp_path)
-    app = create_app(home=temp_dir / OPERATE, launch=TEST_LAUNCH_CONFIG)
-    return launch_client(app)
-
-
 def test_get_settings(client_no_account: TestClient) -> None:
     """Test the /api/settings endpoint."""
     response = client_no_account.get("/api/settings")

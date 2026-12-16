@@ -72,6 +72,7 @@ from operate.wallet.master import MasterWalletManager
 from tests.constants import (
     CHAINS_TO_TEST,
     OPERATE_TEST,
+    RELAY_RATE_LIMITED_ERROR_CODE,
     RUNNING_IN_CI,
     TEST_LAUNCH_CONFIG,
     launch_client,
@@ -208,7 +209,7 @@ def skip_if_relay_rate_limited(*provider_requests: ProviderRequest) -> None:
         if quote_data is None:
             continue
         response = (quote_data.provider_data or {}).get("response") or {}
-        if response.get("errorCode") == "RATE_LIMITED":
+        if response.get("errorCode") == RELAY_RATE_LIMITED_ERROR_CODE:
             pytest.skip(
                 f"Relay rate-limited the quote (no API key): {quote_data.message}"
             )

@@ -38,7 +38,7 @@ STATE_CHANGING_GETS = {"_shutdown", "_kill_server"}
 ACCOUNT = RouteCheck.ACCOUNT_REQUIRED
 LOGIN = RouteCheck.LOGIN_REQUIRED
 LOGOUT = RouteCheck.LOGOUT_REQUIRED
-PASSWORD = RouteCheck.PASSWORD_IN_BODY
+PASSWORD_CHECK = RouteCheck.PASSWORD_IN_BODY
 PUBLIC = RouteCheck.PUBLIC
 
 SERVICE = "/api/v2/service/svc1"
@@ -48,12 +48,12 @@ CHECKED_ROUTES: t.List[t.Tuple[str, str, t.Tuple[RouteCheck, ...]]] = [
     ("PUT", "/api/account", (ACCOUNT,)),
     ("POST", "/api/account/login", (ACCOUNT,)),
     ("POST", "/api/wallet", (ACCOUNT, LOGIN)),
-    ("POST", "/api/wallet/private_key", (ACCOUNT, LOGIN, PASSWORD)),
-    ("POST", "/api/wallet/mnemonic", (ACCOUNT, LOGIN, PASSWORD)),
+    ("POST", "/api/wallet/private_key", (ACCOUNT, LOGIN, PASSWORD_CHECK)),
+    ("POST", "/api/wallet/mnemonic", (ACCOUNT, LOGIN, PASSWORD_CHECK)),
     ("POST", "/api/wallet/safe", (ACCOUNT, LOGIN)),
     ("PUT", "/api/wallet/safe", (ACCOUNT, LOGIN)),
     ("POST", "/api/wallet/safe/backup_owner/sync", (ACCOUNT, LOGIN)),
-    ("POST", "/api/wallet/withdraw", (LOGIN, PASSWORD)),
+    ("POST", "/api/wallet/withdraw", (LOGIN, PASSWORD_CHECK)),
     ("POST", f"{SERVICE}/achievement/a1/acknowledge", (LOGIN,)),
     ("POST", f"{SERVICE}/chat", (LOGIN,)),
     ("POST", "/api/v2/service", (LOGIN,)),
@@ -89,13 +89,13 @@ PASSING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     ACCOUNT: {"user_account": _account()},
     LOGIN: {"password": PASSWORD_IN_USE},
     LOGOUT: {"password": None},  # nosec B105
-    PASSWORD: {"body_password": PASSWORD_IN_USE},
+    PASSWORD_CHECK: {"body_password": PASSWORD_IN_USE},
 }
 FAILING_STATE: t.Dict[RouteCheck, t.Dict[str, t.Any]] = {
     ACCOUNT: {"user_account": None},
     LOGIN: {"password": None},  # nosec B105
     LOGOUT: {"password": PASSWORD_IN_USE},
-    PASSWORD: {"body_password": "another-password"},  # nosec B105
+    PASSWORD_CHECK: {"body_password": "another-password"},  # nosec B105
 }
 FAILURE_RESPONSE = {
     ACCOUNT: (HTTPStatus.NOT_FOUND, {"error": "User account not found."}),
@@ -104,7 +104,7 @@ FAILURE_RESPONSE = {
         HTTPStatus.FORBIDDEN,
         {"error": "User must be logged out to perform this operation."},
     ),
-    PASSWORD: (HTTPStatus.UNAUTHORIZED, {"error": "Password is not valid."}),
+    PASSWORD_CHECK: (HTTPStatus.UNAUTHORIZED, {"error": "Password is not valid."}),
 }
 
 
@@ -137,18 +137,10 @@ def test_every_write_route_declares_checks() -> None:
 
 def test_routes_declare_the_expected_checks() -> None:
     """Each route that checks a precondition declares exactly these checks."""
-    declared = {
-        (method, route.path): declared_checks(route)
-        for route in _routes()
-        for method in route.methods
-    }
+    routes = _routes()
     for method, path, checks in CHECKED_ROUTES:
-        template = (
-            path.replace("svc1", "{service_config_id}")
-            .replace("a1", "{achievement_id}")
-            .replace("r1", "{run_id}")
-        )
-        assert declared[(method, template)] == checks, (method, path)
+        route = _route_for(method, path, routes)
+        assert declared_checks(route) == checks, (method, path)
 
 
 @pytest.mark.parametrize(
@@ -182,8 +174,8 @@ def test_declaring_nothing_is_rejected() -> None:
     [
         ((LOGIN, LOGIN), "declared once"),
         ((LOGIN, LOGOUT), "both login and logout"),
-        ((PASSWORD,), "follows LOGIN_REQUIRED"),
-        ((PASSWORD, LOGIN), "follows LOGIN_REQUIRED"),
+        ((PASSWORD_CHECK,), "follows LOGIN_REQUIRED"),
+        ((PASSWORD_CHECK, LOGIN), "follows LOGIN_REQUIRED"),
     ],
 )
 def test_contradictory_declarations_are_rejected(
@@ -273,7 +265,7 @@ def test_every_write_route_is_listed_with_its_checks() -> None:
 
 
 def test_state_changing_gets_are_public() -> None:
-    """``/shutdown`` and the kill route declare PUBLIC, and need only the launch token or the kill route's path."""
+    """``/shutdown`` and the kill route declare PUBLIC."""
     gets = {
         r.name: declared_checks(r) for r in _routes() if r.name in STATE_CHANGING_GETS
     }
@@ -338,10 +330,10 @@ def test_password_in_body_is_the_current_password(path: str) -> None:
     refused, _ = _post_logged_in(
         path, _account(new_password), json={"password": PASSWORD_IN_USE}
     )
-    assert accepted.json() != FAILURE_RESPONSE[PASSWORD][1]
+    assert accepted.json() != FAILURE_RESPONSE[PASSWORD_CHECK][1]
     accepted_operate.wallet_manager.load.assert_called()
     assert refused.status_code == HTTPStatus.UNAUTHORIZED
-    assert refused.json() == FAILURE_RESPONSE[PASSWORD][1]
+    assert refused.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
 
 
 NON_STRING_PASSWORDS = [  # nosec B105
@@ -362,14 +354,14 @@ def test_password_in_body_must_be_a_string(path: str, body: t.Any) -> None:
     """A body without a string password gets the invalid-password answer."""
     resp, _ = _post_logged_in(path, _account(), json=body)
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
 
 
 def test_malformed_body_gets_the_invalid_password_answer() -> None:
     """Logged in, a body that is not JSON gets 401, not an error."""
     resp, _ = _post_logged_in("/api/wallet/withdraw", _account(), content=b"not json")
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
 
 
 def test_password_in_body_without_an_account_is_refused() -> None:
@@ -378,7 +370,7 @@ def test_password_in_body_without_an_account_is_refused() -> None:
         "/api/wallet/withdraw", None, json={"password": PASSWORD_IN_USE}
     )
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD][1]
+    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
 
 
 def test_login_check_runs_before_the_body_is_read() -> None:
