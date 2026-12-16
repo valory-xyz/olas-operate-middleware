@@ -1181,12 +1181,11 @@ def _fake_host_build_exiting_0(self: Deployment, **kwargs: t.Any) -> None:
     os._exit(0)  # pylint: disable=protected-access
 
 
-def _report_success_then_exit_1(sender: t.Any, path: Path, *args: t.Any) -> None:
+def _report_success_then_exit_1(self: Deployment, sender: t.Any, *args: t.Any) -> None:
     """Stand in for Deployment._run_host_build: report success, store BUILT, then exit 1."""
     del args
-    depl = Deployment.load(path=path)
-    depl.status = DeploymentStatus.BUILT
-    depl.store()
+    self.status = DeploymentStatus.BUILT
+    self.store()
     sender.send((None, None))
     sender.close()
     os._exit(1)  # pylint: disable=protected-access
@@ -1332,11 +1331,7 @@ class TestHostBuildChildProcess:
     ) -> None:
         """A child that reports success and then exits non-zero builds, with a warning naming the code."""
         with (
-            patch.object(
-                Deployment,
-                "_run_host_build",
-                staticmethod(_report_success_then_exit_1),
-            ),
+            patch.object(Deployment, "_run_host_build", _report_success_then_exit_1),
             patch("operate.services.service.logger") as mock_logger,
         ):
             # The stand-in for `_run_host_build` never calls `_build_host`.
@@ -1345,10 +1340,11 @@ class TestHostBuildChildProcess:
         assert depl.status == DeploymentStatus.BUILT
         mock_logger.error.assert_not_called()
         warning = mock_logger.warning.call_args.args[0]
-        assert "sc-test" in warning and "exited with code 1" in warning
+        assert "sc-test" in warning
+        assert "exited with code 1" in warning
 
     @pytest.mark.parametrize(
-        "fake, code",
+        ("fake", "code"),
         [(_fake_host_build_dying, 3), (_fake_host_build_exiting_0, 0)],
     )
     def test_host_build_child_exit_reaches_caller(

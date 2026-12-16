@@ -874,8 +874,8 @@ class Deployment(LocalResource):
         """Run `_build_host` in a child process with `env`, so this process's environment is left as is."""
         receiver, sender = multiprocessing.Pipe(duplex=False)
         process = multiprocessing.Process(
-            target=Deployment._run_host_build,
-            args=(sender, self.path, env, keys, chain, with_tm),
+            target=self._run_host_build,
+            args=(sender, env, keys, chain, with_tm),
         )
         process.start()
         sender.close()
@@ -906,10 +906,9 @@ class Deployment(LocalResource):
             )
         self.status = Deployment.load(path=self.path).status
 
-    @staticmethod
     def _run_host_build(  # pragma: no cover
+        self,
         sender: Connection,
-        path: Path,
         env: t.Dict[str, str],
         keys: t.List[t.Dict],
         chain: t.Optional[str],
@@ -921,9 +920,7 @@ class Deployment(LocalResource):
         try:
             os.environ.clear()
             os.environ.update(env)
-            Deployment.load(path=path)._build_host(
-                keys=keys, chain=chain, with_tm=with_tm
-            )
+            self._build_host(keys=keys, chain=chain, with_tm=with_tm)
         except Exception as e:  # pylint: disable=broad-except
             error = e
             child_traceback = traceback.format_exc()
