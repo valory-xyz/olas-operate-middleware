@@ -96,10 +96,7 @@ class TestServiceCreationMocked:
         # Verify service was created
         assert service.service_config_id.startswith("sc-")
         assert service.path.exists()
-        assert (
-            service.hash
-            == "bafytest123aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        )
+        assert service.hash == service_template["hash"]
 
         # Verify chain configs were created
         assert "ethereum" in service.chain_configs
