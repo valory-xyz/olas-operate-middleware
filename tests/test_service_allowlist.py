@@ -158,6 +158,21 @@ def _stored_service(
     )
 
 
+def _real_service_manager(path: Path) -> t.Any:
+    """A real ServiceManager over `path`, with its collaborators mocked."""
+    # pylint: disable-next=import-outside-toplevel
+    from operate.services.manage import ServiceManager
+
+    return ServiceManager(
+        path=path,
+        keys_manager=MagicMock(),
+        wallet_manager=MagicMock(),
+        funding_manager=MagicMock(),
+        logger=MagicMock(),
+        skip_dependency_check=True,
+    )
+
+
 class TestLoad:
     """Loading the allowlist file."""
 
@@ -1031,7 +1046,6 @@ class TestApi:
         # pylint: disable=import-outside-toplevel
         from fastapi.testclient import TestClient
 
-        from operate.services.manage import ServiceManager
         from operate.services.service import Service
 
         from tests.test_cli_unit import _make_mock_operate, _open_app
@@ -1041,19 +1055,13 @@ class TestApi:
         # pylint: enable=import-outside-toplevel
 
         service_config_id = "sc-00000000-0000-0000-0000-000000000000"
-        (tmp_path / service_config_id).mkdir()
-        _write_service_config(tmp_path / service_config_id)
-        stored = Service.load(tmp_path / service_config_id)
+        service_dir = tmp_path / service_config_id
+        service_dir.mkdir()
+        _write_service_config(service_dir)
+        stored = Service.load(service_dir)
         operate = _make_mock_operate()
         operate.password = "password"  # nosec
-        operate.service_manager.return_value = ServiceManager(
-            path=tmp_path,
-            keys_manager=MagicMock(),
-            wallet_manager=MagicMock(),
-            funding_manager=MagicMock(),
-            logger=MagicMock(),
-            skip_dependency_check=True,
-        )
+        operate.service_manager.return_value = _real_service_manager(tmp_path)
         stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
         with (
             stack,
@@ -1149,17 +1157,7 @@ class TestApi:
 
 def test_allowlist_is_applied_by_the_api_handlers(tmp_path: Path) -> None:
     """The allowlist is applied by the API handlers, not by `ServiceManager.create`."""
-    # pylint: disable-next=import-outside-toplevel
-    from operate.services.manage import ServiceManager
-
-    manager = ServiceManager(
-        path=tmp_path,
-        keys_manager=MagicMock(),
-        wallet_manager=MagicMock(),
-        funding_manager=MagicMock(),
-        logger=MagicMock(),
-        skip_dependency_check=True,
-    )
+    manager = _real_service_manager(tmp_path)
     new_service = MagicMock(agent_addresses=["0x" + "a" * 40])
     with (
         patch(
