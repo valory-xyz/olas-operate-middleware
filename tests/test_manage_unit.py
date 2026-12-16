@@ -367,7 +367,7 @@ class TestExists:
         )
         assert manager.exists(service_config_id) is False
         with pytest.raises(
-            ValueError, match="not a directory in the services directory"
+            ValueError, match="not a direct child of the services directory"
         ):
             manager.load(service_config_id)
 

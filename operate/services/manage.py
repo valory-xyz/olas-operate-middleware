@@ -369,7 +369,7 @@ class ServiceManager:
         path = direct_child_path(self.path, service_config_id)
         if path is None:
             raise ValueError(
-                f"Service config id {service_config_id!r} is not a directory in the services directory."
+                f"Service config id {service_config_id!r} is not a direct child of the services directory."
             )
         return Service.load(path=Path(path))
 
