@@ -20,13 +20,17 @@
 """Unit tests for operate/services/service.py (coverage completion)."""
 
 import json
+import multiprocessing
 import os
+import shutil
+import sys
 import time
 import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from autonomy.deploy.base import NotValidKeysFile
 
 from operate.constants import (
     DEPLOYMENT_DIR,
@@ -34,6 +38,7 @@ from operate.constants import (
     HEALTHCHECK_JSON,
     ZERO_ADDRESS,
 )
+from operate.exceptions import EnvVariableNotAllowedError
 from operate.operate_http.exceptions import NotAllowed
 from operate.operate_types import (
     Chain,
@@ -1007,14 +1012,18 @@ class TestDeploymentBuild:
         mock_bk.assert_called_once_with(keys_manager=mock_km, force=True)
         mock_bd.assert_not_called()
 
-    def test_build_host_mode_aea_calls_build_host_with_tm_true(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("is_aea", [True, False])
+    def test_build_host_mode_builds_in_child_process(
+        self, tmp_path: Path, is_aea: bool
     ) -> None:
-        """build() host mode with is_aea=True calls _build_host(with_tm=True)."""
+        """build() host mode builds in a child process with the service env and keys."""
         depl = Deployment.new(path=tmp_path)
         mock_service = self._make_mock_service()
-        mock_service.agent_release = {"is_aea": True}
+        mock_service.agent_release = {"is_aea": is_aea}
+        mock_service.agent_addresses = [_AGENT_ADDR]
+        mock_service.env_variables_as_environment.return_value = {"TEMPLATE": "1"}
         mock_km = MagicMock()
+        mock_km.get.return_value.json = {"address": _AGENT_ADDR}
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
@@ -1022,22 +1031,27 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
-            patch.object(depl, "_build_host") as mock_bh,
+            patch.object(depl, "_clear_host_build", return_value=True) as mock_clear,
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
             depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
 
-        mock_bh.assert_called_once_with(
-            keys_manager=mock_km, force=True, chain=None, with_tm=True
+        mock_clear.assert_called_once_with(force=True)
+        mock_child.assert_called_once_with(
+            env={**os.environ, "TEMPLATE": "1"},
+            keys=[{"address": _AGENT_ADDR}],
+            chain=None,
+            with_tm=is_aea,
         )
+        mock_service.consume_env_variables.assert_not_called()
 
-    def test_build_host_mode_non_aea_calls_build_host_with_tm_false(
+    def test_build_host_keeps_existing_build_without_force(
         self, tmp_path: Path
     ) -> None:
-        """build() host mode with is_aea=False calls _build_host(with_tm=False)."""
+        """build(force=False) keeps an existing host build and starts no child."""
         depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
         mock_service = self._make_mock_service()
-        mock_service.agent_release = {"is_aea": False}
-        mock_km = MagicMock()
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
@@ -1045,16 +1059,17 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
-            patch.object(depl, "_build_host") as mock_bh,
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
-            depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
+            depl.build(keys_manager=MagicMock(), force=False)
 
-        mock_bh.assert_called_once_with(
-            keys_manager=mock_km, force=True, chain=None, with_tm=False
-        )
+        mock_stop.assert_not_called()
+        mock_child.assert_not_called()
+        assert (tmp_path / DEPLOYMENT_DIR).exists()
 
-    def test_build_restores_env_on_success(self, tmp_path: Path) -> None:
-        """build() restores os.environ even after successful run."""
+    def test_build_docker_restores_env(self, tmp_path: Path) -> None:
+        """build() in docker mode restores os.environ after the build."""
         depl = Deployment.new(path=tmp_path)
         mock_service = self._make_mock_service()
         mock_km = MagicMock()
@@ -1068,17 +1083,318 @@ class TestDeploymentBuild:
                 "operate.services.service.create_ssl_certificate",
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
-            patch.object(depl, "_build_host"),
+            patch.object(depl, "_build_docker"),
         ):
-            # Simulate service.consume_env_variables adding to env
+
             def _add_env_var() -> None:
                 os.environ[original_key] = "changed_by_service"
 
             mock_service.consume_env_variables = _add_env_var
-            depl.build(keys_manager=mock_km)
+            depl.build(keys_manager=mock_km, use_docker=True)
 
         assert os.environ.get(original_key) == "original"
         del os.environ[original_key]
+
+    @pytest.mark.parametrize("use_docker", [False, True])
+    def test_build_refuses_forbidden_env_name(
+        self, tmp_path: Path, use_docker: bool
+    ) -> None:
+        """A stored service with a forbidden env name fails to build, naming it, and leaves the existing build running."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+        mock_service = self._make_mock_service()
+        mock_service.env_variables = {
+            "GENAI_API_KEY": {"value": "x", "provision_type": "user"},
+            "Ld_Preload": {"value": "/tmp/x.so", "provision_type": "fixed"},  # nosec
+        }
+
+        with (
+            patch("operate.services.service.Service.load", return_value=mock_service),
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
+            patch.object(depl, "_build_host_in_child_process") as mock_child,
+            patch.object(depl, "_build_docker") as mock_docker,
+            pytest.raises(EnvVariableNotAllowedError, match="Ld_Preload"),
+        ):
+            depl.build(keys_manager=MagicMock(), use_docker=use_docker)
+
+        mock_stop.assert_not_called()
+        assert (tmp_path / DEPLOYMENT_DIR).exists()
+        mock_child.assert_not_called()
+        mock_docker.assert_not_called()
+
+
+def _fake_host_build_writing_env(self: Deployment, **kwargs: t.Any) -> None:
+    (self.path / "seen.json").write_text(
+        json.dumps(
+            {
+                "TEMPLATE_VAR": os.environ.get("TEMPLATE_VAR"),
+                "PARENT_VAR": os.environ.get("PARENT_VAR"),
+                "keys": kwargs["keys"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    self.status = DeploymentStatus.BUILT
+    self.store()
+
+
+def _fake_host_build_failing(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: fail the way a broken package does."""
+    del kwargs
+    os.environ["TEMPLATE_VAR"] = "leaked"
+    raise ValueError(f"cannot build {self.path.name}")
+
+
+def _fake_host_build_unpicklable(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: raise an error that cannot cross processes."""
+    del self, kwargs
+
+    class _LocalError(Exception):
+        pass
+
+    raise _LocalError("local failure")
+
+
+class _TwoArgumentError(Exception):
+    """An error that pickles but does not unpickle: its `__init__` does not take its `args`."""
+
+    def __init__(self, first: str, second: str) -> None:  # noqa: B042
+        """Initialize from two parts."""
+        super().__init__(f"{first} {second}")
+
+
+def _fake_host_build_unloadable(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: raise an error that pickles but cannot be unpickled."""
+    del self, kwargs
+    raise _TwoArgumentError("two", "parts")
+
+
+def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: the child dies without reporting."""
+    del self, kwargs
+    os._exit(3)  # pylint: disable=protected-access
+
+
+def _fake_host_build_exiting_0(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: the child exits cleanly without reporting."""
+    del self, kwargs
+    os._exit(0)  # pylint: disable=protected-access
+
+
+def _report_success_then_exit_1(self: Deployment, sender: t.Any, *args: t.Any) -> None:
+    """Stand in for Deployment._run_host_build: report success, store BUILT, then exit 1."""
+    del args
+    self.status = DeploymentStatus.BUILT
+    self.store()
+    sender.send((None, None))
+    sender.close()
+    os._exit(1)  # pylint: disable=protected-access
+
+
+class TestClearHostBuild:
+    """Deployment._clear_host_build stops and removes a build in this process."""
+
+    def test_no_build_dir_builds(self, tmp_path: Path) -> None:
+        """With no build dir, a build follows and nothing is stopped."""
+        depl = Deployment.new(path=tmp_path)
+
+        with patch("operate.services.service.stop_host_deployment") as mock_stop:
+            assert depl._clear_host_build(force=False) is True
+
+        mock_stop.assert_not_called()
+
+    def test_force_stops_and_removes_build(self, tmp_path: Path) -> None:
+        """With force, the running deployment is stopped and the build dir removed."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+
+        with (
+            patch("operate.services.service.stop_host_deployment") as mock_stop,
+            patch("operate.services.service.time.sleep"),
+            patch.object(depl, "copy_previous_agent_run_logs") as mock_copy,
+        ):
+            assert depl._clear_host_build(force=True) is True
+
+        mock_stop.assert_called_once_with(build_dir=tmp_path / DEPLOYMENT_DIR)
+        mock_copy.assert_called_once_with()
+        assert not (tmp_path / DEPLOYMENT_DIR).exists()
+
+    def test_force_survives_log_copy_and_first_removal_failures(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed log copy is logged, and a failed first removal is retried."""
+        depl = Deployment.new(path=tmp_path)
+        (tmp_path / DEPLOYMENT_DIR).mkdir()
+        real_rmtree = shutil.rmtree
+        attempts: t.List[Path] = []
+
+        def _flaky_rmtree(path: Path) -> None:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise OSError("busy")
+            real_rmtree(path)
+
+        with (
+            patch("operate.services.service.stop_host_deployment"),
+            patch("operate.services.service.time.sleep"),
+            patch.object(
+                depl, "copy_previous_agent_run_logs", side_effect=OSError("full")
+            ),
+            patch("operate.services.service.shutil.rmtree", side_effect=_flaky_rmtree),
+        ):
+            assert depl._clear_host_build(force=True) is True
+
+        assert len(attempts) == 2
+        assert not (tmp_path / DEPLOYMENT_DIR).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs the fork start method")
+class TestHostBuildChildProcess:
+    """The host build runs in a child process."""
+
+    @pytest.fixture(autouse=True)
+    def _fork(self) -> t.Iterator[None]:
+        """Fork, so the patched _build_host is the one the child runs."""
+        with patch(
+            "operate.services.service.multiprocessing",
+            multiprocessing.get_context("fork"),
+        ):
+            yield
+
+    def _build(self, tmp_path: Path, fake: t.Callable) -> t.Tuple[Deployment, Path]:
+        service = _make_service(
+            tmp_path,
+            env_variables={
+                "TEMPLATE_VAR": {
+                    "name": "Template var",
+                    "description": "",
+                    "value": "from-template",
+                    "provision_type": "fixed",
+                }
+            },
+        )
+        depl = Deployment.new(path=service.path)
+        keys_manager = MagicMock()
+        keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
+        with (
+            patch.object(Deployment, "_build_host", fake),
+            patch(
+                "operate.services.service.create_ssl_certificate",
+                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+            ),
+        ):
+            depl.build(keys_manager=keys_manager)
+        return depl, service.path
+
+    def test_host_build_leaves_environment_unchanged(self, tmp_path: Path) -> None:
+        """Template variables reach the build over the middleware's own; this process's environment does not change."""
+        environment = dict(os.environ)
+        parent = {"PARENT_VAR": "parent", "TEMPLATE_VAR": "stale"}
+        with (
+            patch.dict(os.environ, parent),
+            patch("operate.services.service.logger") as mock_logger,
+        ):
+            depl, path = self._build(tmp_path, _fake_host_build_writing_env)
+            assert dict(os.environ) == {**environment, **parent}
+
+        mock_logger.warning.assert_not_called()
+        mock_logger.error.assert_not_called()
+
+        assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
+            "TEMPLATE_VAR": "from-template",
+            "PARENT_VAR": "parent",
+            "keys": [{"address": _AGENT_ADDR}],
+        }
+        assert depl.status == DeploymentStatus.BUILT
+
+    def test_host_build_error_reaches_caller(self, tmp_path: Path) -> None:
+        """A failing host build fails the caller as an in-process build would."""
+        environment = dict(os.environ)
+
+        with (
+            patch("operate.services.service.logger") as mock_logger,
+            pytest.raises(ValueError, match="cannot build sc-test"),
+        ):
+            self._build(tmp_path, _fake_host_build_failing)
+
+        assert dict(os.environ) == environment
+        logged = mock_logger.error.call_args.args[0]
+        assert "_fake_host_build_failing" in logged
+        assert "sc-test" in logged
+
+    def test_host_build_unpicklable_error_reaches_caller(self, tmp_path: Path) -> None:
+        """An error that cannot cross processes arrives as a RuntimeError naming it."""
+        with pytest.raises(RuntimeError, match="_LocalError: local failure"):
+            self._build(tmp_path, _fake_host_build_unpicklable)
+
+    def test_host_build_unloadable_error_reaches_caller(self, tmp_path: Path) -> None:
+        """An error that pickles but cannot be unpickled arrives as a RuntimeError naming it."""
+        with pytest.raises(RuntimeError, match="_TwoArgumentError: two parts"):
+            self._build(tmp_path, _fake_host_build_unloadable)
+
+    def test_host_build_reported_success_wins_over_exit_code(
+        self, tmp_path: Path
+    ) -> None:
+        """A child that reports success and then exits non-zero builds, with a warning naming the code."""
+        with (
+            patch.object(Deployment, "_run_host_build", _report_success_then_exit_1),
+            patch("operate.services.service.logger") as mock_logger,
+        ):
+            # The stand-in for `_run_host_build` never calls `_build_host`.
+            depl, _ = self._build(tmp_path, _fake_host_build_failing)
+
+        assert depl.status == DeploymentStatus.BUILT
+        mock_logger.error.assert_not_called()
+        warning = mock_logger.warning.call_args.args[0]
+        assert "sc-test" in warning
+        assert "exited with code 1" in warning
+
+    @pytest.mark.parametrize(
+        ("fake", "code"),
+        [(_fake_host_build_dying, 3), (_fake_host_build_exiting_0, 0)],
+    )
+    def test_host_build_child_exit_reaches_caller(
+        self, tmp_path: Path, fake: t.Callable, code: int
+    ) -> None:
+        """A child that exits without reporting raises, and logs, its exit code and the service."""
+        with (
+            patch("operate.services.service.logger") as mock_logger,
+            pytest.raises(
+                RuntimeError, match=f"exited with code {code} without reporting"
+            ) as error,
+        ):
+            self._build(tmp_path, fake)
+
+        assert "sc-test" in str(error.value)
+        mock_logger.error.assert_called_once_with(str(error.value))
+
+
+def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
+    """Under `spawn` (macOS, Windows), the real build's error reaches the caller and the environment is unchanged."""
+    service = _make_service(tmp_path)
+    # The child gets none of this test's patches: give it the package so it needs no download.
+    shutil.copytree(
+        Path(__file__).parent / "packages" / "trader_pearl",
+        service.path / service.package_path,
+    )
+    keys_manager = MagicMock()
+    keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
+    environment = dict(os.environ)
+
+    with (
+        patch(
+            "operate.services.service.multiprocessing",
+            multiprocessing.get_context("spawn"),
+        ),
+        patch(
+            "operate.services.service.create_ssl_certificate",
+            return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+        ),
+        pytest.raises(NotValidKeysFile, match="Key file incorrectly formatted."),
+    ):
+        Deployment.new(path=service.path).build(keys_manager=keys_manager)
+
+    assert dict(os.environ) == environment
 
 
 # ---------------------------------------------------------------------------
@@ -1177,57 +1493,21 @@ class TestServiceEnsurePackageExists:
         mock_ipfs.assert_not_called()
 
     def test_downloads_when_package_missing(self, tmp_path: Path) -> None:
-        """_ensure_package_exists() downloads via IPFSTool when package dir missing."""
+        """_ensure_package_exists() downloads the verified package when it is missing."""
         service = _make_service(tmp_path)
-        # Don't create the package directory
-
-        # Mock IPFSTool; the download path is inside a subdir so target != source
-        temp_subdir = service.path / ".tmp_download"
-        temp_subdir.mkdir(parents=True)
-        downloaded_dir = temp_subdir / "downloaded_pkg"
-        downloaded_dir.mkdir(parents=True)
-
-        mock_ipfs_instance = MagicMock()
-        mock_ipfs_instance.download.return_value = str(downloaded_dir)
 
         with (
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs_instance),
-            patch("operate.services.service.shutil.move"),
-            patch.object(service, "store"),
-            patch.object(service, "service_public_id", return_value="v/t:1.0.0"),
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "downloaded_pkg",
+            ) as mock_download,
+            patch.object(service, "store") as mock_store,
         ):
             service._ensure_package_exists()
 
-        mock_ipfs_instance.download.assert_called_once()
-        call_kwargs = mock_ipfs_instance.download.call_args.kwargs
-        assert call_kwargs["hash_id"] == _HASH
-
-    def test_removes_existing_target_before_move(self, tmp_path: Path) -> None:
-        """_ensure_package_exists() removes existing target dir before move."""
-        service = _make_service(tmp_path)
-
-        # Create a downloaded dir inside a subdir (simulating temp_dir/pkg)
-        temp_subdir = service.path / ".tmp_download2"
-        temp_subdir.mkdir(parents=True)
-        downloaded_dir = temp_subdir / "already_exists"
-        downloaded_dir.mkdir(parents=True)
-        # Also create the target path (same name at service.path level)
-        target_path = service.path / downloaded_dir.name
-        target_path.mkdir(parents=True)
-
-        mock_ipfs_instance = MagicMock()
-        mock_ipfs_instance.download.return_value = str(downloaded_dir)
-
-        with (
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs_instance),
-            patch("operate.services.service.shutil.rmtree") as mock_rmtree,
-            patch("operate.services.service.shutil.move"),
-            patch.object(service, "store"),
-            patch.object(service, "service_public_id", return_value="v/t:1.0.0"),
-        ):
-            service._ensure_package_exists()
-
-        mock_rmtree.assert_any_call(target_path)
+        mock_download.assert_called_once_with(hash_id=_HASH, target_dir=service.path)
+        assert service.package_path == Path("downloaded_pkg")
+        mock_store.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -1239,21 +1519,20 @@ class TestGetServicePublicId:
     """Tests for Service.get_service_public_id()."""
 
     def _make_download_dir(self, tmp_path: Path) -> t.Tuple[MagicMock, Path]:
-        """Create a fake download directory with service.yaml and return (mock_ipfs, pkg_path)."""
+        """Create a fake download directory with service.yaml and return (mock_download, pkg_path)."""
         download_path = tmp_path / "pkg"
         download_path.mkdir()
         # Write a minimal service.yaml so the real file open works
         service_yaml = "author: valory\nname: trader\nversion: 0.1.0\n"
         (download_path / "service.yaml").write_text(service_yaml, encoding="utf-8")
-        mock_ipfs = MagicMock()
-        mock_ipfs.download.return_value = str(download_path)
-        return mock_ipfs, download_path
+        mock_download = MagicMock(return_value=download_path)
+        return mock_download, download_path
 
     def test_returns_public_id_with_version(self, tmp_path: Path) -> None:
         """get_service_public_id() returns 'author/name:version' by default."""
-        mock_ipfs, _ = self._make_download_dir(tmp_path)
+        mock_download, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.IPFSTool", return_value=mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_download):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=True
             )
@@ -1262,9 +1541,9 @@ class TestGetServicePublicId:
 
     def test_returns_public_id_without_version(self, tmp_path: Path) -> None:
         """get_service_public_id() returns 'author/name' when include_version=False."""
-        mock_ipfs, _ = self._make_download_dir(tmp_path)
+        mock_download, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.IPFSTool", return_value=mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_download):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=False
             )
@@ -1333,8 +1612,6 @@ class TestServiceUpdate:
             "gnosis": LedgerConfig(rpc="https://rpc.gnosis.io", chain=Chain.GNOSIS),
             "base": LedgerConfig(rpc="https://rpc.base.io", chain=Chain.BASE),
         }
-        mock_ipfs = MagicMock()
-        mock_ipfs.download.return_value = str(service.path / "new_pkg")
 
         from contextlib import ExitStack
 
@@ -1354,7 +1631,10 @@ class TestServiceUpdate:
             patch("operate.services.service.ServiceHelper", return_value=mock_helper)
         )
         stack.enter_context(
-            patch("operate.services.service.IPFSTool", return_value=mock_ipfs)
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            )
         )
         stack.enter_context(patch("operate.services.service.shutil.rmtree"))
         stack.enter_context(patch("operate.services.service.shutil.move"))
@@ -1415,7 +1695,10 @@ class TestServiceUpdate:
             ),
             patch.object(service, "_ensure_package_exists"),
             patch.object(service, "store"),
-            patch("operate.services.service.IPFSTool"),
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            ),
             patch("operate.services.service.ServiceHelper"),
             patch("operate.services.service.shutil.rmtree"),
             patch("operate.services.service.shutil.move"),
@@ -1555,20 +1838,21 @@ class TestServiceUpdate:
 
         assert "base" in service.chain_configs
 
-    def test_update_removes_old_package_when_it_exists(self, tmp_path: Path) -> None:
-        """update() calls shutil.rmtree on existing package dir before downloading."""
+    def test_update_replaces_the_previous_package(self, tmp_path: Path) -> None:
+        """update() passes the previous package dir to download_verified as `replaces`."""
         service = _make_service(tmp_path)
-        # Create the package directory so exists() returns True
         old_pkg_dir = service.path / service.package_path
-        old_pkg_dir.mkdir(parents=True)
 
         with (
             self._patch_update_deps(service),
-            patch("operate.services.service.shutil.rmtree") as mock_rmtree,
+            patch(
+                "operate.services.service.download_verified",
+                return_value=service.path / "new_pkg",
+            ) as download,
         ):
             service.update(self._base_template(service))
 
-        mock_rmtree.assert_any_call(old_pkg_dir)
+        assert download.call_args.kwargs["replaces"] == old_pkg_dir
 
     def test_update_partial_existing_chain_merges_user_params(
         self, tmp_path: Path

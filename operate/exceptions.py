@@ -60,6 +60,51 @@ class ServicePackageDownloadError(Exception):
         return {"error_code": "SERVICE_PACKAGE_DOWNLOAD_FAILED"}
 
 
+class PackageCidMismatchError(ServicePackageDownloadError):
+    """A downloaded package does not hash to the requested CID."""
+
+
+class PackageFilesOutsideCidError(ServicePackageDownloadError):
+    """A downloaded package holds files its CID does not cover."""
+
+
+class PackageOutsideTargetDirError(ServicePackageDownloadError):
+    """A downloaded package is not named as a directory in its target directory."""
+
+
+class ServiceAllowlistError(Exception):
+    """The shipped service allowlist is missing or malformed."""
+
+
+class ServicePackageNotAllowedError(Exception):
+    """The service package, or its agent release, is not in the allowlist."""
+
+    error_code: t.ClassVar[str] = "SERVICE_PACKAGE_NOT_ALLOWED"
+
+    def to_error_fields(self) -> t.Dict:
+        """Return structured error fields for merging into a JSONResponse body."""
+        return {"error_code": self.error_code}
+
+
+class EnvVariableNotAllowedError(Exception):
+    """A service env variable is not allowed: its name is forbidden, or it does not match what its package declares."""
+
+    error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
+
+    def __init__(self, variable: str, reason: str) -> None:
+        """Initialize the error."""
+        super().__init__(variable, reason)
+        self.variable = variable
+
+    def __str__(self) -> str:
+        """Return the message naming the variable."""
+        return f"Environment variable '{self.args[0]}' {self.args[1]}."
+
+    def to_error_fields(self) -> t.Dict:
+        """Return structured error fields for merging into a JSONResponse body."""
+        return {"error_code": self.error_code, "variable": self.variable}
+
+
 class RecoveryModuleNotEnabledError(Exception):
     """The service Safe still lacks the recovery module, so it cannot be reused."""
 

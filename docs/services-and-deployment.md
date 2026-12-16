@@ -75,6 +75,24 @@ The durable pattern is:
 
 This matters because the running service is derived from the published OLAS service package, not invented ad hoc by the middleware.
 
+Every package download is verified: its CID is recomputed with the registry's hashing settings, and a download that does not hash to the requested CID is deleted before anything is moved, read or replaces the stored package.
+
+## Service allowlist
+
+`operate/data/service_allowlist.json` lists the service packages the create and update API accept: one entry per package hash, with its agent release and the env variables it declares. It is never edited by hand; see *Agent releases* below. The daemon validates it at start-up and does not start when it is missing or malformed, including when an entry declares one of the forbidden env names below.
+
+The env rule, per sent variable:
+- the name is declared for the package, and is not one of the names that change the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_allowlist.py`, matched case-insensitively),
+- its `provision_type` is the declared one,
+- a `fixed` value equals the declared value, or the declared value for the home chain the service ends up on,
+- a `user` or `computed` value is a string of at most 16 KiB (UTF-8).
+
+Every build, Quickstart included, refuses a stored service that sets one of those names, naming the variable.
+
+### Agent releases
+
+The list must match Pearl's service templates: Pearl's `check_service_allowlist.ts --write` regenerates it for every agent release, and Pearl's CI fails while the two differ. The release steps across both repos are in *Agent Releases* of Pearl's [agent integration checklist](https://github.com/valory-xyz/olas-operate-app/blob/staging/docs/agent-integration-checklist.md#agent-releases).
+
 ## On-chain service lifecycle
 
 Details: https://stack.olas.network/protocol/life_cycle_of_a_service/#terminated-bonded
@@ -122,7 +140,7 @@ The stable path is:
 In practical terms this means:
 - the middleware first knows which OLAS service package it is dealing with,
 - then it reconciles the service’s per-chain protocol state and stakes its NFT in a staking program if required by the service definition,
-- then it prepares the local execution environment using the service definition,
+- then it prepares the local execution environment using the service definition (a host build runs in a child process given the service's env variables, so the middleware's own environment never changes),
 - then it runs the service locally with chain-aware runtime parameters derived from the service’s registered participants and on-chain context.
 
 ## Staking and bonding relationship
