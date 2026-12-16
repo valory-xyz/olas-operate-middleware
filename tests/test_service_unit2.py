@@ -1315,6 +1315,11 @@ class TestHostBuildChildProcess:
 def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
     """Under `spawn` (macOS, Windows), the real build's error reaches the caller and the environment is unchanged."""
     service = _make_service(tmp_path)
+    # The child gets none of this test's patches: give it the package so it needs no download.
+    shutil.copytree(
+        Path(__file__).parent / "packages" / "trader_pearl",
+        service.path / service.package_path,
+    )
     keys_manager = MagicMock()
     keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
     environment = dict(os.environ)
