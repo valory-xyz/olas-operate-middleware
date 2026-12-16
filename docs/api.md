@@ -20,6 +20,7 @@ Each request passes these, in order, before its route runs:
 | CORS | From any other origin | No CORS headers |
 | CORS | Preflight from any other origin | `400 Disallowed CORS origin` (plain text), with no token check |
 | Token | No `Authorization: Bearer <token>`, or another value | `401 {"error": "Unauthorized."}` |
+| Token | A websocket without `Authorization: Bearer <token>`, or with another value | Closed with code `1008` before any route runs |
 | JSON | `POST`, `PUT`, `PATCH` or `DELETE` without `Content-Type: application/json` (any `charset`) | `415 {"error": "Content-Type must be application/json."}` |
 | JSON | A JSON write with an empty body | The route reads `{}` |
 

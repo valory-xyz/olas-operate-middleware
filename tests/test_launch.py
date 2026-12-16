@@ -33,7 +33,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import requests
 from fastapi import Request
+from starlette import status
+from starlette.applications import Starlette
+from starlette.routing import WebSocketRoute
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from operate.constants import KILL_FILE
 from operate.operate_http.launch import (
@@ -304,6 +308,36 @@ def test_only_a_get_of_the_kill_route_is_token_free() -> None:
     with stack, _client(app) as client:
         resp = client.post(f"/{KILL_SECRET}", json={})
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+
+def _websocket_app() -> LaunchTokenMiddleware:
+    async def echo(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("served")
+        await websocket.close()
+
+    return LaunchTokenMiddleware(
+        Starlette(routes=[WebSocketRoute("/ws", echo)]),
+        token=TOKEN,
+        token_free_path=f"/{KILL_SECRET}",
+    )
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
+def test_websocket_without_token_is_closed(headers: t.Dict[str, str]) -> None:
+    """A websocket without this launch's token is closed with 1008 before the route runs."""
+    with TestClient(_websocket_app()) as client:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with client.websocket_connect("/ws", headers=headers):
+                pass  # pragma: no cover
+    assert closed.value.code == status.WS_1008_POLICY_VIOLATION
+
+
+def test_websocket_with_token_is_served() -> None:
+    """A websocket with the token reaches its route."""
+    with TestClient(_websocket_app()) as client:
+        with client.websocket_connect("/ws", headers=LAUNCH_HEADERS) as websocket:
+            assert websocket.receive_text() == "served"
 
 
 def test_token_never_logged_or_inherited(

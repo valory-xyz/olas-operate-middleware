@@ -28,9 +28,11 @@ import threading
 import typing as t
 from http import HTTPStatus
 
+from starlette import status
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.websockets import WebSocketClose
 
 LAUNCH_CONFIG_TIMEOUT_SECONDS = 10.0
 ALLOWED_ORIGIN_RE = re.compile(r"http://localhost:\d+")
@@ -120,7 +122,7 @@ def detach_stdin() -> None:
 
 
 class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
-    """Answer 401 to a request without ``Authorization: Bearer <token>``, except a GET of ``token_free_path``."""
+    """Refuse a request (401) or websocket (close 1008) without ``Authorization: Bearer <token>``, except a GET of ``token_free_path``."""
 
     def __init__(self, app: ASGIApp, token: str, token_free_path: str) -> None:
         """Initialize the middleware.
@@ -141,16 +143,27 @@ class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods
             value.encode(), self._token
         )
 
+    def _is_token_free(self, scope: Scope) -> bool:
+        return (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and scope["path"] == self._token_free_path
+        )
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Pass on the request when it carries the token or is exempt."""
+        """Pass on lifespan events, and a request or websocket that carries the token or is exempt."""
         if (
-            scope["type"] != "http"
-            or (scope["method"] == "GET" and scope["path"] == self._token_free_path)
+            scope["type"] == "lifespan"
+            or self._is_token_free(scope)
             or self._has_token(scope)
         ):
             await self.app(scope, receive, send)
-            return
-        await UNAUTHORIZED_ERROR(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await WebSocketClose(code=status.WS_1008_POLICY_VIOLATION)(
+                scope, receive, send
+            )
+        else:
+            await UNAUTHORIZED_ERROR(scope, receive, send)
 
 
 def _empty_body_as_object(receive: Receive) -> Receive:
