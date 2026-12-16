@@ -43,6 +43,8 @@ from operate.services.service_allowlist import (
     check_env_names,
 )
 
+from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+
 TRADER_HASH = "bafybeitraderhashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TRADER_NEXT_HASH = "bafybeitradernexthashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 CONNECT_HASH = "bafybeiconnecthashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -888,7 +890,7 @@ def test_create_app_refuses_to_start_with_malformed_allowlist() -> None:
         patch("operate.cli.OperateApp") as operate_app,
         pytest.raises(ServiceAllowlistError),
     ):
-        create_app()
+        create_app(launch=TEST_LAUNCH_CONFIG)
 
     operate_app.assert_not_called()
 
@@ -899,9 +901,6 @@ class TestApi:
     @pytest.fixture(name="client")
     def fixture_client(self, allowlist: ServiceAllowlist) -> t.Iterator[t.Any]:
         """A test client whose service manager holds one stored trader service."""
-        # pylint: disable-next=import-outside-toplevel
-        from fastapi.testclient import TestClient
-
         # pylint: disable-next=import-outside-toplevel
         from tests.test_cli_unit import _make_mock_operate, _open_app
 
@@ -914,7 +913,7 @@ class TestApi:
         manager.update.return_value.json = {}
         stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
         with stack:
-            with TestClient(app) as client:
+            with launch_client(app) as client:
                 client.manager = manager
                 yield client
 
@@ -1010,8 +1009,6 @@ class TestApi:
     ) -> None:
         """An IPFS failure reached through the real ServiceManager.update returns 502 and leaves the service on its hash."""
         # pylint: disable=import-outside-toplevel
-        from fastapi.testclient import TestClient
-
         from operate.services.service import Service
 
         from tests.test_cli_unit import _make_mock_operate, _open_app
@@ -1032,7 +1029,7 @@ class TestApi:
         stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
         with (
             stack,
-            TestClient(app) as client,
+            launch_client(app) as client,
             patch("operate.services.service.IPFSTool") as tool,
             patch(
                 "operate.services.service.IPFSHashOnly.get",
