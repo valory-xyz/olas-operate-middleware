@@ -26,6 +26,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aea_cli_ipfs.exceptions import DownloadError
+from aea_cli_ipfs.ipfs_client import IPFSError
 
 from operate.exceptions import (
     EnvVariableNotAllowedError,
@@ -968,6 +970,72 @@ class TestApi:
             "error": "Failed to download the service package. Please check the logs.",
             **failure.to_error_fields(),  # type: ignore[attr-defined]
         }
+
+    @pytest.mark.parametrize(
+        "failure", [IPFSError("unreachable"), DownloadError("Failed to download")]
+    )
+    @pytest.mark.parametrize(
+        "allow_different_service_public_id",
+        [
+            pytest.param(False, id="public-id-lookup"),
+            pytest.param(True, id="package-download"),
+        ],
+    )
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_ipfs_failure_in_the_real_update_is_502(
+        self,
+        allowlist: ServiceAllowlist,
+        tmp_path: Path,
+        method: str,
+        allow_different_service_public_id: bool,
+        failure: Exception,
+    ) -> None:
+        """An IPFS failure reached through the real ServiceManager.update returns 502 and leaves the service on its hash."""
+        # pylint: disable=import-outside-toplevel
+        from fastapi.testclient import TestClient
+
+        from operate.services.manage import ServiceManager
+        from operate.services.service import Service
+
+        from tests.test_cli_unit import _make_mock_operate, _open_app
+        from tests.test_service_unit2 import _write_service_config
+
+        # pylint: enable=import-outside-toplevel
+
+        service_config_id = "sc-00000000-0000-0000-0000-000000000000"
+        (tmp_path / service_config_id).mkdir()
+        _write_service_config(tmp_path / service_config_id)
+        stored = Service.load(tmp_path / service_config_id)
+        operate = _make_mock_operate()
+        operate.password = "password"  # nosec
+        operate.service_manager.return_value = ServiceManager(
+            path=tmp_path,
+            keys_manager=MagicMock(),
+            wallet_manager=MagicMock(),
+            funding_manager=MagicMock(),
+            logger=MagicMock(),
+            skip_dependency_check=True,
+        )
+        stack, app, _, _ = _open_app(operate, service_allowlist=allowlist)
+        with (
+            stack,
+            TestClient(app) as client,
+            patch("operate.services.service.IPFSTool") as tool,
+        ):
+            tool.return_value.download.side_effect = failure
+            response = getattr(client, method)(
+                f"/api/v2/service/{service_config_id}",
+                json={
+                    "hash": TRADER_NEXT_HASH,
+                    "agent_release": TRADER_NEXT_RELEASE,
+                    "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
+                    "allow_different_service_public_id": allow_different_service_public_id,
+                },
+            )
+
+        assert response.status_code == 502
+        assert response.json()["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
+        assert Service.load(stored.path).hash == stored.hash
 
     @pytest.mark.parametrize(("method", "status"), [("put", 200), ("patch", 400)])
     def test_update_checks_kept_values_only_on_patch(
