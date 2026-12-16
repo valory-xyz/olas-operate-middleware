@@ -401,23 +401,42 @@ class TestCreate:
 class TestEnvRule:
     """The env rule, through check_create."""
 
-    def test_env_refuses_provision_type_change(
-        self, allowlist: ServiceAllowlist
+    @pytest.mark.parametrize(
+        ("name", "variable"),
+        [
+            pytest.param(
+                "GENAI_API_KEY", _var("computed", "key"), id="provision-type-change"
+            ),
+            pytest.param(
+                "MECH_URL", _var("fixed", "https://other"), id="changed-fixed-value"
+            ),
+            pytest.param(
+                "GENAI_API_KEY",
+                _var("user", "a" * (ENV_VALUE_MAX_BYTES + 1)),
+                id="one-byte-over-cap",
+            ),
+            pytest.param(
+                "GENAI_API_KEY",
+                _var("user", json.loads('"\\ud800"')),
+                id="not-utf8-text",
+            ),
+            pytest.param(
+                "GENAI_API_KEY",
+                _var("user", "é" * (ENV_VALUE_MAX_BYTES // 2 + 1)),
+                id="cap-in-utf8-bytes",
+            ),
+        ],
+    )
+    def test_env_refuses(
+        self, allowlist: ServiceAllowlist, name: str, variable: t.Dict[str, t.Any]
     ) -> None:
-        """A variable sent with another provision type is refused."""
+        """A sent variable that breaks the env rule is refused, naming it."""
         template = _trader_create()
-        template["env_variables"]["GENAI_API_KEY"] = _var("computed", "key")
+        template["env_variables"][name] = variable
 
-        with pytest.raises(EnvVariableNotAllowedError):
+        with pytest.raises(EnvVariableNotAllowedError) as e:
             allowlist.check_create(template)
-
-    def test_env_refuses_changed_fixed_value(self, allowlist: ServiceAllowlist) -> None:
-        """A fixed variable with another value is refused."""
-        template = _trader_create()
-        template["env_variables"]["MECH_URL"] = _var("fixed", "https://other")
-
-        with pytest.raises(EnvVariableNotAllowedError):
-            allowlist.check_create(template)
+        assert e.value.variable == name
 
     @pytest.mark.parametrize("value", [1, None, ["a"], {"a": "b"}, True])
     @pytest.mark.parametrize("name", ["GENAI_API_KEY", "SAFE_CONTRACT_ADDRESSES"])
@@ -440,38 +459,6 @@ class TestEnvRule:
 
         with pytest.raises(EnvVariableNotAllowedError):
             allowlist.check_create(_trader_create(env_variables=["GENAI_API_KEY"]))
-
-    def test_env_refuses_oversized_value(self, allowlist: ServiceAllowlist) -> None:
-        """A user value one byte over the cap is refused."""
-        template = _trader_create()
-        template["env_variables"]["GENAI_API_KEY"]["value"] = "a" * (
-            ENV_VALUE_MAX_BYTES + 1
-        )
-
-        with pytest.raises(EnvVariableNotAllowedError):
-            allowlist.check_create(template)
-
-    def test_env_refuses_value_that_is_not_utf8_text(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """A value JSON accepts but UTF-8 cannot encode (a lone surrogate) is refused, not an error."""
-        template = _trader_create()
-        template["env_variables"]["GENAI_API_KEY"]["value"] = json.loads('"\\ud800"')
-
-        with pytest.raises(EnvVariableNotAllowedError, match="GENAI_API_KEY"):
-            allowlist.check_create(template)
-
-    def test_env_counts_value_size_in_utf8_bytes(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """The cap counts UTF-8 bytes, not characters."""
-        template = _trader_create()
-        template["env_variables"]["GENAI_API_KEY"]["value"] = "é" * (
-            ENV_VALUE_MAX_BYTES // 2 + 1
-        )
-
-        with pytest.raises(EnvVariableNotAllowedError):
-            allowlist.check_create(template)
 
     def test_env_accepts_value_at_cap(self, allowlist: ServiceAllowlist) -> None:
         """A user value of exactly 16 KiB is accepted."""
@@ -535,37 +522,151 @@ class TestEnvRule:
 class TestUpdate:
     """check_update."""
 
-    def test_update_refuses_unlisted_hash(self, allowlist: ServiceAllowlist) -> None:
-        """A hash change to an unlisted package is refused."""
-        with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update(
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(
                 {"hash": "bafybeiunlisted", "agent_release": TRADER_RELEASE},
-                _stored_service(),
-            )
-
-    def test_update_refuses_hash_change_with_wrong_release(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """A hash change sending another package's release is refused."""
-        with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update(
+                id="unlisted-hash",
+            ),
+            pytest.param(
                 {"hash": TRADER_NEXT_HASH, "agent_release": TRADER_RELEASE},
-                _stored_service(),
-            )
+                id="hash-change-with-wrong-release",
+            ),
+            pytest.param(
+                {"agent_release": TRADER_NEXT_RELEASE},
+                id="release-change-on-same-hash",
+            ),
+            pytest.param(
+                {"hash": TRADER_HASH, "agent_release": TRADER_NEXT_RELEASE},
+                id="release-change-on-same-sent-hash",
+            ),
+        ],
+    )
+    def test_update_refuses(
+        self, allowlist: ServiceAllowlist, template: t.Dict[str, t.Any]
+    ) -> None:
+        """An update to an unlisted package, or with a release other than the listed one, is refused."""
+        with pytest.raises(ServicePackageNotAllowedError):
+            allowlist.check_update(template, _stored_service())
 
-    def test_update_accepts_version_update(self, allowlist: ServiceAllowlist) -> None:
-        """A hash change with its listed release and the new template's env passes."""
-        allowlist.check_update(
-            {
-                "hash": TRADER_NEXT_HASH,
-                "agent_release": TRADER_NEXT_RELEASE,
-                "env_variables": {
-                    "MECH_URL": _var("fixed", "https://mech/v2"),
-                    "NEW_FIXED": _var("fixed", "1"),
+    @pytest.mark.parametrize(
+        ("template", "service", "partial"),
+        [
+            pytest.param(
+                {
+                    "hash": TRADER_NEXT_HASH,
+                    "agent_release": TRADER_NEXT_RELEASE,
+                    "env_variables": {
+                        "MECH_URL": _var("fixed", "https://mech/v2"),
+                        "NEW_FIXED": _var("fixed", "1"),
+                    },
                 },
-            },
-            _stored_service(),
-        )
+                {},
+                True,
+                id="version-update",
+            ),
+            pytest.param(
+                {
+                    "hash": TRADER_NEXT_HASH,
+                    "agent_release": TRADER_NEXT_RELEASE,
+                    "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
+                },
+                {
+                    "env_variables": {
+                        "MECH_URL": _var("fixed", "https://mech"),
+                        "DROPPED_FIXED": _var("fixed", "old"),
+                        "GENAI_API_KEY": _var("user", "key"),
+                    }
+                },
+                True,
+                id="patch-leaves-kept-undeclared-variables-for-the-put",
+            ),
+            pytest.param(
+                {
+                    "hash": TRADER_NEXT_HASH,
+                    "agent_release": TRADER_NEXT_RELEASE,
+                    "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
+                },
+                {"env_variables": {"NEW_FIXED": _var("fixed", "stale")}},
+                False,
+                id="put-checks-only-the-sent-env",
+            ),
+            pytest.param(
+                {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
+                {"env_variables": {"MECH_URL": _var("fixed", "https://old")}},
+                True,
+                id="patch-on-same-package-and-chain-checks-only-sent",
+            ),
+            pytest.param(
+                {
+                    "env_variables": {
+                        "NEW_FIXED": _var("fixed", "1"),
+                        "MECH_URL": _var("fixed", "https://mech/v2"),
+                        "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
+                    },
+                },
+                {
+                    "service_hash": TRADER_NEXT_HASH,
+                    "agent_release": TRADER_NEXT_RELEASE,
+                    "env_variables": {
+                        "MECH_URL": _var("fixed", "https://mech"),
+                        "SAFE_CONTRACT_ADDRESSES": _var("fixed", "x"),
+                    },
+                },
+                True,
+                id="start-time-template-env-sync",
+            ),
+            pytest.param(
+                {
+                    "env_variables": {
+                        "MECH_URL": _var("fixed", "https://mech"),
+                        "GENAI_API_KEY": _var("user", "kept"),
+                        "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
+                        "DISABLE_TRADING": _var("user", "false"),
+                    }
+                },
+                {
+                    "env_variables": {
+                        "MECH_URL": _var("fixed", "https://mech"),
+                        "DROPPED": _var("fixed", "x"),
+                    }
+                },
+                True,
+                id="template-set-without-dropped-variables",
+            ),
+            pytest.param(
+                {
+                    "configurations": {"gnosis": {"staking_program_id": "no_staking"}},
+                    "env_variables": {"DISABLE_TRADING": _var("user", "true")},
+                },
+                {},
+                True,
+                id="withdrawal-only-mode",
+            ),
+            pytest.param(
+                {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
+                {},
+                True,
+                id="rpc-refresh",
+            ),
+            pytest.param(
+                {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
+                {"service_hash": "bafybeinolongerlisted"},
+                True,
+                id="rpc-refresh-on-no-longer-listed-hash",
+            ),
+        ],
+    )
+    def test_update_accepts(
+        self,
+        allowlist: ServiceAllowlist,
+        template: t.Dict[str, t.Any],
+        service: t.Dict[str, t.Any],
+        partial: bool,
+    ) -> None:
+        """Updates Pearl sends today pass."""
+        allowlist.check_update(template, _stored_service(**service), partial=partial)
 
     def test_update_refuses_hash_change_with_stale_release(
         self, allowlist: ServiceAllowlist
@@ -597,39 +698,6 @@ class TestUpdate:
             _stored_service(),
         )
 
-    def test_update_patch_leaves_kept_undeclared_variables_for_the_put(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """Kept variables the new package does not declare fixed pass, since a PATCH cannot remove keys."""
-        allowlist.check_update(
-            {
-                "hash": TRADER_NEXT_HASH,
-                "agent_release": TRADER_NEXT_RELEASE,
-                "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
-            },
-            _stored_service(
-                env_variables={
-                    "MECH_URL": _var("fixed", "https://mech"),
-                    "DROPPED_FIXED": _var("fixed", "old"),
-                    "GENAI_API_KEY": _var("user", "key"),
-                }
-            ),
-        )
-
-    def test_update_put_checks_only_the_sent_env(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """A PUT replaces the env, so stored values it does not send are not checked."""
-        allowlist.check_update(
-            {
-                "hash": TRADER_NEXT_HASH,
-                "agent_release": TRADER_NEXT_RELEASE,
-                "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
-            },
-            _stored_service(env_variables={"NEW_FIXED": _var("fixed", "stale")}),
-            partial=False,
-        )
-
     def test_update_patch_checks_kept_fixed_values_against_new_home_chain(
         self, allowlist: ServiceAllowlist
     ) -> None:
@@ -658,29 +726,6 @@ class TestUpdate:
             service,
         )
 
-    def test_update_patch_on_same_package_and_chain_does_not_recheck_kept_values(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """A PATCH that keeps the hash and home chain checks only what it sends."""
-        allowlist.check_update(
-            {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
-            _stored_service(env_variables={"MECH_URL": _var("fixed", "https://old")}),
-        )
-
-    def test_update_refuses_release_change_on_same_hash(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """An unchanged hash sending another release is refused."""
-        with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update(
-                {"agent_release": TRADER_NEXT_RELEASE}, _stored_service()
-            )
-        with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update(
-                {"hash": TRADER_HASH, "agent_release": TRADER_NEXT_RELEASE},
-                _stored_service(),
-            )
-
     def test_update_refuses_release_change_on_unlisted_stored_hash(
         self, allowlist: ServiceAllowlist
     ) -> None:
@@ -690,51 +735,6 @@ class TestUpdate:
         allowlist.check_update({"agent_release": TRADER_RELEASE}, service)
         with pytest.raises(ServicePackageNotAllowedError):
             allowlist.check_update({"agent_release": TRADER_NEXT_RELEASE}, service)
-
-    def test_update_accepts_template_env_sync(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """Pearl's start-time sync on an unchanged listed hash passes against the entry."""
-        service = _stored_service(
-            service_hash=TRADER_NEXT_HASH,
-            agent_release=TRADER_NEXT_RELEASE,
-            env_variables={
-                "MECH_URL": _var("fixed", "https://mech"),
-                "SAFE_CONTRACT_ADDRESSES": _var("fixed", "x"),
-            },
-        )
-
-        allowlist.check_update(
-            {
-                "env_variables": {
-                    "NEW_FIXED": _var("fixed", "1"),
-                    "MECH_URL": _var("fixed", "https://mech/v2"),
-                    "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
-                },
-            },
-            service,
-        )
-
-    def test_update_put_drops_stale_env(self, allowlist: ServiceAllowlist) -> None:
-        """A PUT sending the template set, without variables it dropped, passes."""
-        service = _stored_service(
-            env_variables={
-                "MECH_URL": _var("fixed", "https://mech"),
-                "DROPPED": _var("fixed", "x"),
-            }
-        )
-
-        allowlist.check_update(
-            {
-                "env_variables": {
-                    "MECH_URL": _var("fixed", "https://mech"),
-                    "GENAI_API_KEY": _var("user", "kept"),
-                    "SAFE_CONTRACT_ADDRESSES": _var("computed", ""),
-                    "DISABLE_TRADING": _var("user", "false"),
-                }
-            },
-            service,
-        )
 
     def test_update_unlisted_stored_hash_uses_stored_spec(
         self, allowlist: ServiceAllowlist
@@ -754,18 +754,6 @@ class TestUpdate:
             allowlist.check_update(
                 {"env_variables": {"UNDECLARED": _var("user", "x")}}, service
             )
-
-    def test_update_accepts_withdrawal_only_mode(
-        self, allowlist: ServiceAllowlist
-    ) -> None:
-        """Pearl's withdrawal-only PATCH passes."""
-        allowlist.check_update(
-            {
-                "configurations": {"gnosis": {"staking_program_id": "no_staking"}},
-                "env_variables": {"DISABLE_TRADING": _var("user", "true")},
-            },
-            _stored_service(),
-        )
 
     def test_update_checks_connect_value_against_resulting_home_chain(
         self, allowlist: ServiceAllowlist
@@ -867,15 +855,6 @@ class TestUpdate:
         )
         with pytest.raises(ServicePackageNotAllowedError):
             allowlist.check_update({"agent_release": other_release}, service)
-
-    def test_update_accepts_rpc_refresh(self, allowlist: ServiceAllowlist) -> None:
-        """An RPC-only PATCH passes, for listed and no-longer-listed hashes."""
-        template = {"configurations": {"gnosis": {"rpc": "https://rpc"}}}
-
-        allowlist.check_update(template, _stored_service())
-        allowlist.check_update(
-            template, _stored_service(service_hash="bafybeinolongerlisted")
-        )
 
 
 def test_create_app_refuses_to_start_with_malformed_allowlist() -> None:
