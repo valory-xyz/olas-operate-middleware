@@ -1120,7 +1120,6 @@ class TestDeploymentBuild:
 
 
 def _fake_host_build_writing_env(self: Deployment, **kwargs: t.Any) -> None:
-    """Stand in for _build_host: record what the build sees, then mark it built."""
     (self.path / "seen.json").write_text(
         json.dumps(
             {
@@ -1284,7 +1283,7 @@ class TestHostBuildChildProcess:
         assert depl.status == DeploymentStatus.BUILT
 
     def test_host_build_error_reaches_caller(self, tmp_path: Path) -> None:
-        """A failing build raises the child's error, logs its traceback, and leaves the environment unchanged."""
+        """A failing host build fails the caller as an in-process build would."""
         environment = dict(os.environ)
 
         with (
