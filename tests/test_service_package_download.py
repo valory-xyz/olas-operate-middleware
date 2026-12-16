@@ -38,7 +38,7 @@ from operate.services.service import Service, ServiceHelper, download_verified
 from tests.test_service_unit2 import _make_service
 
 PACKAGES_DIR = Path(__file__).parent / "packages"
-# The CID the registry publishes for the trader_pearl package; recomputed, not derived here.
+# The CID the registry publishes for trader_pearl; the fixture under tests/packages/trader_pearl/ must hash to it.
 TRADER_PEARL_CID = "bafybeieoktxkvuyih37jud4cq7jpdtkzjtzmn53agkx4qyw2paxtbpfazy"
 OTHER_CID = "bafybeidicxsruh3r4a2xarawzan6ocwyvpn3ofv42po5kxf7x6ck7kn22u"
 

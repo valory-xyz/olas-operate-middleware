@@ -1464,10 +1464,10 @@ class TestServiceEnsurePackageExists:
         pkg_dir.mkdir(parents=True)
         (pkg_dir / "service.yaml").touch()
 
-        with patch("operate.services.service.IPFSTool") as mock_ipfs:
+        with patch("operate.services.service.IPFSTool") as mock_download:
             service._ensure_package_exists()
 
-        mock_ipfs.assert_not_called()
+        mock_download.assert_not_called()
 
     def test_downloads_when_package_missing(self, tmp_path: Path) -> None:
         """_ensure_package_exists() downloads the verified package when it is missing."""
@@ -1496,7 +1496,7 @@ class TestGetServicePublicId:
     """Tests for Service.get_service_public_id()."""
 
     def _make_download_dir(self, tmp_path: Path) -> t.Tuple[MagicMock, Path]:
-        """Create a fake download directory with service.yaml and return (mock_ipfs, pkg_path)."""
+        """Create a fake download directory with service.yaml and return (mock_download, pkg_path)."""
         download_path = tmp_path / "pkg"
         download_path.mkdir()
         # Write a minimal service.yaml so the real file open works
@@ -1507,9 +1507,9 @@ class TestGetServicePublicId:
 
     def test_returns_public_id_with_version(self, tmp_path: Path) -> None:
         """get_service_public_id() returns 'author/name:version' by default."""
-        mock_ipfs, _ = self._make_download_dir(tmp_path)
+        mock_download, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.download_verified", mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_download):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=True
             )
@@ -1518,9 +1518,9 @@ class TestGetServicePublicId:
 
     def test_returns_public_id_without_version(self, tmp_path: Path) -> None:
         """get_service_public_id() returns 'author/name' when include_version=False."""
-        mock_ipfs, _ = self._make_download_dir(tmp_path)
+        mock_download, _ = self._make_download_dir(tmp_path)
 
-        with patch("operate.services.service.download_verified", mock_ipfs):
+        with patch("operate.services.service.download_verified", mock_download):
             result = Service.get_service_public_id(
                 hash="fakehash", temp_dir=tmp_path, include_version=False
             )
@@ -1815,12 +1815,10 @@ class TestServiceUpdate:
 
         assert "base" in service.chain_configs
 
-    def test_update_removes_old_package_when_it_exists(self, tmp_path: Path) -> None:
-        """update() removes the previous package dir once the new one is downloaded."""
+    def test_update_replaces_the_previous_package(self, tmp_path: Path) -> None:
+        """update() passes the previous package dir to download_verified as `replaces`."""
         service = _make_service(tmp_path)
-        # Create the package directory so exists() returns True
         old_pkg_dir = service.path / service.package_path
-        old_pkg_dir.mkdir(parents=True)
 
         with (
             self._patch_update_deps(service),

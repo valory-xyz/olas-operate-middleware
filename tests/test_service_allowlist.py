@@ -38,7 +38,6 @@ from operate.exceptions import (
     ServicePackageNotAllowedError,
 )
 from operate.services.service_allowlist import (
-    ENV_VALUE_MAX_BYTES,
     SERVICE_ALLOWLIST_PATH,
     ServiceAllowlist,
     check_env_names,
@@ -115,6 +114,49 @@ def _var(provision_type: str, value: t.Any) -> t.Dict[str, t.Any]:
     }
 
 
+def _entry(
+    hash: str = TRADER_HASH,  # pylint: disable=redefined-builtin
+    agent_release: t.Optional[t.Dict[str, t.Any]] = None,
+    **env_variables: t.Any,
+) -> t.Dict[str, t.Any]:
+    """A valid trader allowlist entry, with `env_variables` as its env spec."""
+    return {
+        "hash": hash,
+        "agent_release": TRADER_RELEASE if agent_release is None else agent_release,
+        "env_variables": env_variables,
+    }
+
+
+def _allowlist_file(*entries: t.Dict[str, t.Any]) -> str:
+    """A version-1 allowlist file listing `entries`."""
+    return json.dumps({"version": 1, "services": list(entries)})
+
+
+def _create_payload_for(entry: t.Dict[str, t.Any]) -> t.Dict[str, t.Any]:
+    """A create request for a listed `entry`, as Pearl sends it on one of the entry's chains."""
+    chains = {
+        chain
+        for spec in entry["env_variables"].values()
+        for chain in spec.get("value_by_chain", {})
+    }
+    home_chain = min(chains) if chains else "gnosis"
+
+    def value(spec: t.Dict[str, t.Any]) -> str:
+        if spec["provision_type"] != "fixed":
+            return "x"
+        return spec["value"] if "value" in spec else spec["value_by_chain"][home_chain]
+
+    return {
+        "hash": entry["hash"],
+        "agent_release": entry["agent_release"],
+        "home_chain": home_chain,
+        "env_variables": {
+            name: _var(spec["provision_type"], value(spec))
+            for name, spec in entry["env_variables"].items()
+        },
+    }
+
+
 @pytest.fixture(name="allowlist")
 def fixture_allowlist(tmp_path: Path) -> ServiceAllowlist:
     """An allowlist loaded from ALLOWLIST_DATA."""
@@ -163,9 +205,23 @@ def _stored_service(
 class TestLoad:
     """Loading the allowlist file."""
 
-    def test_shipped_allowlist_is_valid(self) -> None:
-        """The allowlist shipped in the package loads."""
-        assert ServiceAllowlist.load(SERVICE_ALLOWLIST_PATH) is not None
+    def test_shipped_allowlist_accepts_its_own_packages(self) -> None:
+        """Every package in the shipped list, a trader release among them, passes the create check."""
+        entries = json.loads(SERVICE_ALLOWLIST_PATH.read_text(encoding="utf-8"))[
+            "services"
+        ]
+        allowlist = ServiceAllowlist.load(SERVICE_ALLOWLIST_PATH)
+
+        assert any(
+            e["agent_release"]["repository"]["name"] == "trader" for e in entries
+        )
+        for entry in entries:
+            allowlist.check_create(_create_payload_for(entry))
+
+    def test_constructor_validates_entries_as_load_does(self) -> None:
+        """Entries passed directly are held to the file's rules."""
+        with pytest.raises(ServiceAllowlistError):
+            ServiceAllowlist([_entry(hash="not-a-cid")])  # type: ignore[list-item]
 
     @pytest.mark.parametrize(
         "content",
@@ -174,140 +230,34 @@ class TestLoad:
             "not json",
             json.dumps({"version": 2, "services": []}),
             json.dumps({"services": []}),
-            json.dumps({"version": 1, "services": [{"hash": TRADER_HASH}]}),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": {**TRADER_RELEASE, "is_aea": "true"},
-                            "env_variables": {},
-                        }
-                    ],
-                }
-            ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {
-                                "A": {"provision_type": "fixed"},
-                            },
-                        }
-                    ],
-                }
-            ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {
-                                "A": {
-                                    "provision_type": "fixed",
-                                    "value": "1",
-                                    "value_by_chain": {"gnosis": "1"},
-                                },
-                            },
-                        }
-                    ],
-                }
-            ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {
-                                "A": {"provision_type": "user", "value": "1"},
-                            },
-                        }
-                    ],
-                }
-            ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {},
-                        },
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {},
-                        },
-                    ],
-                }
-            ),
-            *[
-                json.dumps(
-                    {
-                        "version": 1,
-                        "services": [
-                            {
-                                "hash": bad_hash,
-                                "agent_release": TRADER_RELEASE,
-                                "env_variables": {},
-                            }
-                        ],
+            _allowlist_file({"hash": TRADER_HASH}),
+            _allowlist_file(_entry(agent_release={**TRADER_RELEASE, "is_aea": "true"})),
+            _allowlist_file(_entry(A={"provision_type": "fixed"})),
+            _allowlist_file(
+                _entry(
+                    A={
+                        "provision_type": "fixed",
+                        "value": "1",
+                        "value_by_chain": {"gnosis": "1"},
                     }
                 )
+            ),
+            _allowlist_file(_entry(A={"provision_type": "user", "value": "1"})),
+            _allowlist_file(_entry(), _entry()),
+            *[
+                _allowlist_file(_entry(hash=bad_hash))
                 for bad_hash in ("bafybeiabc/../x", "", "bafybeiunlisted")
             ],
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": "../not-a-cid",
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {},
-                        }
-                    ],
-                }
+            _allowlist_file(_entry(hash="../not-a-cid")),
+            _allowlist_file(
+                _entry(A={"provision_type": "fixed", "value_by_chain": {}})
             ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {
-                                "A": {"provision_type": "fixed", "value_by_chain": {}},
-                            },
-                        }
-                    ],
-                }
+            _allowlist_file(
+                _entry(
+                    A={"provision_type": "fixed", "value_by_chain": {"gnossis": "1"}}
+                )
             ),
-            json.dumps(
-                {
-                    "version": 1,
-                    "services": [
-                        {
-                            "hash": TRADER_HASH,
-                            "agent_release": TRADER_RELEASE,
-                            "env_variables": {
-                                "A": {
-                                    "provision_type": "fixed",
-                                    "value_by_chain": {"gnossis": "1"},
-                                },
-                            },
-                        }
-                    ],
-                }
-            ),
+            _allowlist_file(_entry(PYTHONPATH={"provision_type": "user"})),
         ],
         ids=[
             "missing",
@@ -326,6 +276,7 @@ class TestLoad:
             "non-cid-hash",
             "empty-value-by-chain",
             "unknown-chain-key",
+            "forbidden-env-name",
         ],
     )
     def test_startup_refuses_malformed_allowlist(
@@ -455,7 +406,7 @@ class TestEnvRule:
             ),
             pytest.param(
                 "GENAI_API_KEY",
-                _var("user", "a" * (ENV_VALUE_MAX_BYTES + 1)),
+                _var("user", "a" * 16385),
                 id="one-byte-over-cap",
             ),
             pytest.param(
@@ -465,7 +416,7 @@ class TestEnvRule:
             ),
             pytest.param(
                 "GENAI_API_KEY",
-                _var("user", "é" * (ENV_VALUE_MAX_BYTES // 2 + 1)),
+                _var("user", "é" * 8193),
                 id="cap-in-utf8-bytes",
             ),
         ],
@@ -506,7 +457,7 @@ class TestEnvRule:
     def test_env_accepts_value_at_cap(self, allowlist: ServiceAllowlist) -> None:
         """A user value of exactly 16 KiB is accepted."""
         template = _trader_create()
-        template["env_variables"]["GENAI_API_KEY"]["value"] = "a" * ENV_VALUE_MAX_BYTES
+        template["env_variables"]["GENAI_API_KEY"]["value"] = "a" * 16384
 
         allowlist.check_create(template)
 

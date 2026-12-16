@@ -66,7 +66,6 @@ from operate.services.agent_assets import clear_release_metadata_cache
 from operate.services.manage import ServiceManager
 from operate.services.protocol import StakingState
 from operate.services.service import Service
-from operate.services.service_allowlist import AllowlistEntry, ServiceAllowlist
 from operate.utils.gnosis import get_asset_balance
 from operate.wallet.master import MasterWalletManager
 
@@ -497,35 +496,6 @@ class TestOperateSevice:
     service_config_id: str
     service_config_dir: Path
     service_persistent_dir: Path
-
-
-def allowlist_for(*templates: ServiceTemplate) -> ServiceAllowlist:
-    """An allowlist listing exactly these templates, for tests that create them through the API."""
-    return ServiceAllowlist(
-        [
-            t.cast(
-                AllowlistEntry,
-                {
-                    "hash": template["hash"],
-                    "agent_release": template["agent_release"],
-                    "env_variables": {
-                        name: (
-                            {"provision_type": "fixed", "value": attrs["value"]}
-                            if ServiceEnvProvisionType(attrs["provision_type"])
-                            == ServiceEnvProvisionType.FIXED
-                            else {
-                                "provision_type": ServiceEnvProvisionType(
-                                    attrs["provision_type"]
-                                ).value
-                            }
-                        )
-                        for name, attrs in template["env_variables"].items()
-                    },
-                },
-            )
-            for template in templates
-        ]
-    )
 
 
 def _get_service_template_trader() -> ServiceTemplate:

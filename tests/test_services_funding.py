@@ -54,9 +54,12 @@ from operate.operate_types import (
     DeploymentStatus,
     LedgerType,
     OnChainState,
+    ServiceEnvProvisionType,
+    ServiceTemplate,
 )
 from operate.serialization import BigInt
 from operate.services.service import Deployment
+from operate.services.service_allowlist import AllowlistEntry, ServiceAllowlist
 from operate.utils import subtract_dicts
 from operate.utils.gnosis import get_asset_balance
 from operate.wallet.master import InsufficientFundsException
@@ -65,7 +68,6 @@ from tests.conftest import (
     OnFork,
     OperateTestEnv,
     _get_service_template_trader,
-    allowlist_for,
     fork_add_balance,
     fork_increase_time,
     fork_set_native_balance,
@@ -73,6 +75,36 @@ from tests.conftest import (
 from tests.constants import LOGGER, OPERATE_TEST
 
 AGENT_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
+
+
+def _listed_env(attrs: t.Mapping[str, t.Any]) -> t.Dict[str, str]:
+    """The allowlist spec of one template env variable."""
+    provision_type = ServiceEnvProvisionType(attrs["provision_type"])
+    if provision_type == ServiceEnvProvisionType.FIXED:
+        return {"provision_type": "fixed", "value": attrs["value"]}
+    return {"provision_type": provision_type.value}
+
+
+def _allowlist_for(*templates: ServiceTemplate) -> ServiceAllowlist:
+    """An allowlist listing exactly these templates, for tests that create them through the API."""
+    return ServiceAllowlist(
+        [
+            t.cast(
+                AllowlistEntry,
+                {
+                    "hash": template["hash"],
+                    "agent_release": template["agent_release"],
+                    "env_variables": {
+                        name: _listed_env(attrs)
+                        for name, attrs in template["env_variables"].items()
+                    },
+                },
+            )
+            for template in templates
+        ]
+    )
+
+
 SERVICE_SAFE_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
 
 for _chain in set(CHAINS) - {Chain.SOLANA}:
@@ -847,7 +879,7 @@ class TestFunding(OnFork):
         # The API accepts only listed packages; list this test's template.
         with patch(
             "operate.cli.ServiceAllowlist.load",
-            return_value=allowlist_for(service_template),
+            return_value=_allowlist_for(service_template),
         ):
             app = create_app(home=operate._path)
         client = TestClient(app)
