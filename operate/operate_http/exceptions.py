@@ -21,6 +21,8 @@
 
 from http import HTTPStatus
 
+from starlette.responses import JSONResponse
+
 
 class ResourceException(Exception):
     """Base resource exceptio."""
@@ -50,3 +52,12 @@ class NotAllowed(ResourceException):
     """Not allowed error."""
 
     code = HTTPStatus.METHOD_NOT_ALLOWED
+
+
+class RouteCheckFailed(Exception):
+    """A declared check failed; ``response`` is what the route answers."""
+
+    def __init__(self, response: JSONResponse) -> None:
+        """Initialize the exception."""
+        super().__init__(response.status_code)
+        self.response = response

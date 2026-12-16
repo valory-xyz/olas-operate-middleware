@@ -13,8 +13,10 @@ pip install olas-operate-middleware
 
 Start the daemon service using
 ```
-python -m operate.cli daemon
+echo '{"token": "<token>", "allowed_origin": "http://localhost:<port>"}' | python -m operate.cli daemon
 ```
+
+The daemon reads that line from stdin before it starts, and then serves only requests that send `Authorization: Bearer <token>`. See [docs/api.md](docs/api.md#launch-config).
 
 ## License
 

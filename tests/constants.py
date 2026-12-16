@@ -20,10 +20,13 @@
 """Constants for tests."""
 
 import os
+import typing as t
 from pathlib import Path
 
 from aea.helpers.logging import setup_logger
+from starlette.testclient import TestClient
 
+from operate.operate_http.launch import LaunchConfig
 from operate.operate_types import Chain
 
 LOGGER = setup_logger(name="operate-test")
@@ -35,4 +38,19 @@ RUNNING_IN_CI = (
     or os.getenv("CI", "").lower() == "true"
 )
 
+RELAY_RATE_LIMITED_ERROR_CODE = "RATE_LIMITED"
+
 CHAINS_TO_TEST = [Chain.GNOSIS, Chain.OPTIMISM]
+
+TEST_LAUNCH_CONFIG = LaunchConfig(
+    token="test-launch-token", allowed_origin="http://localhost:3000"  # nosec B106
+)
+LAUNCH_HEADERS = {
+    "Authorization": f"Bearer {TEST_LAUNCH_CONFIG['token']}",
+    "Content-Type": "application/json",
+}
+
+
+def launch_client(app: t.Any, **kwargs: t.Any) -> TestClient:
+    """A client that sends the launch token, with JSON as its default Content-Type."""
+    return TestClient(app, headers=LAUNCH_HEADERS, **kwargs)

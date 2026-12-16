@@ -183,12 +183,14 @@ uv run tox -e unit-tests -- tests/test_services_service.py::test_function_name -
 
 ### Starting the Daemon
 ```bash
-# Start the daemon service
-python -m operate.cli daemon
+# Start the daemon service; it first reads the launch config line from stdin
+echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | python -m operate.cli daemon
 
 # Or using the installed command
-operate daemon
+echo '{"token": "dev-token", "allowed_origin": "http://localhost:3000"}' | operate daemon
 ```
+
+Every request then needs `Authorization: Bearer dev-token`, and every write a JSON `Content-Type`; see `docs/api.md#launch-config` and `#request-rules`. Write routes declare their checks; see `docs/api.md#authentication`.
 
 ## Architecture
 
@@ -200,6 +202,8 @@ operate daemon
 
 ### Where To Look First
 - Daemon, CLI entrypoint, HTTP API routes and request handling: `operate/cli.py`
+- Launch config, the launch token and the JSON-write rule: `operate/operate_http/launch.py`
+- Per-route account, login and password checks (`declares()`): `operate/operate_http/route_checks.py`
 - Service lifecycle and deployment logic: `operate/services/` - especially `manage.py`, `service.py`, `protocol.py`
 - Wallet and recovery workflows: `operate/wallet/`
 - Chain profiles and bridge logic: `operate/ledger/`, `operate/bridge/`
@@ -235,6 +239,8 @@ operate daemon
   - Wallet and Safe management
   - Recovery workflows
   - Bridge operations for cross-chain transfers
+- `launch.py`: reads the launch config from stdin, and the middleware that requires its token on every request and a JSON `Content-Type` on every write
+- `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
 - See `docs/api.md` for comprehensive API documentation
 
 **Bridge Management (`operate/bridge/`)**

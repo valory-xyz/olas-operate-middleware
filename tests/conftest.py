@@ -46,6 +46,7 @@ from fastapi.testclient import TestClient
 from web3 import Web3
 
 from operate.bridge.bridge_manager import BridgeManager
+from operate.bridge.providers.provider import ProviderRequest
 from operate.cli import OperateApp, create_app
 from operate.constants import AGENT_PERSISTENT_STORAGE_DIR, OPERATE, ZERO_ADDRESS
 from operate.data import DATA_DIR
@@ -69,7 +70,14 @@ from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
 from operate.wallet.master import MasterWalletManager
 
-from tests.constants import CHAINS_TO_TEST, OPERATE_TEST, RUNNING_IN_CI
+from tests.constants import (
+    CHAINS_TO_TEST,
+    OPERATE_TEST,
+    RELAY_RATE_LIMITED_ERROR_CODE,
+    RUNNING_IN_CI,
+    TEST_LAUNCH_CONFIG,
+    launch_client,
+)
 from tests.forks import AnvilForks, json_rpc
 from tests.vcr_matchers import MATCH_ON, rpc_body, rpc_uri
 
@@ -189,6 +197,23 @@ def random_mnemonic(num_words: int = 12) -> str:
     w3.eth.account.enable_unaudited_hdwallet_features()
     _, mnemonic = w3.eth.account.create_with_mnemonic(num_words=num_words)
     return mnemonic
+
+
+def skip_if_relay_rate_limited(*provider_requests: ProviderRequest) -> None:
+    """Skip the test when Relay answered a live quote with ``RATE_LIMITED``.
+
+    Relay rate-limits quotes sent without an API key. Remove this once the live
+    tests quote with a key, so they cover Relay again on every run.
+    """
+    for provider_request in provider_requests:
+        quote_data = provider_request.quote_data
+        if quote_data is None:
+            continue
+        response = (quote_data.provider_data or {}).get("response") or {}
+        if response.get("errorCode") == RELAY_RATE_LIMITED_ERROR_CODE:
+            pytest.skip(
+                f"Relay rate-limited the quote (no API key): {quote_data.message}"
+            )
 
 
 def reencrypt_key(
@@ -772,8 +797,8 @@ def test_operate(tmp_path: Path, password: str) -> OperateApp:
 @pytest.fixture
 def client_no_account(tmp_path: Path) -> TestClient:
     """Create a test client for the FastAPI app without an account."""
-    app = create_app(home=tmp_path / OPERATE)
-    return TestClient(app)
+    app = create_app(home=tmp_path / OPERATE, launch=TEST_LAUNCH_CONFIG)
+    return launch_client(app)
 
 
 @pytest.fixture
@@ -849,14 +874,14 @@ def test_env(tmp_path: Path, password: str, test_operate: OperateApp) -> Operate
     # Logout
     test_operate.password = None
 
-    operate_app = create_app(home=test_operate._path)
+    operate_app = create_app(home=test_operate._path, launch=TEST_LAUNCH_CONFIG)
 
     return OperateTestEnv(
         tmp_path=tmp_path,
         password=password,
         operate=test_operate,
         operate_app=operate_app,
-        operate_client=TestClient(operate_app),
+        operate_client=launch_client(operate_app),
         wallet_manager=test_operate.wallet_manager,
         mnemonics=mnemonics,
         service_manager=test_operate.service_manager(),

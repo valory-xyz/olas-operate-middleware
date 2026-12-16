@@ -30,7 +30,6 @@ from unittest.mock import patch
 import pytest
 import requests_mock
 from deepdiff import DeepDiff
-from fastapi.testclient import TestClient
 
 from operate.cli import OperateApp, create_app
 from operate.constants import (
@@ -72,7 +71,7 @@ from tests.conftest import (
     fork_increase_time,
     fork_set_native_balance,
 )
-from tests.constants import LOGGER, OPERATE_TEST
+from tests.constants import LOGGER, OPERATE_TEST, TEST_LAUNCH_CONFIG, launch_client
 
 AGENT_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
 SERVICE_SAFE_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
@@ -299,8 +298,8 @@ class TestFunding(OnFork):
                 assert get_asset_balance(ledger_api, asset, service_safe_address) > 0
 
         LOGGER.info("Terminate and withdraw")
-        app = create_app(home=operate._path)
-        client = TestClient(app)
+        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
         client.post(
             url="/api/account/login",
             json={"password": password},
@@ -422,8 +421,8 @@ class TestFunding(OnFork):
             service_config_id=service_config_id
         )
 
-        app = create_app(home=operate._path)
-        client = TestClient(app)
+        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
         client.post(
             url="/api/account/login",
             json={"password": password},
@@ -570,8 +569,8 @@ class TestFunding(OnFork):
         operate = test_env.operate
         operate.password = password
 
-        app = create_app(home=operate._path)
-        client = TestClient(app)
+        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
         client.post(
             url="/api/account/login",
             json={"password": password},
@@ -879,8 +878,8 @@ class TestFunding(OnFork):
             "operate.cli.ServiceAllowlist.load",
             return_value=_allowlist_for(service_template),
         ):
-            app = create_app(home=operate._path)
-        client = TestClient(app)
+            app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
         response = client.post(
             url="/api/account/login",
             json={"password": password},

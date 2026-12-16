@@ -40,12 +40,6 @@ Prioritized by production risk. Only items with verified impact are listed.
 
 **Fix:** Add try/finally to `_build_kubernetes()` to ensure cleanup on failure.
 
-#### A3. Password comparison vulnerable to timing attacks
-**File:** `operate/cli.py:703, 724`
-**Issue:** Plain `!=` comparison on password for `/api/wallet/private_key` and `/api/wallet/mnemonic` endpoints.
-**Fix:** Use `hmac.compare_digest()`.
-**Priority:** Low — localhost API, limited practical risk. Easy to fix.
-
 ### B. Data Integrity Fixes
 
 #### B2. Unsafe global `os.environ["CUSTOM_CHAIN_RPC"]` mutation
