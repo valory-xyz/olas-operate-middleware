@@ -987,6 +987,28 @@ class TestStakingProgramIdConvention:
         )
 
 
+#: Addresses per autonolas-registries#343 (``5d5b1f1``).
+_PROPOSAL_17_SAFE_WRAPPER = {
+    Chain.ETHEREUM: "0x48BE9146eBe74Af8f9BbC42A0EB68B484AC8Df31",
+    Chain.GNOSIS: "0x3835C338Fe82abEc60DB21dB2f22E251A26D071F",
+    Chain.POLYGON: "0x87E6a97bD97D41904B1125A014B16bec50C6A89D",
+    Chain.OPTIMISM: "0xe15Eb6549484F7f8F45D0707EA05AA39DBDd65Ce",
+    Chain.ARBITRUM_ONE: "0xeED0000fE94d7cfeF4Dc0CA86a223f0F603A61B8",
+    Chain.BASE: "0x25c980328762a03F70c2649ef4Be691b811B690A",
+    Chain.CELO: "0xaaFBeef195BDAb1Bb6f3Dc9cEbA875Cd72499230",
+    Chain.MODE: "0x22bE6fDcd3e29851B29b512F714C328A00A96B83",
+    Chain.ROBINHOOD: "0x22bE6fDcd3e29851B29b512F714C328A00A96B83",
+}
+
+
+@pytest.mark.parametrize(("chain", "wrapper"), _PROPOSAL_17_SAFE_WRAPPER.items())
+def test_safe_creation_wrapper_is_proposal_17_multisig(
+    chain: Chain, wrapper: str
+) -> None:
+    """CONTRACTS carries the GnosisSafeMultisig from open-autonomy's CHAIN_PROFILES."""
+    assert CONTRACTS[chain]["gnosis_safe_proxy_factory"] == wrapper
+
+
 @pytest.mark.parametrize("chain", [Chain.ETHEREUM, Chain.CELO, Chain.ARBITRUM_ONE])
 def test_no_staking_deploy_prerequisites_exist(chain: Chain) -> None:
     """Every ledger entry a no-staking deploy reads exists on Connect's new chains."""
