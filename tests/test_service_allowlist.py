@@ -248,6 +248,21 @@ class TestLoad:
                     ],
                 }
             ),
+            *[
+                json.dumps(
+                    {
+                        "version": 1,
+                        "services": [
+                            {
+                                "hash": bad_hash,
+                                "agent_release": TRADER_RELEASE,
+                                "env_variables": {},
+                            }
+                        ],
+                    }
+                )
+                for bad_hash in ("bafybeiabc/../x", "")
+            ],
             json.dumps(
                 {
                     "version": 1,
@@ -286,6 +301,8 @@ class TestLoad:
             "fixed-with-both-values",
             "user-with-value",
             "duplicate-hash",
+            "cid-followed-by-a-path",
+            "empty-hash",
             "non-cid-hash",
             "empty-value-by-chain",
         ],
@@ -514,6 +531,7 @@ class TestEnvRule:
                     service_hash="bafybeinolongerlisted",
                     env_variables={name: _var("user", "x")},
                 ),
+                partial=True,
             )
 
     def test_check_env_names_accepts_ordinary_names(self) -> None:
@@ -550,7 +568,7 @@ class TestUpdate:
     ) -> None:
         """An update to an unlisted package, or with a release other than the listed one, is refused."""
         with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update(template, _stored_service())
+            allowlist.check_update(template, _stored_service(), partial=True)
 
     @pytest.mark.parametrize(
         ("template", "service", "partial"),
@@ -667,7 +685,7 @@ class TestUpdate:
         service: t.Dict[str, t.Any],
         partial: bool,
     ) -> None:
-        """Updates Pearl sends today pass."""
+        """Pearl's update payloads pass."""
         allowlist.check_update(template, _stored_service(**service), partial=partial)
 
     def test_update_refuses_hash_change_with_stale_release(
@@ -675,7 +693,9 @@ class TestUpdate:
     ) -> None:
         """A hash change with no release sent needs the stored release to be the new entry's."""
         with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update({"hash": TRADER_NEXT_HASH}, _stored_service())
+            allowlist.check_update(
+                {"hash": TRADER_NEXT_HASH}, _stored_service(), partial=True
+            )
 
         allowlist.check_update(
             {"hash": TRADER_NEXT_HASH},
@@ -683,6 +703,7 @@ class TestUpdate:
                 agent_release=TRADER_NEXT_RELEASE,
                 env_variables={"MECH_URL": _var("fixed", "https://mech/v2")},
             ),
+            partial=True,
         )
 
     def test_update_patch_checks_kept_fixed_values_against_new_package(
@@ -692,12 +713,13 @@ class TestUpdate:
         moving = {"hash": TRADER_NEXT_HASH, "agent_release": TRADER_NEXT_RELEASE}
 
         with pytest.raises(EnvVariableNotAllowedError) as e:
-            allowlist.check_update(moving, _stored_service())
+            allowlist.check_update(moving, _stored_service(), partial=True)
         assert e.value.variable == "MECH_URL"
 
         allowlist.check_update(
             {**moving, "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")}},
             _stored_service(),
+            partial=True,
         )
 
     def test_update_patch_checks_kept_fixed_values_against_new_home_chain(
@@ -714,8 +736,8 @@ class TestUpdate:
         )
 
         with pytest.raises(EnvVariableNotAllowedError):
-            allowlist.check_update({"home_chain": "gnosis"}, service)
-        allowlist.check_update({"home_chain": "polygon"}, service)
+            allowlist.check_update({"home_chain": "gnosis"}, service, partial=True)
+        allowlist.check_update({"home_chain": "polygon"}, service, partial=True)
         allowlist.check_update(
             {
                 "home_chain": "gnosis",
@@ -726,6 +748,7 @@ class TestUpdate:
                 },
             },
             service,
+            partial=True,
         )
 
     def test_update_refuses_release_change_on_unlisted_stored_hash(
@@ -734,9 +757,11 @@ class TestUpdate:
         """With the stored hash no longer listed, a sent release must be the stored one."""
         service = _stored_service(service_hash="bafybeinolongerlisted")
 
-        allowlist.check_update({"agent_release": TRADER_RELEASE}, service)
+        allowlist.check_update({"agent_release": TRADER_RELEASE}, service, partial=True)
         with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update({"agent_release": TRADER_NEXT_RELEASE}, service)
+            allowlist.check_update(
+                {"agent_release": TRADER_NEXT_RELEASE}, service, partial=True
+            )
 
     def test_update_unlisted_stored_hash_uses_stored_spec(
         self, allowlist: ServiceAllowlist
@@ -745,16 +770,21 @@ class TestUpdate:
         service = _stored_service(service_hash="bafybeinolongerlisted")
 
         allowlist.check_update(
-            {"env_variables": {"GENAI_API_KEY": _var("user", "new key")}}, service
+            {"env_variables": {"GENAI_API_KEY": _var("user", "new key")}},
+            service,
+            partial=True,
         )
         with pytest.raises(EnvVariableNotAllowedError):
             allowlist.check_update(
                 {"env_variables": {"MECH_URL": _var("fixed", "https://other")}},
                 service,
+                partial=True,
             )
         with pytest.raises(EnvVariableNotAllowedError):
             allowlist.check_update(
-                {"env_variables": {"UNDECLARED": _var("user", "x")}}, service
+                {"env_variables": {"UNDECLARED": _var("user", "x")}},
+                service,
+                partial=True,
             )
 
     def test_update_checks_connect_value_against_resulting_home_chain(
@@ -778,7 +808,7 @@ class TestUpdate:
             }
             if home_chain is not None:
                 template["home_chain"] = home_chain
-            allowlist.check_update(template, service)
+            allowlist.check_update(template, service, partial=True)
 
         _update(None, "polygon")
         _update("gnosis", "gnosis")
@@ -810,6 +840,7 @@ class TestUpdate:
                     }
                 },
                 service,
+                partial=True,
             )
 
     def test_env_refuses_per_chain_value_without_a_chain_name(
@@ -835,7 +866,9 @@ class TestUpdate:
             allowlist.check_create(template)
         with pytest.raises(EnvVariableNotAllowedError, match="no listed value"):
             allowlist.check_update(
-                {k: template[k] for k in ("home_chain", "env_variables")}, service
+                {k: template[k] for k in ("home_chain", "env_variables")},
+                service,
+                partial=True,
             )
 
     def test_update_keeps_stored_release_when_none_is_sent(
@@ -853,10 +886,14 @@ class TestUpdate:
         service = _stored_service(agent_release=other_release)
 
         allowlist.check_update(
-            {"configurations": {"gnosis": {"rpc": "https://rpc"}}}, service
+            {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
+            service,
+            partial=True,
         )
         with pytest.raises(ServicePackageNotAllowedError):
-            allowlist.check_update({"agent_release": other_release}, service)
+            allowlist.check_update(
+                {"agent_release": other_release}, service, partial=True
+            )
 
 
 def test_create_app_refuses_to_start_with_malformed_allowlist() -> None:
@@ -975,10 +1012,10 @@ class TestApi:
         "failure", [IPFSError("unreachable"), DownloadError("Failed to download")]
     )
     @pytest.mark.parametrize(
-        "allow_different_service_public_id",
+        "failing_call",
         [
-            pytest.param(False, id="public-id-lookup"),
-            pytest.param(True, id="package-download"),
+            pytest.param(1, id="public-id-lookup"),
+            pytest.param(2, id="package-download"),
         ],
     )
     @pytest.mark.parametrize("method", ["put", "patch"])
@@ -987,7 +1024,7 @@ class TestApi:
         allowlist: ServiceAllowlist,
         tmp_path: Path,
         method: str,
-        allow_different_service_public_id: bool,
+        failing_call: int,
         failure: Exception,
     ) -> None:
         """An IPFS failure reached through the real ServiceManager.update returns 502 and leaves the service on its hash."""
@@ -998,6 +1035,7 @@ class TestApi:
         from operate.services.service import Service
 
         from tests.test_cli_unit import _make_mock_operate, _open_app
+        from tests.test_service_package_download import serve_fixture_then_fail
         from tests.test_service_unit2 import _write_service_config
 
         # pylint: enable=import-outside-toplevel
@@ -1021,18 +1059,25 @@ class TestApi:
             stack,
             TestClient(app) as client,
             patch("operate.services.service.IPFSTool") as tool,
+            patch(
+                "operate.services.service.IPFSHashOnly.get",
+                return_value=TRADER_NEXT_HASH,
+            ),
         ):
-            tool.return_value.download.side_effect = failure
+            tool.return_value.download.side_effect = serve_fixture_then_fail(
+                failing_call, failure
+            )
             response = getattr(client, method)(
                 f"/api/v2/service/{service_config_id}",
                 json={
                     "hash": TRADER_NEXT_HASH,
                     "agent_release": TRADER_NEXT_RELEASE,
                     "env_variables": {"MECH_URL": _var("fixed", "https://mech/v2")},
-                    "allow_different_service_public_id": allow_different_service_public_id,
+                    "allow_different_service_public_id": True,
                 },
             )
 
+        assert tool.return_value.download.call_count == failing_call
         assert response.status_code == 502
         assert response.json()["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
         assert Service.load(stored.path).hash == stored.hash

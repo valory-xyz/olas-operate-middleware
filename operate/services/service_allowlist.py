@@ -118,7 +118,7 @@ class ListedAgentRelease(TypedDict):
 
 
 FixedEnv = t.Union[FixedValueEnv, FixedByChainEnv]
-EnvSpec = t.Dict[str, t.Union[FixedValueEnv, FixedByChainEnv, OpenEnv]]
+EnvSpec = t.Dict[str, t.Union[FixedEnv, OpenEnv]]
 
 
 class AllowlistEntry(TypedDict):
@@ -276,7 +276,7 @@ class ServiceAllowlist:
         )
 
     def check_update(
-        self, template: t.Dict, service: "Service", partial: bool = True
+        self, template: t.Dict, service: "Service", *, partial: bool
     ) -> None:
         """Raise unless an update stays on, or moves to, a listed package with that package's release and env rules."""
         resulting_hash = template.get("hash", service.hash)
