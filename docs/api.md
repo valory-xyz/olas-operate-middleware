@@ -2205,7 +2205,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "The service package and agent release must be a listed pair.",
+  "error": "The service package <hash> and its agent release must be a listed pair.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
