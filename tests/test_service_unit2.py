@@ -1290,9 +1290,15 @@ class TestHostBuildChildProcess:
         """Template variables reach the build over the middleware's own; this process's environment does not change."""
         environment = dict(os.environ)
         parent = {"PARENT_VAR": "parent", "TEMPLATE_VAR": "stale"}
-        with patch.dict(os.environ, parent):
+        with (
+            patch.dict(os.environ, parent),
+            patch("operate.services.service.logger") as mock_logger,
+        ):
             depl, path = self._build(tmp_path, _fake_host_build_writing_env)
             assert dict(os.environ) == {**environment, **parent}
+
+        mock_logger.warning.assert_not_called()
+        mock_logger.error.assert_not_called()
 
         assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
             "TEMPLATE_VAR": "from-template",
