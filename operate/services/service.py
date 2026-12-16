@@ -900,6 +900,10 @@ class Deployment(LocalResource):
             message = f"Host build of service {self.path.name} exited with code {process.exitcode} without reporting a result."
             logger.error(message)
             raise RuntimeError(message)
+        if process.exitcode != 0:
+            logger.warning(
+                f"Host build of service {self.path.name} reported success but exited with code {process.exitcode}."
+            )
         self.status = Deployment.load(path=self.path).status
 
     @staticmethod

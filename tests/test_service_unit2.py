@@ -1175,6 +1175,12 @@ def _fake_host_build_dying(self: Deployment, **kwargs: t.Any) -> None:
     os._exit(3)  # pylint: disable=protected-access
 
 
+def _fake_host_build_exiting_0(self: Deployment, **kwargs: t.Any) -> None:
+    """Stand in for _build_host: the child exits cleanly without reporting."""
+    del self, kwargs
+    os._exit(0)  # pylint: disable=protected-access
+
+
 def _report_success_then_exit_1(sender: t.Any, path: Path, *args: t.Any) -> None:
     """Stand in for Deployment._run_host_build: report success, store BUILT, then exit 1."""
     del args
@@ -1324,23 +1330,38 @@ class TestHostBuildChildProcess:
     def test_host_build_reported_success_wins_over_exit_code(
         self, tmp_path: Path
     ) -> None:
-        """A child that reports success and then exits non-zero (aea + PyInstaller on Linux) builds."""
-        with patch.object(
-            Deployment,
-            "_run_host_build",
-            staticmethod(_report_success_then_exit_1),
+        """A child that reports success and then exits non-zero builds, with a warning naming the code."""
+        with (
+            patch.object(
+                Deployment,
+                "_run_host_build",
+                staticmethod(_report_success_then_exit_1),
+            ),
+            patch("operate.services.service.logger") as mock_logger,
         ):
-            depl, _ = self._build(tmp_path, _fake_host_build_writing_env)
+            # The stand-in for `_run_host_build` never calls `_build_host`.
+            depl, _ = self._build(tmp_path, _fake_host_build_failing)
 
         assert depl.status == DeploymentStatus.BUILT
+        mock_logger.error.assert_not_called()
+        warning = mock_logger.warning.call_args.args[0]
+        assert "sc-test" in warning and "exited with code 1" in warning
 
-    def test_host_build_child_exit_reaches_caller(self, tmp_path: Path) -> None:
-        """A child that dies without reporting raises, and logs, its exit code and the service."""
+    @pytest.mark.parametrize(
+        "fake, code",
+        [(_fake_host_build_dying, 3), (_fake_host_build_exiting_0, 0)],
+    )
+    def test_host_build_child_exit_reaches_caller(
+        self, tmp_path: Path, fake: t.Callable, code: int
+    ) -> None:
+        """A child that exits without reporting raises, and logs, its exit code and the service."""
         with (
             patch("operate.services.service.logger") as mock_logger,
-            pytest.raises(RuntimeError, match="exited with code 3") as error,
+            pytest.raises(
+                RuntimeError, match=f"exited with code {code} without reporting"
+            ) as error,
         ):
-            self._build(tmp_path, _fake_host_build_dying)
+            self._build(tmp_path, fake)
 
         assert "sc-test" in str(error.value)
         mock_logger.error.assert_called_once_with(str(error.value))
@@ -1464,10 +1485,10 @@ class TestServiceEnsurePackageExists:
         pkg_dir.mkdir(parents=True)
         (pkg_dir / "service.yaml").touch()
 
-        with patch("operate.services.service.IPFSTool") as mock_download:
+        with patch("operate.services.service.IPFSTool") as mock_ipfs:
             service._ensure_package_exists()
 
-        mock_download.assert_not_called()
+        mock_ipfs.assert_not_called()
 
     def test_downloads_when_package_missing(self, tmp_path: Path) -> None:
         """_ensure_package_exists() downloads the verified package when it is missing."""
