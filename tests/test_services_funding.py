@@ -75,6 +75,20 @@ from tests.conftest import (
 from tests.constants import LOGGER, OPERATE_TEST
 
 AGENT_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
+SERVICE_SAFE_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
+
+for _chain in set(CHAINS) - {Chain.SOLANA}:
+    AGENT_FUNDING_ASSETS[_chain] = {
+        ZERO_ADDRESS: random.randint(int(1e18), int(2e18)),  # nosec B311
+    }
+    SERVICE_SAFE_FUNDING_ASSETS[_chain] = {
+        ZERO_ADDRESS: random.randint(int(1e18), int(2e18)),  # nosec B311
+        **{
+            token[_chain]: random.randint(int(100e6), int(200e6))  # nosec B311
+            for token in (OLAS, USDC)
+            if _chain in token
+        },
+    }
 
 
 def _listed_env(attrs: t.Mapping[str, t.Any]) -> t.Dict[str, str]:
@@ -103,22 +117,6 @@ def _allowlist_for(*templates: ServiceTemplate) -> ServiceAllowlist:
             for template in templates
         ]
     )
-
-
-SERVICE_SAFE_FUNDING_ASSETS: t.Dict[Chain, t.Dict[str, int]] = {}
-
-for _chain in set(CHAINS) - {Chain.SOLANA}:
-    AGENT_FUNDING_ASSETS[_chain] = {
-        ZERO_ADDRESS: random.randint(int(1e18), int(2e18)),  # nosec B311
-    }
-    SERVICE_SAFE_FUNDING_ASSETS[_chain] = {
-        ZERO_ADDRESS: random.randint(int(1e18), int(2e18)),  # nosec B311
-        **{
-            token[_chain]: random.randint(int(100e6), int(200e6))  # nosec B311
-            for token in (OLAS, USDC)
-            if _chain in token
-        },
-    }
 
 
 @pytest.mark.integration
