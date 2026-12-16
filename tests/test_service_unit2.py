@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from operate.constants import (
+    AGENT_RELEASE_ENV_VAR,
     DEPLOYMENT_DIR,
     DEPLOYMENT_JSON,
     HEALTHCHECK_JSON,
@@ -49,6 +50,7 @@ from operate.services.service import (
     HostDeploymentGenerator,
     Service,
     ServiceHelper,
+    agent_release_version,
     remove_service_network,
 )
 
@@ -1079,6 +1081,158 @@ class TestDeploymentBuild:
 
         assert os.environ.get(original_key) == "original"
         del os.environ[original_key]
+
+
+class TestDeploymentBuildAgentReleaseEnv:
+    """Tests for the agent release tag Deployment.build() hands to the service."""
+
+    def _make_mock_service(self, agent_release: t.Dict[str, t.Any]) -> MagicMock:
+        """Return a MagicMock Service with the given agent_release."""
+        mock_service = MagicMock()
+        mock_service.path = Path("/fake/path")
+        mock_service.agent_release = agent_release
+        return mock_service
+
+    def _build_and_capture_env(
+        self,
+        tmp_path: Path,
+        mock_service: MagicMock,
+        use_docker: bool = False,
+        use_kubernetes: bool = False,
+    ) -> t.Dict[str, str]:
+        """Run build() and return os.environ as the build step saw it."""
+        depl = Deployment.new(path=tmp_path)
+        seen: t.Dict[str, str] = {}
+
+        def _capture(**_: t.Any) -> None:
+            seen.update(os.environ)
+
+        with (
+            patch("operate.services.service.Service.load", return_value=mock_service),
+            patch(
+                "operate.services.service.create_ssl_certificate",
+                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+            ),
+            patch.object(depl, "_build_host", side_effect=_capture),
+            patch.object(depl, "_build_docker", side_effect=_capture),
+            patch.object(depl, "_build_kubernetes", side_effect=_capture),
+        ):
+            depl.build(
+                keys_manager=MagicMock(),
+                use_docker=use_docker,
+                use_kubernetes=use_kubernetes,
+            )
+        return seen
+
+    @pytest.mark.parametrize("version", ["v0.43.1", "v0.44.0-rc1"])
+    @pytest.mark.parametrize(
+        ("use_docker", "use_kubernetes"),
+        [(False, False), (True, False), (False, True)],
+        ids=["host", "docker", "kubernetes"],
+    )
+    def test_build_sets_the_release_tag_as_is(
+        self, tmp_path: Path, version: str, use_docker: bool, use_kubernetes: bool
+    ) -> None:
+        """Every deployment path sees the template's release tag, unparsed."""
+        mock_service = self._make_mock_service(
+            {"is_aea": True, "repository": {"version": version}}
+        )
+
+        seen = self._build_and_capture_env(
+            tmp_path, mock_service, use_docker=use_docker, use_kubernetes=use_kubernetes
+        )
+
+        assert seen[AGENT_RELEASE_ENV_VAR] == version
+
+    @pytest.mark.parametrize(
+        "agent_release",
+        [
+            {"is_aea": True},
+            {"is_aea": True, "repository": {}},
+            {"is_aea": True, "repository": {"version": ""}},
+            {"is_aea": True, "repository": {"version": None}},
+        ],
+        ids=["no-repository", "no-version", "empty-version", "null-version"],
+    )
+    def test_build_leaves_the_variable_unset_without_a_version(
+        self, tmp_path: Path, agent_release: t.Dict[str, t.Any]
+    ) -> None:
+        """No release tag on the service: the variable is not set, not even empty."""
+        mock_service = self._make_mock_service(agent_release)
+
+        with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "stale"}):
+            seen = self._build_and_capture_env(tmp_path, mock_service)
+
+        assert AGENT_RELEASE_ENV_VAR not in seen
+
+    def test_release_tag_overrides_a_same_named_service_variable(
+        self, tmp_path: Path
+    ) -> None:
+        """A user or template variable of the same name loses to agent_release."""
+        mock_service = self._make_mock_service(
+            {"is_aea": True, "repository": {"version": "v0.43.1"}}
+        )
+
+        def _consume() -> None:
+            os.environ[AGENT_RELEASE_ENV_VAR] = "user-value"
+
+        mock_service.consume_env_variables = _consume
+
+        seen = self._build_and_capture_env(tmp_path, mock_service)
+
+        assert seen[AGENT_RELEASE_ENV_VAR] == "v0.43.1"
+
+    def test_build_leaves_no_release_variable_behind(self, tmp_path: Path) -> None:
+        """os.environ after the build equals os.environ before it."""
+        mock_service = self._make_mock_service(
+            {"is_aea": True, "repository": {"version": "v0.43.1"}}
+        )
+        os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+        env_before = dict(os.environ)
+
+        self._build_and_capture_env(tmp_path, mock_service)
+
+        assert dict(os.environ) == env_before
+
+    def test_next_build_sets_the_updated_tag(self, tmp_path: Path) -> None:
+        """After the template moves the service to a new tag, the next build uses it."""
+        mock_service = self._make_mock_service(
+            {"is_aea": True, "repository": {"version": "v0.43.1"}}
+        )
+        self._build_and_capture_env(tmp_path, mock_service)
+        mock_service.agent_release = {
+            "is_aea": True,
+            "repository": {"version": "v0.44.0"},
+        }
+
+        seen = self._build_and_capture_env(tmp_path, mock_service)
+
+        assert seen[AGENT_RELEASE_ENV_VAR] == "v0.44.0"
+
+
+class TestAgentReleaseVersion:
+    """Tests for agent_release_version()."""
+
+    @pytest.mark.parametrize(
+        ("agent_release", "expected"),
+        [
+            ({"is_aea": True, "repository": {"version": "v0.43.1"}}, "v0.43.1"),
+            ({"is_aea": True, "repository": {"version": "v0.44.0-rc1"}}, "v0.44.0-rc1"),
+            ({"is_aea": True}, None),
+            ({"is_aea": True, "repository": None}, None),
+            ({"is_aea": True, "repository": {"version": 43}}, None),
+            ({}, None),
+            (None, None),
+        ],
+    )
+    def test_reads_the_repository_version(
+        self, agent_release: t.Any, expected: t.Optional[str]
+    ) -> None:
+        """The tag is returned as written; anything else is None."""
+        mock_service = MagicMock()
+        mock_service.agent_release = agent_release
+
+        assert agent_release_version(mock_service) == expected
 
 
 # ---------------------------------------------------------------------------
