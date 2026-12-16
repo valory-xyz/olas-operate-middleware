@@ -71,6 +71,7 @@ from operate.constants import (
     AGENT_LOG_RETAINED_RUNS,
     AGENT_LOG_RETENTION_MAX_BYTES,
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
+    AGENT_RELEASE_ENV_VAR,
     CONFIG_JSON,
     DEPLOYMENT_DIR,
     DEPLOYMENT_JSON,
@@ -379,6 +380,26 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         else:
             self._populate_keys()
         return self
+
+
+def agent_release_version(service: "Service") -> t.Optional[str]:
+    """The release tag in the service's agent_release, or None when it has none."""
+    agent_release = service.agent_release
+    repository = (
+        agent_release.get("repository") if isinstance(agent_release, dict) else None
+    )
+    version = repository.get("version") if isinstance(repository, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
+def _consume_deployment_env(service: "Service") -> None:
+    """Apply the service's env variables and its release tag to os.environ."""
+    service.consume_env_variables()
+    version = agent_release_version(service)
+    if version is None:
+        os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+    else:
+        os.environ[AGENT_RELEASE_ENV_VAR] = version
 
 
 @dataclass
@@ -767,7 +788,7 @@ class Deployment(LocalResource):
                     ).as_posix(),
                 }
             )
-            service.consume_env_variables()
+            _consume_deployment_env(service)
             if use_docker:
                 self._build_docker(keys_manager=keys_manager, force=force, chain=chain)
             if use_kubernetes:
@@ -782,7 +803,7 @@ class Deployment(LocalResource):
                     "SSL_CERT_PATH": str(ssl_cert_path),
                 }
             )
-            service.consume_env_variables()
+            _consume_deployment_env(service)
             is_aea = service.agent_release["is_aea"]
             self._build_host(
                 keys_manager=keys_manager,
