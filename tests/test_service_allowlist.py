@@ -47,6 +47,8 @@ from operate.services.service_allowlist import (
 TRADER_HASH = "bafybeitraderhashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TRADER_NEXT_HASH = "bafybeitradernexthashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 CONNECT_HASH = "bafybeiconnecthashaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+UNLISTED_HASH = "bafybeiunlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+NO_LONGER_LISTED_HASH = "bafybeinolongerlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 TRADER_RELEASE = {
     "is_aea": True,
@@ -347,7 +349,7 @@ class TestCreate:
 
     @pytest.mark.parametrize(
         "service_hash",
-        ["bafybeiunlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", None, 1],
+        [UNLISTED_HASH, None, 1],
     )
     def test_create_refuses_unlisted_hash(
         self, allowlist: ServiceAllowlist, service_hash: t.Any
@@ -550,7 +552,7 @@ class TestEnvRule:
             allowlist.check_update(
                 {"env_variables": {name: _var("user", "x")}},
                 _stored_service(
-                    service_hash="bafybeinolongerlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    service_hash=NO_LONGER_LISTED_HASH,
                     env_variables={name: _var("user", "x")},
                 ),
                 partial=True,
@@ -569,7 +571,7 @@ class TestUpdate:
         [
             pytest.param(
                 {
-                    "hash": "bafybeiunlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "hash": UNLISTED_HASH,
                     "agent_release": TRADER_RELEASE,
                 },
                 id="unlisted-hash",
@@ -697,9 +699,7 @@ class TestUpdate:
             ),
             pytest.param(
                 {"configurations": {"gnosis": {"rpc": "https://rpc"}}},
-                {
-                    "service_hash": "bafybeinolongerlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                },
+                {"service_hash": NO_LONGER_LISTED_HASH},
                 True,
                 id="rpc-refresh-on-no-longer-listed-hash",
             ),
@@ -782,9 +782,7 @@ class TestUpdate:
         self, allowlist: ServiceAllowlist
     ) -> None:
         """With the stored hash no longer listed, a sent release must be the stored one."""
-        service = _stored_service(
-            service_hash="bafybeinolongerlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        )
+        service = _stored_service(service_hash=NO_LONGER_LISTED_HASH)
 
         allowlist.check_update({"agent_release": TRADER_RELEASE}, service, partial=True)
         with pytest.raises(ServicePackageNotAllowedError):
@@ -796,9 +794,7 @@ class TestUpdate:
         self, allowlist: ServiceAllowlist
     ) -> None:
         """A stored hash no longer listed checks env against the stored service's spec."""
-        service = _stored_service(
-            service_hash="bafybeinolongerlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        )
+        service = _stored_service(service_hash=NO_LONGER_LISTED_HASH)
 
         allowlist.check_update(
             {"env_variables": {"GENAI_API_KEY": _var("user", "new key")}},
@@ -974,9 +970,7 @@ class TestApi:
         """An unlisted create returns 400 SERVICE_PACKAGE_NOT_ALLOWED and creates nothing."""
         response = client.post(
             "/api/v2/service",
-            json=_trader_create(
-                hash="bafybeiunlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            ),
+            json=_trader_create(hash=UNLISTED_HASH),
         )
 
         assert response.status_code == 400
@@ -1008,9 +1002,7 @@ class TestApi:
         """An unlisted hash change returns 400 and leaves the stored service unchanged."""
         response = getattr(client, method)(
             "/api/v2/service/sc-1",
-            json={
-                "hash": "bafybeiunlistedaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            },
+            json={"hash": UNLISTED_HASH},
         )
 
         assert response.status_code == 400
