@@ -2919,6 +2919,7 @@ class TestCliCommands:
         with (
             patch("operate.cli.create_app"),
             patch("operate.cli.Server"),
+            patch("operate.cli._SelectorLoopServer"),
             patch("operate.cli.Config"),
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.read_launch_config", side_effect=read_launch),
