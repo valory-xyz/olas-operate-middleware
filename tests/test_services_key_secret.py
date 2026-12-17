@@ -485,9 +485,11 @@ def test_key_copies_under_a_folder_that_cannot_be_checked_are_left(
         remove_key_copies(path)
 
     assert _key_copies(path) == list(_planted_key_copies(path)[1:])
-    # Per copy left: the failed check, then the skip.
-    assert logger.warning.call_count == 4
-    assert logger.warning.call_args_list[0].kwargs["exc_info"]
+    # Per copy left: the failed check as an error, then the skip as a warning.
+    assert logger.error.call_count == 2
+    assert all(c.kwargs["exc_info"] for c in logger.error.call_args_list)
+    assert all("may remain on disk" in c.args[0] for c in logger.error.call_args_list)
+    assert logger.warning.call_count == 2
 
 
 def test_missing_key_copies_are_not_reported(tmp_path: Path) -> None:

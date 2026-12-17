@@ -472,7 +472,10 @@ def _is_link(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
-        logger.warning(f"Could not check whether {path} is a link.", exc_info=True)
+        logger.error(
+            f"Could not check whether {path} is a link, so it is treated as one; private key material may remain on disk.",
+            exc_info=True,
+        )
         return True
     attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
     return stat.S_ISLNK(status.st_mode) or bool(
