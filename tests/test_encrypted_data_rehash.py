@@ -144,6 +144,22 @@ def test_mnemonic_reencrypt_verification_failure_keeps_old(
     logger.error.assert_called_once()
 
 
+def test_mnemonic_reencrypt_write_failure_keeps_old_and_is_logged(
+    wallet: EthereumMasterWallet,
+) -> None:
+    """A replace that fails with a permission error, which the file store skips quietly, leaves the old file and is logged."""
+    original = wallet.mnemonic_path.read_bytes()
+
+    with (
+        patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        patch("operate.wallet.master.logger") as logger,
+    ):
+        wallet.upgrade_mnemonic_encryption(PASSWORD)
+
+    assert wallet.mnemonic_path.read_bytes() == original
+    logger.error.assert_called_once()
+
+
 def test_mnemonic_reencrypt_with_wrong_password_keeps_old(
     wallet: EthereumMasterWallet,
 ) -> None:
