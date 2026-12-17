@@ -105,6 +105,20 @@ def _send(client: TestClient, route: str, password: str) -> t.Any:
     return client.request(method, path, json=body)
 
 
+def _limiter_lock_held(pearl: _Pearl) -> bool:
+    return (
+        pearl.operate.password_limiter._lock.locked()  # pylint: disable=protected-access
+    )
+
+
+def _on_the_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
 def _fail_after_each_wait(
     pearl: _Pearl, client: TestClient, times: int, route: str = "login"
 ) -> t.Any:
@@ -230,14 +244,8 @@ def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
     assert app.operate.password_limiter.status()[0] is PasswordState.LOCKED
 
     def _reset(mnemonic: str, new_password: str) -> None:
-        under_the_limiter_lock.append(
-            app.operate.password_limiter._lock.locked()  # pylint: disable=protected-access
-        )
-        try:
-            asyncio.get_running_loop()
-            on_the_event_loop.append(True)
-        except RuntimeError:
-            on_the_event_loop.append(False)
+        under_the_limiter_lock.append(_limiter_lock_held(app))
+        on_the_event_loop.append(_on_the_event_loop())
         app.passwords["current"] = new_password
 
     on_the_event_loop: t.List[bool] = []
@@ -276,12 +284,9 @@ def test_wallet_recovery_completes_under_the_lock_and_keeps_the_count(
     app, client = pearl
     _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER)
     app.operate.password = None
-    limiter = app.operate.password_limiter
     under_the_limiter_lock: t.List[bool] = []
     app.operate.wallet_recovery_manager.complete_recovery.side_effect = (
-        lambda **_: under_the_limiter_lock.append(
-            limiter._lock.locked()  # pylint: disable=protected-access
-        )
+        lambda **_: under_the_limiter_lock.append(_limiter_lock_held(app))
     )
     app.operate.wallet_manager.json = []
 
@@ -320,9 +325,8 @@ def test_update_password_with_right_old_password(
 ) -> None:
     """The right old password changes the password, checked once, under the limiter's lock."""
     app, client = pearl
-    limiter = app.operate.password_limiter
     app.operate._change_password.side_effect = lambda *_: under_the_limiter_lock.append(
-        limiter._lock.locked()  # pylint: disable=protected-access
+        _limiter_lock_held(app)
     )
     under_the_limiter_lock: t.List[bool] = []
 
@@ -337,15 +341,18 @@ def test_update_password_with_right_old_password(
 def test_login_upgrades_mnemonic_encryption(
     pearl: t.Tuple[_Pearl, TestClient],
 ) -> None:
-    """A successful login re-encrypts the seed phrase file with the password; a wrong one does not."""
+    """A successful login re-encrypts the seed phrase file with the password, off the event loop; a wrong one does not."""
     app, client = pearl
     upgrade = app.operate.wallet_manager.upgrade_mnemonic_encryption
+    on_the_event_loop: t.List[bool] = []
+    upgrade.side_effect = lambda _: on_the_event_loop.append(_on_the_event_loop())
 
     _send(client, "login", WRONG_PASSWORD)
     upgrade.assert_not_called()
 
     assert _send(client, "login", CORRECT_PASSWORD).status_code == HTTPStatus.OK
     upgrade.assert_called_once_with(CORRECT_PASSWORD)
+    assert on_the_event_loop == [False]
 
 
 def test_limiter_status_needs_no_login(pearl: t.Tuple[_Pearl, TestClient]) -> None:
