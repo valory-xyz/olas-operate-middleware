@@ -34,6 +34,8 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
+from operate.redaction import TOKEN_KIND, register_held_value
+
 LAUNCH_CONFIG_TIMEOUT_SECONDS = 10.0
 ALLOWED_ORIGIN_RE = re.compile(r"http://localhost:\d+")
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -97,6 +99,7 @@ def read_launch_config(
     token = data.get("token")
     if not isinstance(token, str) or not token:
         raise SystemExit("The launch config has no token.")
+    register_held_value(token, TOKEN_KIND)
     allowed_origin = data.get("allowed_origin")
     if not isinstance(allowed_origin, str) or not ALLOWED_ORIGIN_RE.fullmatch(
         allowed_origin

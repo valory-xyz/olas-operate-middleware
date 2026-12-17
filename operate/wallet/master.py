@@ -76,6 +76,7 @@ from operate.ledger.profiles import (
     format_asset_amount,
 )
 from operate.operate_types import Chain, EncryptedData, LedgerType
+from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.utils import create_backup, subtract_dicts
@@ -175,6 +176,7 @@ class MasterWallet(LocalResource):
         """Load crypto object."""
         if self._crypto is None:
             self._crypto = self._crypto_cls(self.path / self._key, self.password)
+            register_held_value(self._crypto.private_key, PRIVATE_KEY_KIND)
         return self._crypto
 
     @property

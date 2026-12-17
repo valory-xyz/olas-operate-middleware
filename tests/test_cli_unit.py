@@ -2885,6 +2885,7 @@ class TestCliCommands:
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
             patch("operate.cli.detach_stdin"),
+            patch("operate.cli.install_redaction"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -2916,6 +2917,7 @@ class TestCliCommands:
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
             patch("operate.cli.detach_stdin"),
+            patch("operate.cli.install_redaction"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -2954,6 +2956,7 @@ class TestCliCommands:
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
             patch("operate.cli.detach_stdin"),
+            patch("operate.cli.install_redaction"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "win32"
@@ -2980,6 +2983,7 @@ class TestCliCommands:
             patch("operate.cli.AppSingleInstance"),
             patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
             patch("operate.cli.detach_stdin"),
+            patch("operate.cli.install_redaction"),
             patch("operate.cli.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
@@ -3027,6 +3031,7 @@ class TestCliCommands:
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
             patch("operate.cli.run_service") as mock_run,
+            patch("operate.cli.install_redaction"),
         ):
             mock_app = MagicMock()
             mock_app_cls.return_value = mock_app
