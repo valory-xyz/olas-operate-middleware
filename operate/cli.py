@@ -52,6 +52,7 @@ from uvicorn.config import Config
 from uvicorn.server import Server
 
 from operate import __version__, services
+from operate.account.password_limiter import PasswordLimiter, TooManyAttempts
 from operate.account.user import UserAccount
 from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
@@ -110,6 +111,7 @@ from operate.operate_http.route_checks import (
     RouteCheck,
     USER_NOT_LOGGED_IN_ERROR,
     add_route_check_handler,
+    add_too_many_attempts_handler,
     declares,
 )
 from operate.operate_types import (
@@ -290,6 +292,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._backup_operate_if_new_version()
 
         self._password: t.Optional[str] = os.environ.get("OPERATE_USER_PASSWORD")
+        self._password_limiter = PasswordLimiter()
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,
             logger=logger,
@@ -320,6 +323,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_wallets(self.wallet_manager)
         self._migration_manager.migrate_qs_configs()
         self._migration_manager.migrate_pearl_store()
+
+    @property
+    def password_limiter(self) -> PasswordLimiter:
+        """The limiter every user-facing password check goes through."""
+        return self._password_limiter
 
     @property
     def password(self) -> t.Optional[str]:
@@ -781,6 +789,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     app = FastAPI(lifespan=lifespan)
     app.state.operate = operate
     add_route_check_handler(app)
+    add_too_many_attempts_handler(app)
 
     # Sub-router carrying every endpoint that reads a ``service_config_id``
     # from the URL path. ``ValidatedServiceRoute`` rejects malformed values
@@ -982,12 +991,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         try:
             if old_password:
-                operate.update_password(old_password, new_password)
+                if not await operate.password_limiter.check(
+                    operate.user_account, old_password
+                ):
+                    raise ValueError(MSG_INVALID_PASSWORD)
+                await run_in_executor(
+                    operate.update_password, old_password, new_password
+                )
                 return JSONResponse(
                     content={"error": None, "message": "Password updated successfully."}
                 )
             if mnemonic:
                 operate.update_password_with_mnemonic(mnemonic, new_password)
+                operate.password_limiter.reset()
                 return JSONResponse(
                     content={
                         "error": None,
@@ -999,6 +1015,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "Password update failed."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
+        except TooManyAttempts:
+            raise
         except ValueError as e:
             logger.error(f"Password update error: {e}\n{traceback.format_exc()}")
             return JSONResponse(
@@ -1012,14 +1030,28 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
+    @app.get(
+        "/api/account/password_limiter",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED),
+    )
+    async def _password_limiter_status() -> JSONResponse:
+        """Whether password checks are open, slowed or locked."""
+        state, retry_after = operate.password_limiter.status()
+        return JSONResponse(content={"state": state.value, "retry_after": retry_after})
+
     @app.post("/api/account/login", dependencies=declares(RouteCheck.ACCOUNT_REQUIRED))
     async def _validate_password(request: Request) -> t.Dict:
         """Validate password."""
         data = await request.json()
-        if not operate.user_account.is_valid(password=data["password"]):
+        if not await operate.password_limiter.check(
+            operate.user_account, data["password"]
+        ):
             return INVALID_PASSWORD_ERROR
 
         operate.password = data["password"]
+        await run_in_executor(
+            operate.wallet_manager.upgrade_mnemonic_encryption, data["password"]
+        )
         schedule_funding_job()
         post_login_schedule()
         return JSONResponse(
@@ -1160,7 +1192,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
+    async def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
         """Return an error response unless the request carries the account password.
 
         Safe owner changes are confirmed with the account password.
@@ -1171,7 +1203,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "'password' is required."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-        if not operate.user_account.is_valid(password=password):
+        if not await operate.password_limiter.check(operate.user_account, password):
             return INVALID_PASSWORD_ERROR
         return None
 
@@ -1244,7 +1276,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         chain_value = data["chain"]
         manager = operate.wallet_manager
 
-        error = _password_error(data)
+        error = await _password_error(data)
         if error is not None:
             return error
 

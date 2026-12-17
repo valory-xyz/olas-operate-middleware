@@ -39,6 +39,7 @@ from aiohttp import web
 from web3 import Web3
 
 from operate import __version__, cli, constants
+from operate.account.password_limiter import PasswordLimiter
 from operate.cli import (
     OperateApp,
     create_app,
@@ -117,6 +118,7 @@ def _make_mock_operate() -> MagicMock:
     m = MagicMock()
     m.password = None
     m.user_account = None
+    m.password_limiter = PasswordLimiter()
     m.json = {
         "name": "Operate HTTP server",
         "version": __version__,
