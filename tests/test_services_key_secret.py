@@ -485,7 +485,8 @@ def test_key_copies_under_a_folder_that_cannot_be_checked_are_left(
         remove_key_copies(path)
 
     assert _key_copies(path) == list(_planted_key_copies(path)[1:])
-    assert logger.warning.call_count == 4  # Per copy left: the failed check, then the skip.
+    # Per copy left: the failed check, then the skip.
+    assert logger.warning.call_count == 4
     assert logger.warning.call_args_list[0].kwargs["exc_info"]
 
 
