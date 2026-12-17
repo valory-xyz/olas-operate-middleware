@@ -204,6 +204,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - Daemon, CLI entrypoint, HTTP API routes and request handling: `operate/cli.py`
 - Launch config, the launch token and the JSON-write rule: `operate/operate_http/launch.py`
 - Per-route account, login and password checks (`declares()`): `operate/operate_http/route_checks.py`
+- Redaction of everything the daemon and Quickstart write to stdout/stderr: `operate/redaction.py`
 - Service lifecycle and deployment logic: `operate/services/` - especially `manage.py`, `service.py`, `protocol.py`
 - Wallet and recovery workflows: `operate/wallet/`
 - Chain profiles and bridge logic: `operate/ledger/`, `operate/bridge/`
@@ -241,7 +242,13 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
   - Bridge operations for cross-chain transfers
 - `launch.py`: reads the launch config from stdin, and the middleware that requires its token on every request and a JSON `Content-Type` on every write
 - `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
+- `request_log.py`: `RequestSummaryMiddleware`, one `<METHOD> <route template> <status> <ms>ms` line per write or failed request (uvicorn's access log is off; no body is logged)
 - See `docs/api.md` for comprehensive API documentation
+
+**Redaction (`operate/redaction.py`)**
+- `install_redaction()`, called first by `daemon` and `quickstart`, wraps stdout/stderr and filters every root log handler, so all output passes `redact()`
+- `register_held_value(value, kind)`: call it where a secret becomes known (keys, password, launch token, user env values) so it is redacted wherever it appears
+- The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 
 **Bridge Management (`operate/bridge/`)**
 - `bridge_manager.py`: Orchestrates cross-chain token transfers; `quote_requests` quotes without touching the cached Transak/bridge bundle
