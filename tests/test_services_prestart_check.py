@@ -28,11 +28,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from operate.constants import AGENT_RELEASE_ENV_VAR
 from operate.operate_types import PrestartCheckStatus
 from operate.services.prestart_check import (
     PRESTART_CHECK_TIMEOUT,
     run_prestart_check,
 )
+from operate.services.service import Service
 
 BINARY = "/services/sc-1/agent_runner_bin"
 HELP_WITH_CHECK = b"Commands:\n  prestart-check  Check that this machine can run...\n"
@@ -55,6 +57,9 @@ def _service(tmp_path: Path, is_aea: bool = False) -> MagicMock:
         "IS_RUNNING_ON_POLYMARKET": {"value": "true"},
         "POLYMARKET_CLOB_HOST": {"value": "https://clob.example"},
     }
+    service.env_variables_as_environment = lambda: Service.env_variables_as_environment(
+        service
+    )
     return service
 
 
@@ -114,6 +119,32 @@ class TestRunPrestartCheck:
         assert kwargs["env"]["IS_RUNNING_ON_POLYMARKET"] == "true"
         assert kwargs["stdin"] is subprocess.DEVNULL
         assert kwargs["cwd"] == tmp_path
+
+    def test_release_tag_reaches_the_check(
+        self, tmp_path: Path, runner: MagicMock
+    ) -> None:
+        """The check sees the service's release tag, as the build does, over an inherited value."""
+        runner.return_value = _completed(0, {"status": "passed", "issues": []})
+        service = _service(tmp_path)
+        service.agent_release = {"is_aea": False, "repository": {"version": "v0.43.1"}}
+
+        with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
+            run_prestart_check(service)
+
+        assert runner.call_args.kwargs["env"][AGENT_RELEASE_ENV_VAR] == "v0.43.1"
+
+    def test_no_release_tag_without_a_version(
+        self, tmp_path: Path, runner: MagicMock
+    ) -> None:
+        """Without a release version, neither an inherited value nor a same-named service variable reaches the check."""
+        runner.return_value = _completed(0, {"status": "passed", "issues": []})
+        service = _service(tmp_path)
+        service.env_variables[AGENT_RELEASE_ENV_VAR] = {"value": "user-value"}
+
+        with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
+            run_prestart_check(service)
+
+        assert AGENT_RELEASE_ENV_VAR not in runner.call_args.kwargs["env"]
 
     def test_runtime_ca_bundle_reaches_the_check(
         self, tmp_path: Path, runner: MagicMock
