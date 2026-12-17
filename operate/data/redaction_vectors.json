@@ -16,6 +16,10 @@
     {
       "kind": "token",
       "value": "fake-launch-token-0001"
+    },
+    {
+      "kind": "env:PRIORITY_MECH_ADDRESS",
+      "value": "0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd"
     }
   ],
   "cases": [
@@ -173,6 +177,11 @@
       "name": "already redacted value kept",
       "input": "password=[REDACTED:password]",
       "expected": "password=[REDACTED:password]"
+    },
+    {
+      "name": "user env value that is an address kept",
+      "input": "priority mech 0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd",
+      "expected": "priority mech 0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd"
     }
   ]
 }

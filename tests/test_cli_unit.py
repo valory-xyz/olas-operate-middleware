@@ -2904,6 +2904,33 @@ class TestCliCommands:
             )
 
         mock_server.run.assert_called_once()
+        assert mock_config_cls.call_args.kwargs["access_log"] is False
+
+    def test_daemon_installs_redaction_before_reading_launch_config(self) -> None:
+        """The daemon redacts its output before it reads the launch token."""
+        fn = self._get_callback("_daemon")
+        calls: list = []
+
+        with (
+            patch("operate.cli.create_app"),
+            patch("operate.cli.Server"),
+            patch("operate.cli.Config"),
+            patch("operate.cli.AppSingleInstance"),
+            patch(
+                "operate.cli.read_launch_config",
+                side_effect=lambda _: calls.append("launch") or TEST_LAUNCH_CONFIG,
+            ),
+            patch("operate.cli.detach_stdin"),
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch("operate.cli.sys") as mock_sys,
+        ):
+            mock_sys.platform = "linux"
+            fn(host="localhost", port=8000, ssl_keyfile="", ssl_certfile="", home=None)
+
+        assert calls == ["install", "launch"]
 
     def test_daemon_command_with_ssl(self) -> None:
         """Cover lines 1806-1814: _daemon with SSL config."""
@@ -3030,8 +3057,8 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.run_service") as mock_run,
-            patch("operate.cli.install_redaction"),
         ):
             mock_app = MagicMock()
             mock_app_cls.return_value = mock_app
@@ -3044,6 +3071,7 @@ class TestCliCommands:
                 use_binary=False,
             )
 
+        mock_install.assert_called_once()
         mock_run.assert_called_once()
 
     def test_qs_stop_command_body(self) -> None:
@@ -3053,6 +3081,7 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.stop_service") as mock_stop,
         ):
             mock_app_cls.return_value = MagicMock()
@@ -3062,6 +3091,7 @@ class TestCliCommands:
                 attended="true",
             )
 
+        mock_install.assert_called_once()
         mock_stop.assert_called_once()
 
     def test_qs_terminate_command_body(self) -> None:
@@ -3071,11 +3101,13 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.terminate_service") as mock_term,
         ):
             mock_app_cls.return_value = MagicMock()
             fn(config="/path/to/config.yaml", attended="true")
 
+        mock_install.assert_called_once()
         mock_term.assert_called_once()
 
     def test_qs_claim_command_body(self) -> None:
@@ -3085,11 +3117,13 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.claim_staking_rewards") as mock_claim,
         ):
             mock_app_cls.return_value = MagicMock()
             fn(config="/path/to/config.yaml", attended="true")
 
+        mock_install.assert_called_once()
         mock_claim.assert_called_once()
 
     def test_qs_reset_configs_command_body(self) -> None:
@@ -3099,11 +3133,13 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.reset_configs") as mock_reset,
         ):
             mock_app_cls.return_value = MagicMock()
             fn(config="/path/to/config.yaml", attended="true")
 
+        mock_install.assert_called_once()
         mock_reset.assert_called_once()
 
     def test_qs_reset_staking_command_body(self) -> None:
@@ -3113,11 +3149,13 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.reset_staking") as mock_reset,
         ):
             mock_app_cls.return_value = MagicMock()
             fn(config="/path/to/config.yaml", attended="true")
 
+        mock_install.assert_called_once()
         mock_reset.assert_called_once()
 
     def test_qs_reset_password_command_body(self) -> None:
@@ -3127,11 +3165,13 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.reset_password") as mock_reset,
         ):
             mock_app_cls.return_value = MagicMock()
             fn(attended="true")
 
+        mock_install.assert_called_once()
         mock_reset.assert_called_once()
 
     def test_qs_analyse_logs_command_body(self) -> None:
@@ -3141,6 +3181,7 @@ class TestCliCommands:
 
         with (
             patch("operate.cli.OperateApp") as mock_app_cls,
+            patch("operate.cli.install_redaction") as mock_install,
             patch("operate.cli.analyse_logs") as mock_analyse,
         ):
             mock_app_cls.return_value = MagicMock()
@@ -3160,6 +3201,7 @@ class TestCliCommands:
                 exclude_regex="",
             )
 
+        mock_install.assert_called_once()
         mock_analyse.assert_called_once()
 
 

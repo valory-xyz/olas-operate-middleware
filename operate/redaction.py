@@ -17,13 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Redaction of secrets from everything the middleware writes.
-
-Rules, applied in this order, each match replaced by ``[REDACTED:<kind>]``:
-held values, seed phrases, labelled private keys, tokens. Wallet addresses
-and unlabelled 64-hex values are kept. ``operate/data/redaction_vectors.json``
-holds the cases every implementation of these rules must pass.
-"""
+"""Redaction of secrets from everything the middleware writes."""
 
 import io
 import logging
@@ -40,7 +34,7 @@ TOKEN_KIND = "token"  # nosec B105
 KEY_SECRET_KIND = "key_secret"  # nosec B105
 ENV_KIND_PREFIX = "env:"
 SEED_PHRASE_KIND = "seed_phrase"
-UNPARSEABLE = "[REDACTED:unparseable]"
+_MARKER_PREFIX = "[REDACTED:"
 
 #: User env values shorter than this are redacted only after their own name.
 MIN_ENV_VALUE_LENGTH = 8
@@ -69,7 +63,10 @@ _SECRET_NAME = rf"[{_NAME_CHARS}]*(?:password|secret|token|api_key)[{_NAME_CHARS
 
 
 def _marker(kind: str) -> str:
-    return f"[REDACTED:{kind}]"
+    return f"{_MARKER_PREFIX}{kind}]"
+
+
+UNPARSEABLE = _marker("unparseable")
 
 
 def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
@@ -90,7 +87,7 @@ def _replace_named_value(match: t.Match[str], replacement: str) -> str:
     value = match.group("quoted")
     if value is None:
         value = match.group("bare")
-    if not value or value.startswith("[REDACTED:") or _ADDRESS.fullmatch(value):
+    if not value or value.startswith(_MARKER_PREFIX) or _ADDRESS.fullmatch(value):
         return match.group(0)
     quote = match.group("q2") or ""
     return f"{match.group('label')}{quote}{replacement}{quote}"
@@ -106,16 +103,14 @@ class HeldValueRegistry:
         self._ordered: t.List[_Rule] = []
 
     def register(self, value: str, kind: str, name: t.Optional[str] = None) -> None:
-        """Hold ``value`` for the life of the process; empty or non-text values are ignored.
-
-        :param value: the secret.
-        :param kind: ``private_key``, ``password``, ``token``, ``key_secret`` or ``env:<NAME>``.
-        :param name: the env variable's name; defaults to the one in ``kind``.
-        """
+        """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
         if not isinstance(value, str) or not value:
             return
-        if kind.startswith(ENV_KIND_PREFIX) and name is None:
-            name = kind[len(ENV_KIND_PREFIX) :]
+        if kind.startswith(ENV_KIND_PREFIX):
+            if _ADDRESS.fullmatch(value):
+                return
+            if name is None:
+                name = kind[len(ENV_KIND_PREFIX) :]
         with self._lock:
             if (kind, value) in self._rules:
                 return
@@ -168,7 +163,7 @@ def register_held_value(value: str, kind: str, name: t.Optional[str] = None) -> 
 
 
 def _redact_seed_phrases(text: str) -> str:
-    """Replace runs of exactly 12, 15, 18, 21 or 24 whitespace-separated BIP-39 words."""
+    """Replace runs of whitespace-separated BIP-39 words of a valid mnemonic length."""
     spans: t.List[t.Tuple[int, int]] = []
     run: t.List[t.Match[str]] = []
 
@@ -232,32 +227,27 @@ class RedactingFilter(logging.Filter):
     _formatter = logging.Formatter()
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Rewrite ``record`` in place; never drops it."""
+        """Rewrite ``record`` in place, each part on its own so one failure keeps the rest; never drops it."""
         try:
             record.msg = redact(record.getMessage())
-            record.args = None
-            if record.exc_info:
-                record.exc_text = self._formatter.formatException(record.exc_info)
-                record.exc_info = None
-            if record.exc_text:
-                record.exc_text = redact(record.exc_text)
-            if record.stack_info:
-                record.stack_info = redact(record.stack_info)
         except Exception:  # pylint: disable=broad-except
             record.msg = UNPARSEABLE
-            record.args = None
-            record.exc_info = None
-            record.exc_text = None
-            record.stack_info = None
+        record.args = None
+        try:
+            if record.exc_info:
+                record.exc_text = self._formatter.formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = redact(record.exc_text)
+        except Exception:  # pylint: disable=broad-except
+            record.exc_text = UNPARSEABLE
+        record.exc_info = None
+        if record.stack_info:
+            record.stack_info = _redact_or_unparseable(record.stack_info)
         return True
 
 
 class RedactingStream(io.TextIOBase):
-    """A text stream that redacts each complete line before passing it on.
-
-    Text is held until a newline or ``flush()``, so a secret split across
-    several ``write`` calls is still matched whole.
-    """
+    """Redacts whole lines, holding text until a newline or flush so a secret split across writes is still matched."""
 
     def __init__(self, wrapped: t.TextIO) -> None:
         """Wrap ``wrapped``."""
@@ -310,12 +300,7 @@ class RedactingStream(io.TextIOBase):
 
 
 def install_redaction() -> None:
-    """Redact everything this process writes to stdout and stderr; safe to call twice.
-
-    Wraps ``sys.stdout`` and ``sys.stderr``, points root handlers that write to
-    the unwrapped streams at the wrapped ones, and adds ``RedactingFilter`` to
-    every root handler.
-    """
+    """Redact everything this process writes to stdout and stderr; safe to call twice."""
     wrapped_by_original: t.Dict[int, RedactingStream] = {}
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name)

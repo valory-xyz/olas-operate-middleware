@@ -32,10 +32,7 @@ UNMATCHED_ROUTE = "<unmatched>"
 
 
 class RequestSummaryMiddleware:
-    """Logs ``<METHOD> <route template> <status> <ms>ms`` for writes and failures.
-
-    Successful reads are not logged, and neither is any request or response body.
-    """
+    """Logs ``<METHOD> <route template> <status> <ms>ms`` for writes and failures."""
 
     def __init__(
         self,

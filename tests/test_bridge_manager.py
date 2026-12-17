@@ -424,7 +424,6 @@ class TestBridgeManagerGetUpdatedBundle:
         assert result.id != existing_bundle.id
         assert result.requests_params == new_params
 
-
     def test_bridge_bundle_params_case_insensitive(self, tmp_path: Path) -> None:
         """Params differing from the stored bundle's only in address case reuse the bundle."""
         manager = _make_bridge_manager(tmp_path)
@@ -522,9 +521,7 @@ class TestBridgeManagerRaiseIfInvalid:
             }
         ]
 
-        manager._raise_if_invalid(  # pylint: disable=protected-access
-            requests_params
-        )
+        manager._raise_if_invalid(requests_params)  # pylint: disable=protected-access
 
     @staticmethod
     def _bridge_params(to_address: t.Optional[str]) -> t.List[t.Dict]:

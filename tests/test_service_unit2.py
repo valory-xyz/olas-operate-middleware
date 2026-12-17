@@ -32,6 +32,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from autonomy.deploy.base import NotValidKeysFile
 
+from operate import redaction
 from operate.constants import (
     AGENT_RELEASE_ENV_VAR,
     DEPLOYMENT_DIR,
@@ -2754,3 +2755,65 @@ class TestServiceGetFundingRequests:
         assert result["gnosis"][_AGENT_ADDR][ZERO_ADDRESS] == 0
         # Warning should have been logged for the invalid deficit value
         mock_logger.warning.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# tests for holding user env values for redaction
+# ---------------------------------------------------------------------------
+
+_USER_ENV = {
+    "GENAI_API_KEY": {
+        "name": "GenAI key",
+        "description": "",
+        "value": "fake-genai-0002",
+        "provision_type": "user",
+    }
+}
+
+
+class TestUserEnvValuesHeld:
+    """Service holds its user env values for redaction whenever it learns them."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(redaction, "_REGISTRY", redaction.HeldValueRegistry())
+
+    @staticmethod
+    def _held() -> bool:
+        return redaction.redact("v fake-genai-0002") == (
+            "v [REDACTED:env:GENAI_API_KEY]"
+        )
+
+    def test_load_holds_user_env_values(self, tmp_path: Path) -> None:
+        """A stored service's user env values are held once it is loaded."""
+        _make_service(tmp_path, env_variables=_USER_ENV)
+        assert self._held()
+
+    def test_new_holds_user_env_values(self, tmp_path: Path) -> None:
+        """A newly created service's user env values are held."""
+        built = MagicMock(spec=Service)
+        built.env_variables = _USER_ENV
+        built.register_user_env_values.side_effect = lambda: (
+            Service.register_user_env_values(built)
+        )
+        with patch.object(Service, "_new_in", return_value=built):
+            Service.new(
+                agent_addresses=[],
+                service_template=MagicMock(),
+                storage=tmp_path,
+            )
+        assert self._held()
+
+    def test_update_holds_new_user_env_values(self, tmp_path: Path) -> None:
+        """User env values a service gets in an update are held."""
+        service = _make_service(tmp_path)
+        assert not self._held()
+        updater = TestServiceUpdate()
+        with updater._patch_update_deps(service):  # pylint: disable=protected-access
+            service.update(
+                updater._base_template(  # pylint: disable=protected-access
+                    service, env_variables=_USER_ENV
+                ),
+                partial_update=True,
+            )
+        assert self._held()

@@ -3008,6 +3008,7 @@ def qs_stop(
     ] = "true",
 ) -> None:
     """Quickstop."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3022,6 +3023,7 @@ def qs_terminate(
     ] = "true",
 ) -> None:
     """Terminate service."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3036,6 +3038,7 @@ def qs_claim(
     ] = "true",
 ) -> None:
     """Quickclaim staking rewards."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3050,6 +3053,7 @@ def qs_reset_configs(
     ] = "true",
 ) -> None:
     """Reset configs."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3064,6 +3068,7 @@ def qs_reset_staking(
     ] = "true",
 ) -> None:
     """Reset staking."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3077,6 +3082,7 @@ def qs_reset_password(
     ] = "true",
 ) -> None:
     """Reset password."""
+    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3135,6 +3141,7 @@ def qs_analyse_logs(  # pylint: disable=too-many-arguments
     ],
 ) -> None:
     """Analyse the logs of an agent."""
+    install_redaction()
     operate = OperateApp()
     operate.setup()
     analyse_logs(

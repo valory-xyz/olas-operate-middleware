@@ -19,6 +19,7 @@
 
 """Tests for redaction of the middleware's output and the request summary line."""
 
+import asyncio
 import io
 import json
 import logging
@@ -28,7 +29,7 @@ import typing as t
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -36,23 +37,24 @@ from fastapi.testclient import TestClient
 
 import operate
 from operate import redaction
-from operate.cli import qs_start
+from operate.cli import OperateApp, qs_start
 from operate.keys import KeysManager
 from operate.operate_http.launch import read_launch_config
-from operate.operate_http.request_log import UNMATCHED_ROUTE, RequestSummaryMiddleware
+from operate.operate_http.request_log import RequestSummaryMiddleware, UNMATCHED_ROUTE
 from operate.operate_types import LedgerType
 from operate.redaction import (
+    HeldValueRegistry,
     KEY_SECRET_KIND,
     PRIVATE_KEY_KIND,
-    UNPARSEABLE,
-    HeldValueRegistry,
     RedactingFilter,
     RedactingStream,
+    UNPARSEABLE,
     install_redaction,
     redact,
     register_held_value,
 )
 from operate.services.service import Service
+from operate.wallet.master import EthereumMasterWallet
 
 # Fake values only: none of these is or was ever a real secret.
 HELD_HEX = "0123456789abcdef" * 4
@@ -119,7 +121,9 @@ class TestRules:
 
     def test_seed_phrase_12_words_redacted(self) -> None:
         """A 12-word BIP-39 phrase is replaced."""
-        assert redact(f"restored from {SEED_12}") == f"restored from {SEED_PHRASE_MARKER}"
+        assert (
+            redact(f"restored from {SEED_12}") == f"restored from {SEED_PHRASE_MARKER}"
+        )
 
     @pytest.mark.parametrize("length", [15, 18, 21, 24])
     def test_seed_phrase_lengths(self, length: int) -> None:
@@ -187,6 +191,25 @@ class TestRules:
         register_held_value(value, "password")
         assert redact("plain text") == "plain text"
 
+    def test_longer_held_value_wins_over_one_it_contains(self) -> None:
+        """A held value inside a longer one does not split the longer one."""
+        register_held_value("fake-pass-0001", "password")
+        register_held_value("fake-pass-0001-extra", "env:API_KEY")
+        assert redact("v fake-pass-0001-extra") == "v [REDACTED:env:API_KEY]"
+
+    @pytest.mark.parametrize("value,anywhere", [("seven77", False), ("eight888", True)])
+    def test_env_value_length_floor(self, value: str, anywhere: bool) -> None:
+        """User env values of 8+ characters are redacted anywhere, shorter ones only after their name."""
+        register_held_value(value, "env:MODE")
+        expected = "x [REDACTED:env:MODE]" if anywhere else f"x {value}"
+        assert redact(f"x {value}") == expected
+        assert redact(f"MODE={value}") == "MODE=[REDACTED:env:MODE]"
+
+    def test_env_value_that_is_an_address_kept(self) -> None:
+        """A user env value that is an address stays visible."""
+        register_held_value(ADDRESS, "env:PRIORITY_MECH_ADDRESS")
+        assert redact(f"mech {ADDRESS}") == f"mech {ADDRESS}"
+
     def test_key_secret_registered(self) -> None:
         """A registered key secret is redacted as such."""
         register_held_value("fake-key-secret-01", KEY_SECRET_KIND)
@@ -233,7 +256,9 @@ class TestRegistration:
 
     def test_launch_token_registered(self) -> None:
         """The launch token read from stdin is redacted afterwards."""
-        line = '{"token": "fake-launch-0001", "allowed_origin": "http://localhost:3000"}\n'
+        line = (
+            '{"token": "fake-launch-0001", "allowed_origin": "http://localhost:3000"}\n'
+        )
         read_launch_config(io.StringIO(line))
         assert redact("auth fake-launch-0001") == f"auth {TOKEN_MARKER}"
 
@@ -241,6 +266,39 @@ class TestRegistration:
         """The account password set after login is redacted."""
         test_operate.password = "fake-login-pass-01"
         assert redact("pw fake-login-pass-01") == "pw [REDACTED:password]"
+
+    def test_password_from_environment_registered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A password given through the environment is redacted."""
+        monkeypatch.setenv("OPERATE_USER_PASSWORD", "fake-env-pass-01")
+        OperateApp(home=tmp_path / ".operate")
+        assert redact("pw fake-env-pass-01") == "pw [REDACTED:password]"
+
+    def test_master_wallet_key_registered_when_loaded(self, tmp_path: Path) -> None:
+        """The Pearl Signer key is redacted once the wallet loads it."""
+        wallet, _ = EthereumMasterWallet.new(password="fake-pass-0002", path=tmp_path)
+        private_key = wallet.crypto.private_key
+        digits = private_key[2:] if private_key.startswith("0x") else private_key
+        assert redact(f"k {digits} 0x{digits}") == (
+            f"k {PRIVATE_KEY_MARKER} {PRIVATE_KEY_MARKER}"
+        )
+
+    @pytest.mark.parametrize("decrypt", ["get_decrypted", "get_crypto_instance"])
+    def test_stored_agent_key_registered_when_decrypted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decrypt: str
+    ) -> None:
+        """A stored agent key is redacted once it is decrypted."""
+        keys_manager = KeysManager(
+            path=tmp_path, logger=MagicMock(), password="fake-pass-0003"
+        )
+        address = keys_manager.create()
+        monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
+
+        getattr(keys_manager, decrypt)(address)
+
+        private_key = keys_manager.get_decrypted(address)["private_key"]
+        assert redact(f"k {private_key}") == f"k {PRIVATE_KEY_MARKER}"
 
 
 class TestFilterAndStreams:
@@ -263,7 +321,14 @@ class TestFilterAndStreams:
         """A held value in a record's stack is masked."""
         register_held_value("fake-held-0002", "password")
         record = logging.LogRecord(
-            "test", logging.INFO, __file__, 1, "msg", None, None, sinfo="at fake-held-0002"
+            "test",
+            logging.INFO,
+            __file__,
+            1,
+            "msg",
+            None,
+            None,
+            sinfo="at fake-held-0002",
         )
         RedactingFilter().filter(record)
         assert record.stack_info == "at [REDACTED:password]"
@@ -274,6 +339,19 @@ class TestFilterAndStreams:
         logger = _logger_writing_to(out, "test.redaction.unparseable")
         logger.warning("%d items", "not-a-number")
         assert out.getvalue() == f"test.redaction.unparseable WARNING {UNPARSEABLE}\n"
+
+    def test_unformattable_message_keeps_traceback(self) -> None:
+        """A message that cannot be formatted does not discard the record's traceback."""
+        out = io.StringIO()
+        logger = _logger_writing_to(out, "test.redaction.unparseable_exc")
+        try:
+            raise KeyError("missing")
+        except KeyError:
+            logger.exception("%d failed", "not-a-number")
+        assert out.getvalue().startswith(
+            f"test.redaction.unparseable_exc ERROR {UNPARSEABLE}\nTraceback"
+        )
+        assert "KeyError: 'missing'" in out.getvalue()
 
     def test_stream_wrapper_redacts_print_and_traceback(self) -> None:
         """print() output and an uncaught traceback are redacted line by line."""
@@ -431,6 +509,14 @@ class TestRequestSummary:
                 raise RuntimeError("broken")
             return {"id": item_id}
 
+        @app.get("/bad-request")
+        async def _bad_request() -> dict:
+            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST)
+
+        @app.api_route("/items", methods=["HEAD", "OPTIONS"])
+        async def _head() -> dict:
+            return {}
+
         @app.get(self.KILL_PATH)
         async def _kill() -> dict:
             raise HTTPException(status_code=HTTPStatus.FORBIDDEN)
@@ -478,6 +564,56 @@ class TestRequestSummary:
             client.get(f"/items/{item_id}")
         (line,) = self._lines(caplog)
         assert line.startswith(f"GET /items/{{item_id}} {status} ")
+
+    def test_request_line_bad_request_read(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A read answered 400 is a failure and logs one line."""
+        with caplog.at_level(logging.INFO):
+            client.get("/bad-request")
+        (line,) = self._lines(caplog)
+        assert line.startswith("GET /bad-request 400 ")
+
+    @pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
+    def test_no_line_for_successful_head_or_options(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture, method: str
+    ) -> None:
+        """Successful HEAD and OPTIONS requests log nothing."""
+        with caplog.at_level(logging.INFO):
+            client.request(method, "/items")
+        assert not self._lines(caplog)
+
+    def test_request_raising_after_response_started_logged_as_500(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A request that raises after sending its status is logged as failed."""
+
+        async def app(scope: t.Any, receive: t.Any, send: t.Any) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            raise RuntimeError("broken mid-response")
+
+        middleware = RequestSummaryMiddleware(
+            app, logger=logging.getLogger("test.request_log")
+        )
+        with caplog.at_level(logging.INFO), pytest.raises(RuntimeError):
+            asyncio.run(
+                middleware({"type": "http", "method": "GET"}, AsyncMock(), AsyncMock())
+            )
+        (line,) = self._lines(caplog)
+        assert line.startswith(f"GET {UNMATCHED_ROUTE} 500 ")
+
+    def test_daemon_app_hides_its_kill_route(
+        self, client_no_account: TestClient
+    ) -> None:
+        """The daemon's summary middleware never logs its kill route."""
+        app = client_no_account.app
+        (summary,) = [
+            m for m in app.user_middleware if m.cls is RequestSummaryMiddleware  # type: ignore[attr-defined]
+        ]
+        kill_routes = [
+            r.path for r in app.routes if getattr(r, "name", "") == "_kill_server"  # type: ignore[attr-defined]
+        ]
+        assert kill_routes and set(kill_routes) <= set(summary.kwargs["hidden_paths"])
 
     def test_kill_path_not_logged(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
