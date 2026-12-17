@@ -18,6 +18,7 @@
 # ------------------------------------------------------------------------------
 """Tests for the service create and update handlers' release check and env rule in operate/cli.py."""
 
+import threading
 import typing as t
 from unittest.mock import MagicMock, patch
 
@@ -110,6 +111,20 @@ class TestApi:
 
         assert response.status_code == 200
         assert client.manager.create.call_args.kwargs["check_env"] is True
+
+    def test_release_check_runs_off_the_event_loop(self, client: t.Any) -> None:
+        """The GitHub lookup runs on a worker thread, so a slow GitHub does not stall other requests."""
+        threads: t.List[threading.Thread] = []
+        with patch(
+            "operate.cli.check_agent_release",
+            side_effect=lambda *_: threads.append(threading.current_thread()),
+        ):
+            response = client.post("/api/v2/service", json=_create())
+
+        assert response.status_code == 200
+        assert len(threads) == 1
+        assert threads[0] is not threading.main_thread()
+        assert threads[0].name.startswith("ThreadPoolExecutor")
 
     def test_create_refusal_is_400(self, client: t.Any) -> None:
         """A create of a hash the release does not list is a 400 and creates nothing."""
