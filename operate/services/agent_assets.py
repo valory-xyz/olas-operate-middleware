@@ -49,6 +49,7 @@ from operate.constants import (
     TRUSTED_AGENT_REPOS,
 )
 from operate.exceptions import AgentReleaseLookupError, ServicePackageNotAllowedError
+from operate.utils import pyinstaller_bundle_root
 
 # In-process cache for release metadata keyed by (owner, repo, release).
 # Each entry stores the response dict and a monotonic timestamp so the cache
@@ -99,7 +100,9 @@ class AgentRelease:
         _release_metadata_cache.pop((self.owner, self.repo, self.release), None)
 
     def cache_release_data(self, release_data: Dict[str, Any]) -> None:
-        """Keep freshly fetched release metadata for the runner download."""
+        """Keep freshly fetched release metadata for the runner download; metadata without `assets` is not kept."""
+        if "assets" not in release_data:
+            return
         _release_metadata_cache[(self.owner, self.repo, self.release)] = (
             release_data,
             time.monotonic(),
@@ -140,10 +143,8 @@ class AgentRelease:
 
 def accepts_prereleases() -> bool:
     """Whether this build carries the RC marker."""
-    bundle_root = getattr(sys, "_MEIPASS", None)
-    if not getattr(sys, "frozen", False) or not isinstance(bundle_root, str):
-        return False
-    return (Path(bundle_root) / RC_BUILD_MARKER).is_file()
+    bundle_root = pyinstaller_bundle_root()
+    return bundle_root is not None and (bundle_root / RC_BUILD_MARKER).is_file()
 
 
 def _fetch_json(url: str) -> Any:
@@ -172,10 +173,8 @@ def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
     Raises ServicePackageNotAllowedError on refusal, AgentReleaseLookupError on lookup failure.
     """
     name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
-    if (
-        agent_release.owner.lower(),
-        agent_release.repo.lower(),
-    ) not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_PART.fullmatch(
+    repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
+    if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_PART.fullmatch(
         agent_release.release
     ):
         raise ServicePackageNotAllowedError(
@@ -192,8 +191,7 @@ def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
         raise AgentReleaseLookupError(
             f"Agent release lookup failed: {name} is not a release object."
         )
-    if "assets" in release_data:
-        agent_release.cache_release_data(release_data)
+    agent_release.cache_release_data(release_data)
     if release_data.get("draft") is not False:
         raise ServicePackageNotAllowedError(
             f"The agent release {name} is not published."

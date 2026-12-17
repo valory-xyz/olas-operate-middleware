@@ -61,6 +61,7 @@ from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import Chain, DeploymentStatus, PrestartCheckStatus
+from operate.services.agent_assets import AgentRelease
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
     DeploymentManager,
@@ -4794,8 +4795,8 @@ def _release(
     }
 
 
-class TestAgentReleasePublisher:
-    """Service templates may only name well-formed agent releases, from a trusted repository."""
+class TestAgentReleaseShape:
+    """The create and update handlers' `agent_release` checks before any lookup."""
 
     @staticmethod
     def _operate() -> MagicMock:
@@ -4835,8 +4836,10 @@ class TestAgentReleasePublisher:
             pytest.param(_release(version=1), id="version-non-string"),
         ],
     )
-    def test_create_refuses_unknown_publisher(self, template: dict) -> None:
-        """Create refuses a template without a trusted, well-formed release, asks GitHub nothing and creates nothing."""
+    def test_create_refuses_malformed_or_untrusted_release(
+        self, template: dict
+    ) -> None:
+        """No GitHub request is made for a release that cannot be accepted."""
         m = self._operate()
         stack, app, _, _ = _open_app(m, check_releases=True)
         with stack, patch("operate.services.agent_assets.requests.get") as get:
@@ -4869,10 +4872,10 @@ class TestAgentReleasePublisher:
             ),
         ],
     )
-    def test_update_refuses_unknown_publisher(
+    def test_update_refuses_malformed_or_untrusted_release(
         self, method: str, template: dict
     ) -> None:
-        """Update refuses a template naming an untrusted or malformed release, asks GitHub nothing and changes nothing."""
+        """No GitHub request is made for a release that cannot be accepted."""
         m = self._operate()
         stack, app, _, _ = _open_app(m, check_releases=True)
         with stack, patch("operate.services.agent_assets.requests.get") as get:
@@ -4890,17 +4893,28 @@ class TestAgentReleasePublisher:
             pytest.param(
                 _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
             ),
-            pytest.param(_release(name="meme_ooorr", version="v0.1.2-a.b"), id="dots"),
+            pytest.param(_release(name="trader_x", version="v0.1.2-a.b"), id="dots"),
         ],
     )
-    def test_create_accepts_known_publisher(self, template: dict) -> None:
-        """A plain owner, repository name and tag reach the release check."""
+    def test_create_passes_well_formed_release_to_check(self, template: dict) -> None:
+        """A well-formed release is handed to the release check with the template's hash."""
         m = self._operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
+        template = {**template, "hash": "bafybeihash"}
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        with stack, patch("operate.cli.check_agent_release") as check:
             with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.OK
+        repository = template["agent_release"]["repository"]
+        check.assert_called_once_with(
+            "bafybeihash",
+            AgentRelease(
+                owner=repository["owner"],
+                repo=repository["name"],
+                release=repository["version"],
+                is_aea=True,
+            ),
+        )
         m.service_manager.return_value.create.assert_called_once()
 
     @pytest.mark.parametrize("method", ["put", "patch"])

@@ -34,6 +34,7 @@ from operate.services.service_env import (
     declared_env_names,
 )
 
+from tests.test_manage_unit import _make_manager
 from tests.test_service_package_download import (
     PACKAGES_DIR,
     TRADER_PEARL_CID,
@@ -320,11 +321,22 @@ class TestServiceEnvCheck:
 
         assert Service.load(service.path).env_variables["GENAI_API_KEY"] == _var("new")
 
+    def test_manager_create_forwards_check_env(self, tmp_path: Path) -> None:
+        """ServiceManager.create with check_env refuses an undeclared variable and leaves no service folder."""
+        manager = _make_manager(tmp_path)
+        manager.path.mkdir()
+
+        with pytest.raises(EnvVariableNotAllowedError, match="MECH_REQUEST_PRICE"):
+            manager.create(
+                _template(MECH_REQUEST_PRICE=_var("1")),  # type: ignore[arg-type]
+                agent_addresses=["0x" + "a" * 40],
+                check_env=True,
+            )
+
+        assert not list(manager.path.iterdir())
+
     def test_quickstart_skips_api_env_rule(self, tmp_path: Path) -> None:
         """Without `check_env`, as Quickstart calls them, create and update keep undeclared variables."""
-        # pylint: disable-next=import-outside-toplevel
-        from tests.test_manage_unit import _make_manager
-
         manager = _make_manager(tmp_path)
         manager.path.mkdir()
         service = manager.create(

@@ -2119,7 +2119,7 @@ Get service refill requirements.
 
 Create a new service.
 
-`agent_release` must name a release by a plain owner, repository name and tag, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
+`agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
 The service package must be a service of a trusted, published agent release named by `agent_release`, and every `env_variables` entry must be declared by the package and pass the [env rule](services-and-deployment.md#accepted-service-packages); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`. A release lookup GitHub does not answer returns the `502` below.
 
@@ -2265,7 +2265,7 @@ The service package must be a service of a trusted, published agent release name
 
 **Response (Service package download failed - 502):**
 
-Returned when the agent release or its `packages/packages.json` cannot be read from GitHub (network error, timeout, 5xx, rate limit, unreadable `packages.json`), when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
+Returned when the agent release lookup fails (see [Accepted service packages](services-and-deployment.md#accepted-service-packages)), when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
 
 ```json
 {
@@ -2297,7 +2297,7 @@ Returned when the agent release or its `packages/packages.json` cannot be read f
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
-If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
+If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag, with a boolean `is_aea`. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
 The resulting hash and release are the body's `hash` and `agent_release`, or the stored ones when absent:
 

@@ -84,14 +84,14 @@ The create and update API accept a service package only from a trusted agent rel
 - GitHub shows its release (`releases/tags/<version>`, unauthenticated, never from a cache): published, not a draft and, outside Pearl RC builds, not a prerelease,
 - the hash is the value of a `service/…` entry in the `dev` section of `packages/packages.json` at that tag.
 
-A refusal is a `400` `SERVICE_PACKAGE_NOT_ALLOWED`; a lookup GitHub does not answer (network error, timeout, 5xx, rate limit, unreadable `packages.json`) is the download-failure `502`. An update keeping both the hash and the release makes no GitHub request, so settings edits and the start-time env sync work while GitHub is unreachable, and nothing already stored is checked again: a service whose release is later deleted or marked prerelease keeps starting and accepting such updates. Adding an agent repository is a middleware release.
+A refusal is a `400` `SERVICE_PACKAGE_NOT_ALLOWED`; a lookup GitHub does not answer (network error, timeout, 5xx, rate limit, unreadable `packages.json`) is the download-failure `502`. An update keeping both the hash and the release makes no GitHub request (it still downloads its package again from IPFS, as every update does), so settings edits and the start-time env sync work while GitHub is unreachable, and nothing already stored is checked again: a service whose release is later deleted or marked prerelease keeps starting and accepting such updates. Adding an agent repository is a middleware release.
 
 A Pearl RC build accepts prereleases only when the file named by `RC_BUILD_MARKER` (`operate/constants.py`) is at the root of its PyInstaller bundle, which Pearl's release workflows add only for `-rc<N>` tags. Nothing at runtime turns it on; a source run (development, Quickstart, tests) refuses prereleases.
 
 The env rule, per variable the API is sent, applied after the package has been downloaded and verified and before anything is stored or replaced; for an unchanged hash, to the stored package without downloading it:
 - the name is that of a value in the package's `service.yaml` override documents that is exactly one named `${NAME…}` placeholder (placeholders with no name, or inside other text, do not count),
 - the name is not one that changes the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_env.py`, matched case-insensitively),
-- the value is a string of at most 16 KiB (UTF-8). Provision types and fixed values are not compared.
+- the value is a string of at most `ENV_VALUE_MAX_BYTES` (`operate/services/service_env.py`) in UTF-8. Provision types and fixed values are not compared.
 
 Quickstart calls `ServiceManager.create` and `update` directly, so the env rule does not apply to it. Every build, Quickstart included, refuses a stored service that sets one of the forbidden names, naming the variable.
 

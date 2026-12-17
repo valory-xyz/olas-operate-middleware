@@ -134,6 +134,7 @@ from operate.services.service_env import (
 from operate.services.utils import tendermint
 from operate.utils import (
     iter_lines_backwards,
+    pyinstaller_bundle_root,
     secure_copy_private_key,
     unrecoverable_delete,
 )
@@ -410,7 +411,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
                 Path(os.path.dirname(sys.executable)) / "tendermint.exe"
             )
 
-        if not (getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")):
+        if pyinstaller_bundle_root() is None:
             # we dont run inside pyinstaller, mean DEV mode!
             tendermint_executable = "tendermint"
             if platform.system() == "Windows":
@@ -488,10 +489,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
     """The release tag in the service's agent_release, or None when it has none; an unusable one is logged."""
-    agent_release = service.agent_release
-    repository = (
-        agent_release.get("repository") if isinstance(agent_release, dict) else None
-    )
+    repository = _repository(service.agent_release)
     if repository is None:
         return None
     if not isinstance(repository, dict):

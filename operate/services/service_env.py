@@ -101,8 +101,7 @@ def check_env_variables(env_variables: t.Any, declared: frozenset[str]) -> None:
     if not isinstance(env_variables, dict):
         raise EnvVariableNotAllowedError("env_variables", "must be a JSON object")
     for name, attributes in env_variables.items():
-        if is_forbidden_env_name(name):
-            raise EnvVariableNotAllowedError(name, "may not be set for a service")
+        check_env_names((name,))
         if name not in declared:
             raise EnvVariableNotAllowedError(name, "is not declared by the package")
         if not isinstance(attributes, dict):

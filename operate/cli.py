@@ -1793,9 +1793,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         owner, name, version = (
             repository.get(key) for key in ("owner", "name", "version")
         )
-        if not all(
-            isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
-            for part in (owner, name, version)
+        if not isinstance(agent_release, dict) or not (
+            isinstance(agent_release.get("is_aea"), bool)
+            and all(
+                isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
+                for part in (owner, name, version)
+            )
         ):
             return JSONResponse(
                 content={
@@ -1858,21 +1861,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             status_code=HTTPStatus.BAD_GATEWAY,
         )
 
-    def _release_check_error(
+    async def _release_check_error(
         service_hash: t.Any,
-        agent_release: t.Any,
+        agent_release: t.Dict,
         service_config_id: t.Optional[str] = None,
     ) -> t.Optional[JSONResponse]:
-        """Return an error response unless the hash is a service of a trusted, accepted agent release."""
-        error = _agent_release_error({"agent_release": agent_release}, required=True)
-        if error is not None:
-            return error
+        """Return an error response unless the hash is a service of a trusted, accepted agent release (`agent_release` already well formed)."""
         try:
-            check_agent_release(service_hash, AgentRelease.from_json(agent_release))
-        except KeyError as e:
-            return _refusal(
-                ServicePackageNotAllowedError(f"'agent_release' is missing {e}."),
-                service_config_id,
+            await run_in_executor(
+                check_agent_release, service_hash, AgentRelease.from_json(agent_release)
             )
         except ServicePackageNotAllowedError as e:
             return _refusal(e, service_config_id)
@@ -1884,11 +1881,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         template = await request.json()
-        error = (
-            _agent_release_error(template, required=True)
-            or _service_rpc_error(template)
-            or _release_check_error(template.get("hash"), template["agent_release"])
+        error = _agent_release_error(template, required=True) or _service_rpc_error(
+            template
         )
+        if error is None:
+            error = await _release_check_error(
+                template.get("hash"), template["agent_release"]
+            )
         if error is not None:
             return error
         manager = operate.service_manager()
@@ -2011,10 +2010,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return error
         service = manager.load(service_config_id=service_config_id)
         if changes_package_source(service, template):
-            error = _release_check_error(
-                template.get("hash", service.hash),
-                template.get("agent_release", service.agent_release),
-                service_config_id,
+            agent_release = template.get("agent_release", service.agent_release)
+            error = _agent_release_error(
+                {"agent_release": agent_release}, required=True
+            ) or await _release_check_error(
+                template.get("hash", service.hash), agent_release, service_config_id
             )
             if error is not None:
                 return error
