@@ -102,6 +102,7 @@ from operate.services.service import (
     SERVICE_CONFIG_VERSION,
     Service,
     direct_child_path,
+    remove_key_copies,
 )
 from operate.utils.gnosis import (
     get_asset_balance,
@@ -2837,7 +2838,8 @@ class ServiceManager:
         """
         service = self.load(service_config_id=service_config_id)
         # A fresh secret per start, so the agent never holds the account password.
-        key_secret = secrets.token_urlsafe(KEY_SECRET_BYTES)
+        # Hex, so it never starts with "-" and reads as an option on argv.
+        key_secret = secrets.token_hex(KEY_SECRET_BYTES)
 
         deployment = service.deployment
         deployment.build(
@@ -2858,11 +2860,17 @@ class ServiceManager:
         return deployment
 
     def remove_key_copies_of_stopped_services(self) -> None:
-        """Remove the agent key copies of every service that is not running."""
-        services, _ = self.get_all_services()
-        for service in services:
-            if service.deployment.status not in _RUNNING_DEPLOYMENT_STATUSES:
-                service.deployment.remove_key_copies()
+        """Remove the agent key copies in every service folder, loadable or not, whose deployment is not running."""
+        for service_config_id in self.get_all_service_ids():
+            path = self.path / service_config_id
+            try:
+                running = (
+                    Deployment.load(path=path).status in _RUNNING_DEPLOYMENT_STATUSES
+                )
+            except Exception:  # pylint: disable=broad-except
+                running = False  # Nothing can run from a deployment that does not load.
+            if not running:
+                remove_key_copies(path)
 
     def stop_service_locally(
         self,

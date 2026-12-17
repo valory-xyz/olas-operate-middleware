@@ -453,11 +453,37 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         return self
 
 
+def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
+    """The keys JSON, the built key file and the agent's copy of it that a host build writes in a service folder."""
+    build = service_path / DEPLOYMENT_DIR
+    key_file = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
+    return (
+        service_path / DEFAULT_KEYS_FILE,
+        build / key_file,
+        build / "agent" / key_file,
+    )
+
+
 def _remove_key_copy(path: Path) -> None:
-    """Delete an agent key copy unrecoverably, logging one that stays on disk."""
-    unrecoverable_delete(path)
-    if path.exists():
-        logger.error(f"Could not remove the agent key copy at {path}.")
+    """Delete an agent key copy unrecoverably, falling back to a plain delete; logs why one stays on disk."""
+    try:
+        unrecoverable_delete(path)
+    except (OSError, ValueError):
+        logger.error(
+            f"Secure delete of the agent key copy at {path} failed.", exc_info=True
+        )
+    if not path.exists():
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        logger.error(f"Could not remove the agent key copy at {path}.", exc_info=True)
+
+
+def remove_key_copies(service_path: Path) -> None:
+    """Remove the agent key copies a host build leaves in a service folder."""
+    for key_copy in key_copy_paths(service_path):
+        _remove_key_copy(key_copy)
 
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
@@ -804,7 +830,7 @@ class Deployment(LocalResource):
         chain_config = service.chain_configs[chain]
         chain_data = chain_config.chain_data
 
-        keys_file = self.path / DEFAULT_KEYS_FILE
+        keys_file, built_key_file, agent_key_file = key_copy_paths(self.path)
         keys_file.write_text(json.dumps(keys, indent=4), encoding="utf-8")
         try:
             builder = ServiceBuilder.from_dir(
@@ -833,10 +859,7 @@ class Deployment(LocalResource):
             deployement_generator.populate_private_keys()
 
             # Add keys securely
-            secure_copy_private_key(
-                src=build / "ethereum_private_key.txt",
-                dst=build / "agent" / "ethereum_private_key.txt",
-            )
+            secure_copy_private_key(src=built_key_file, dst=agent_key_file)
 
         except Exception as e:
             if build.exists():
@@ -1076,17 +1099,6 @@ class Deployment(LocalResource):
             self.store()
             return True
         return False
-
-    def remove_key_copies(self) -> None:
-        """Remove the agent key copies a build leaves in the service folder."""
-        build = self.path / DEPLOYMENT_DIR
-        key_file = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
-        for key_copy in (
-            build / key_file,
-            build / "agent" / key_file,
-            self.path / DEFAULT_KEYS_FILE,
-        ):
-            _remove_key_copy(key_copy)
 
     def delete(self) -> None:
         """Delete the deployment."""

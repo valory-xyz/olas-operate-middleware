@@ -38,8 +38,14 @@ from operate.services.deployment_runner import (
     HostPythonHostDeploymentRunner,
     PASSWORD_STDIN_ARG,
 )
-from operate.services.manage import KEY_SECRET_BYTES, ServiceManager
-from operate.services.service import Deployment, HostDeploymentGenerator
+from operate.services.manage import ServiceManager
+from operate.services.service import (
+    Deployment,
+    HostDeploymentGenerator,
+    SERVICE_CONFIG_PREFIX,
+    key_copy_paths,
+    remove_key_copies,
+)
 
 from tests.test_cli_unit import _make_mock_operate, _open_app
 
@@ -188,7 +194,8 @@ def test_key_secret_is_fresh_per_start(tmp_path: Path) -> None:
     assert built == started
     assert built[0] != built[1]
     assert all(c.kwargs["force"] for c in deployment.build.call_args_list)
-    assert all(len(secret) >= KEY_SECRET_BYTES * 4 // 3 for secret in built)
+    # At least 256 bits, and hex, so it never starts with "-" and reads as an option.
+    assert all(len(bytes.fromhex(secret)) >= 32 for secret in built)
     assert ACCOUNT_PASSWORD not in built
 
 
@@ -206,18 +213,29 @@ def test_key_copy_opens_only_with_its_own_secret(operate: OperateApp) -> None:
     assert _opens_with(stored, ACCOUNT_PASSWORD)
 
 
-def test_password_change_keeps_running_agents(
+def test_password_change_keeps_running_agents_and_next_start_gets_new_secret(
     operate: OperateApp, tmp_path: Path
 ) -> None:
-    """Changing the account password leaves a running agent's key copy untouched."""
+    """A password change leaves a running agent's key copy untouched, and the next start gets a new secret, not either password."""
     work_dir = tmp_path / "service" / DEPLOYMENT_DIR
     _write_key_copy(operate, work_dir, KEY_SECRET)
     key_copy = (work_dir / KEY_COPY).read_bytes()
+    service = MagicMock()
+    service.agent_release = {"is_aea": False}
+    manager = operate.service_manager()
 
-    operate.update_password(ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD)
+    with patch.object(ServiceManager, "load", return_value=service):
+        manager.deploy_service_locally(service_config_id="sc-1")
+        operate.update_password(ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD)
+        manager.deploy_service_locally(service_config_id="sc-1")
 
     assert (work_dir / KEY_COPY).read_bytes() == key_copy
     assert _opens_with(key_copy.decode(), KEY_SECRET)
+    before, after = (
+        c.kwargs["key_secret"] for c in service.deployment.start.call_args_list
+    )
+    assert before != after
+    assert not {before, after} & {ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD}
 
 
 def test_account_password_is_removed_from_the_environment(
@@ -228,28 +246,21 @@ def test_account_password_is_removed_from_the_environment(
     assert "OPERATE_USER_PASSWORD" not in os.environ
 
 
-def _service_folder(root: Path, name: str) -> Path:
-    path = root / name
+def _service_folder(root: Path, status: t.Optional[DeploymentStatus]) -> Path:
+    """A service folder holding every key copy, with a deployment at ``status`` (none if ``None``)."""
+    path = root / f"{SERVICE_CONFIG_PREFIX}service"
     (path / DEPLOYMENT_DIR / "agent").mkdir(parents=True)
-    for key_copy in (
-        path / DEPLOYMENT_DIR / KEY_COPY,
-        path / DEPLOYMENT_DIR / "agent" / KEY_COPY,
-        path / DEFAULT_KEYS_FILE,
-    ):
+    for key_copy in key_copy_paths(path):
         key_copy.write_text("keystore encrypted with the account password")
+    if status is not None:
+        Deployment(
+            status=status, nodes=DeployedNodes(agent=[], tendermint=[]), path=path
+        ).store()
     return path
 
 
 def _key_copies(path: Path) -> t.List[Path]:
-    return [
-        p
-        for p in (
-            path / DEPLOYMENT_DIR / KEY_COPY,
-            path / DEPLOYMENT_DIR / "agent" / KEY_COPY,
-            path / DEFAULT_KEYS_FILE,
-        )
-        if p.exists()
-    ]
+    return [p for p in key_copy_paths(path) if p.exists()]
 
 
 RUNNING = {
@@ -259,45 +270,78 @@ RUNNING = {
 }
 
 
+def _sweep(services_dir: Path) -> None:
+    manager = ServiceManager.__new__(ServiceManager)
+    manager.path = services_dir
+    manager.remove_key_copies_of_stopped_services()
+
+
 @pytest.mark.parametrize("status", list(DeploymentStatus))
 def test_stale_key_copies_removed_at_startup(
     tmp_path: Path, status: DeploymentStatus
 ) -> None:
     """Key copies left by an older build are removed for every service not running."""
-    service = MagicMock()
-    service.deployment = Deployment(
-        status=status,
-        nodes=DeployedNodes(agent=[], tendermint=[]),
-        path=_service_folder(tmp_path, "service"),
-    )
-    manager = ServiceManager.__new__(ServiceManager)
+    path = _service_folder(tmp_path, status)
 
-    with patch.object(
-        ServiceManager, "get_all_services", return_value=([service], True)
-    ):
-        manager.remove_key_copies_of_stopped_services()
+    _sweep(tmp_path)
 
     expected = 3 if status in RUNNING else 0
-    assert len(_key_copies(tmp_path / "service")) == expected
+    assert len(_key_copies(path)) == expected
 
 
-def test_key_copy_that_cannot_be_removed_is_logged(tmp_path: Path) -> None:
-    """A key copy still on disk after the removal is logged with its path."""
-    path = _service_folder(tmp_path, "service")
-    deployment = Deployment(
-        status=DeploymentStatus.BUILT,
-        nodes=DeployedNodes(agent=[], tendermint=[]),
-        path=path,
-    )
+@pytest.mark.parametrize(
+    "deployment_json", [None, "not json"], ids=["missing", "corrupt"]
+)
+def test_key_copies_removed_from_a_service_that_does_not_load(
+    tmp_path: Path, deployment_json: t.Optional[str]
+) -> None:
+    """A service folder whose deployment does not load still has its key copies removed."""
+    path = _service_folder(tmp_path, None)
+    if deployment_json is not None:
+        (path / "deployment.json").write_text(deployment_json, encoding="utf-8")
+
+    _sweep(tmp_path)
+
+    assert not _key_copies(path)
+
+
+def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(
+    tmp_path: Path,
+) -> None:
+    """A key copy neither delete removes is logged with its path and the error."""
+    path = _service_folder(tmp_path, None)
 
     with (
         patch("operate.services.service.unrecoverable_delete"),
+        patch(
+            "operate.services.service.os.remove",
+            side_effect=PermissionError("locked"),
+        ),
         patch("operate.services.service.logger") as logger,
     ):
-        deployment.remove_key_copies()
+        remove_key_copies(path)
 
+    logged = [c.args[0] for c in logger.error.call_args_list]
+    assert len(logged) == 3
+    assert all(str(p) in m for p, m in zip(key_copy_paths(path), logged))
+    assert all(c.kwargs["exc_info"] for c in logger.error.call_args_list)
+
+
+def test_key_copy_left_by_secure_delete_is_removed(tmp_path: Path) -> None:
+    """When the secure delete fails, it is logged and the copy is still removed."""
+    path = _service_folder(tmp_path, None)
+
+    with (
+        patch(
+            "operate.services.service.unrecoverable_delete",
+            side_effect=ValueError("not a file"),
+        ),
+        patch("operate.services.service.logger") as logger,
+    ):
+        remove_key_copies(path)
+
+    assert not _key_copies(path)
     assert logger.error.call_count == 3
-    assert str(path / DEFAULT_KEYS_FILE) in logger.error.call_args.args[0]
 
 
 def test_startup_removes_key_copies_after_stopping_services() -> None:

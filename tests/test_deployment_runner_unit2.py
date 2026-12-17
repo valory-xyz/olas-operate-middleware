@@ -1955,7 +1955,7 @@ class TestAgentRunnerHelpCache:
 # ---------------------------------------------------------------------------
 
 
-class TestWritePasswordToStdin:
+class TestWriteKeySecretToStdin:
     """Tests for _write_key_secret_to_stdin."""
 
     def test_writes_password_line_and_closes_pipe(self, tmp_path: Path) -> None:
@@ -2027,7 +2027,7 @@ class TestWritePasswordToStdin:
 # ---------------------------------------------------------------------------
 
 
-class TestDeliverPasswordOrKill:
+class TestDeliverKeySecretOrKill:
     """Tests for _deliver_key_secret_or_kill."""
 
     def test_success_delegates_to_writer(self, tmp_path: Path) -> None:
