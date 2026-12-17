@@ -31,7 +31,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aea_ledger_ethereum.ethereum import EthereumCrypto
-from clea import run
 
 from operate import redaction
 from operate.account.user import UserAccount
@@ -54,6 +53,8 @@ from operate.services.service import Service
 from operate.wallet.master import EthereumMasterWallet
 
 # Fake values only: none of these is or was ever a real secret.
+T = t.TypeVar("T")
+
 HELD_HEX = "0123456789abcdef" * 4
 SEED_12 = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 SEED_24 = (
@@ -114,12 +115,23 @@ def _master_key_on_disk(wallet: EthereumMasterWallet, password: str) -> str:
     return EthereumCrypto(private_key_path=str(key_path), password=password).private_key
 
 
-def _finishes_within(action: t.Callable[[], object], seconds: float = 5) -> None:
-    """Run ``action`` on a thread; a deadlock fails the test instead of hanging it."""
-    worker = threading.Thread(target=action, daemon=True)
+def _finishes_within(action: t.Callable[[], T], seconds: float = 5) -> T:
+    """Run ``action`` on a thread and return its result; a hang fails the test instead of blocking it."""
+    outcome: t.Dict[str, t.Any] = {}
+
+    def run_action() -> None:
+        try:
+            outcome["result"] = action()
+        except BaseException as e:  # pylint: disable=broad-except
+            outcome["error"] = e
+
+    worker = threading.Thread(target=run_action, daemon=True)
     worker.start()
     worker.join(seconds)
-    assert not worker.is_alive(), "blocked: the lock is not reentrant"
+    assert not worker.is_alive(), f"still running after {seconds} s"
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
 
 
 def _logger_writing_to(stream: io.StringIO, name: str) -> logging.Logger:
@@ -171,7 +183,7 @@ class TestRules:
     def test_long_run_of_secret_names_is_fast(self, name: str) -> None:
         """Redaction stays linear on a long run of name characters."""
         text = name * 20000
-        _finishes_within(lambda: redact(text), seconds=10)
+        assert _finishes_within(lambda: redact(text), seconds=10) == text
 
     def test_held_agent_key_any_form(self, tmp_path: Path) -> None:
         """An agent key the middleware creates is redacted with or without 0x, in any case."""
@@ -484,14 +496,21 @@ class TestFilterAndStreams:
             """Writes from a "signal handler" as the buffer is extended."""
 
             def __radd__(self, other: str) -> str:
-                stream.write("c\n")
+                # As print() would: label and value in separate writes.
+                stream.write("Authorization: Bearer ")
+                stream.write("fake-bearer-0009")
+                stream.write("\n")
                 stream.flush()
                 return str.__add__(other, str(self))
 
         stream.write("a\nb")
         _finishes_within(lambda: stream.write(ReentersOnAppend("x\n")))
         stream.flush()
-        assert sorted(out.getvalue().splitlines()) == ["a", "bx", "c"]
+        assert sorted(out.getvalue().splitlines()) == [
+            "Authorization: Bearer [REDACTED:token]",
+            "a",
+            "bx",
+        ]
 
     def test_stream_wrapper_redacts_print_and_traceback(self) -> None:
         """print() output and an uncaught traceback are redacted line by line."""
@@ -665,26 +684,6 @@ class TestFilterAndStreams:
         assert sys.stderr.wrapped is stderr
         assert handler.stream is sys.stderr
         assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
-
-    def test_quickstart_installs_redaction(self) -> None:
-        """Dispatching `operate quickstart` installs redaction before the command runs."""
-        calls: t.List[str] = []
-        with (
-            patch(
-                "operate.cli.install_redaction",
-                side_effect=lambda: calls.append("install"),
-            ),
-            patch("operate.cli.OperateApp"),
-            patch(
-                "operate.cli.run_service",
-                side_effect=lambda **_: calls.append("quickstart"),
-            ),
-            pytest.raises(SystemExit) as exit_info,
-        ):
-            run(cli=_operate, argv=["quickstart", "qs.json"])
-
-        assert exit_info.value.code == 0
-        assert calls == ["install", "quickstart"]
 
     def test_command_group_installs_redaction_before_first_log(self) -> None:
         """The command group installs redaction before its first log line."""

@@ -283,6 +283,7 @@ class RedactingStream(io.TextIOBase):
         # Reentrant: a signal handler can log while this thread is inside write().
         self._lock = threading.RLock()
         self._writing = False
+        self._reentered = ""
 
     @property
     def wrapped(self) -> t.TextIO:
@@ -302,19 +303,23 @@ class RedactingStream(io.TextIOBase):
         """Buffer ``text`` and write out every completed line, redacted."""
         with self._lock:
             if self._writing:
-                # Re-entered from a signal handler: write through, leaving the buffer to the outer call.
-                self._wrapped.write(_redact_or_unparseable(text))
+                # Re-entered from a signal handler: its own line buffer, so the outer call's is untouched.
+                self._reentered = self._write_lines(self._reentered + text)
                 return len(text)
             self._writing = True
             try:
-                self._pending += text
-                lines, newline, rest = self._pending.rpartition("\n")
-                if newline:
-                    self._pending = rest
-                    self._wrapped.write(_redact_or_unparseable(lines + newline))
+                self._pending = self._write_lines(self._pending + text)
             finally:
                 self._writing = False
+                self._pending, self._reentered = self._pending + self._reentered, ""
         return len(text)
+
+    def _write_lines(self, buffered: str) -> str:
+        """Write every completed line in ``buffered``, redacted; return the partial rest."""
+        lines, newline, rest = buffered.rpartition("\n")
+        if newline:
+            self._wrapped.write(_redact_or_unparseable(lines + newline))
+        return rest
 
     def flush(self) -> None:
         """Write out any partial line, redacted, and flush the wrapped stream."""

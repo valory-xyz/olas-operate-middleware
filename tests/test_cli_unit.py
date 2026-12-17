@@ -2933,6 +2933,28 @@ class TestCliCommands:
         assert exit_info.value.code == 0
         assert calls == ["install", "launch"]
 
+    def test_quickstart_installs_redaction(self) -> None:
+        """Dispatching `operate quickstart` installs redaction before the command runs."""
+        calls: list = []
+        with (
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch("operate.cli.OperateApp"),
+            patch(
+                "operate.cli.run_service",
+                side_effect=lambda **_: calls.append("quickstart"),
+            ),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            run(
+                cli=cli._operate, argv=["quickstart", "qs.json"]
+            )  # pylint: disable=protected-access
+
+        assert exit_info.value.code == 0
+        assert calls == ["install", "quickstart"]
+
     def test_daemon_command_with_ssl(self) -> None:
         """Cover lines 1806-1814: _daemon with SSL config."""
         fn = self._get_callback("_daemon")
