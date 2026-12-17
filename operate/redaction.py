@@ -25,7 +25,7 @@ import re
 import sys
 import threading
 import typing as t
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 from eth_account.hdaccount.mnemonic import VALID_WORD_COUNTS, get_wordlist
 
@@ -305,13 +305,19 @@ class RedactingStream(io.TextIOBase):
                 # Re-entered from a signal handler: its own line buffer, so the outer call's is untouched.
                 self._reentered = self._write_lines(self._reentered + text)
                 return len(text)
-            self._writing = True
-            try:
+            with self._outer_write():
                 self._pending = self._write_lines(self._pending + text)
-            finally:
-                self._writing = False
-                self._pending, self._reentered = self._pending + self._reentered, ""
         return len(text)
+
+    @contextmanager
+    def _outer_write(self) -> t.Iterator[None]:
+        """Mark a write in progress; afterwards keep any partial line a re-entered write left."""
+        self._writing = True
+        try:
+            yield
+        finally:
+            self._writing = False
+            self._pending, self._reentered = self._pending + self._reentered, ""
 
     def _write_lines(self, buffered: str) -> str:
         """Write every completed line in ``buffered``, redacted; return the partial rest."""
@@ -326,16 +332,9 @@ class RedactingStream(io.TextIOBase):
             return
         with self._lock:
             if self._pending and not self._writing:
-                self._writing = True
-                try:
+                with self._outer_write():
                     pending, self._pending = self._pending, ""
                     self._wrapped.write(_redact_or_unparseable(pending))
-                finally:
-                    self._writing = False
-                    self._pending, self._reentered = (
-                        self._pending + self._reentered,
-                        "",
-                    )
         self._wrapped.flush()
 
     def fileno(self) -> int:
