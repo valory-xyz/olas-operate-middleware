@@ -258,6 +258,14 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         """Ensure spawned processes inherit the runtime CA bundle settings."""
         return inject_runtime_ca_bundle(env)
 
+    @classmethod
+    def _child_env(cls, env: Dict[str, str]) -> Dict[str, str]:
+        """``env`` over this process's environment, without the account password, for an agent or tendermint process."""
+        merged = {**os.environ, **env}
+        for name in constants.ACCOUNT_PASSWORD_ENV_VARS:
+            merged.pop(name, None)
+        return cls._inject_runtime_ca_bundle(merged)
+
     def __init__(self, work_directory: Path, is_aea: bool) -> None:
         """Initialize the deployment runner."""
         super().__init__(work_directory)
@@ -917,8 +925,7 @@ class PyInstallerHostDeploymentRunner(BaseDeploymentRunner):
         env = json.loads((working_dir / "agent.json").read_text(encoding="utf-8"))
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf8"
-        env = {**os.environ, **env}
-        env = self._inject_runtime_ca_bundle(env)
+        env = self._child_env(env)
         self.logger.info("Starting agent runner process")
         process = (  # pylint: disable=assignment-from-no-return
             self._start_agent_process(
@@ -958,12 +965,7 @@ class PyInstallerHostDeploymentRunner(BaseDeploymentRunner):
         env = json.loads((working_dir / "tendermint.json").read_text(encoding="utf-8"))
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf8"
-
-        env = {
-            **os.environ,
-            **env,
-        }
-        env = self._inject_runtime_ca_bundle(env)
+        env = self._child_env(env)
 
         process = self._start_tendermint_process(env=env, working_dir=working_dir)
 
@@ -1205,7 +1207,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         env = json.loads((working_dir / "agent.json").read_text(encoding="utf-8"))
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf8"
-        env = self._inject_runtime_ca_bundle({**os.environ, **env})
+        env = self._child_env(env)
         self._agent_log_file = self._open_agent_runner_log_file()
 
         args, key_secret_on_stdin = self._resolve_agent_start_args(
@@ -1248,7 +1250,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         env = json.loads((working_dir / "tendermint.json").read_text(encoding="utf-8"))
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf8"
-        env = self._inject_runtime_ca_bundle({**os.environ, **env})
+        env = self._child_env(env)
         self._tm_log_file = self._open_tendermint_log_file()
 
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec

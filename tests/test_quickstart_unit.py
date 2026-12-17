@@ -240,6 +240,22 @@ class TestAskOrGetFromEnv:
             )
         assert result == ""
 
+    def test_unattended_password_leaves_the_environment(self) -> None:
+        """A password read from the environment is removed from it and still answers a second read."""
+        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS": " pw "}):
+            first = ask_or_get_from_env("Enter: ", True, "MY_PASS")
+            assert "MY_PASS" not in os.environ
+            second = ask_or_get_from_env("Confirm: ", True, "MY_PASS")
+        assert first == second == "pw"
+
+    def test_unattended_password_set_again_replaces_the_one_read(self) -> None:
+        """A password set again in the environment is the one read next."""
+        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS2": "old"}):
+            ask_or_get_from_env("Enter: ", True, "MY_PASS2")
+            os.environ["MY_PASS2"] = "new"
+            assert ask_or_get_from_env("Enter: ", True, "MY_PASS2") == "new"
+            assert "MY_PASS2" not in os.environ
+
 
 class TestCheckRpc:
     """Tests for check_rpc."""

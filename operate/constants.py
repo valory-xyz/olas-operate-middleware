@@ -53,6 +53,12 @@ ACHIEVEMENTS_NOTIFICATIONS_JSON = "achievements_notifications.json"
 PEARL_STORE_JSON = "pearl_store.json"
 VERSION_FILE = "operate.version"
 SETTINGS_JSON = "settings.json"
+# Environment variables that can carry the account password; no child process gets them.
+ACCOUNT_PASSWORD_ENV_VARS = (
+    "OPERATE_PASSWORD",
+    "OPERATE_USER_PASSWORD",
+    "OLD_OPERATE_PASSWORD",
+)
 FUNDING_REQUIREMENTS_JSON = "funding_requirements.json"
 DEFAULT_TOPUP_THRESHOLD = 0.5
 

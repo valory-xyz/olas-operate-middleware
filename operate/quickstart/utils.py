@@ -315,14 +315,23 @@ def ask_yes_or_no(question: str) -> bool:
             return False
 
 
+# Passwords already taken out of the environment, so a second read (a confirmation
+# or a retry) still finds them while no child process can inherit them.
+_PASSWORDS_FROM_ENV: Dict[str, str] = {}
+
+
 def ask_or_get_from_env(
     prompt: str, is_pass: bool, env_var_name: str, raise_if_missing: bool = True
 ) -> str:
-    """Get user input either interactively or from environment variables."""
+    """Get user input either interactively or from environment variables; a password is removed from the environment once read."""
     if os.getenv("ATTENDED", "true").lower() == "true":
         if is_pass:
             return getpass.getpass(prompt).strip()
         return input(prompt).strip()
+    if is_pass and env_var_name in os.environ:
+        _PASSWORDS_FROM_ENV[env_var_name] = os.environ.pop(env_var_name)
+    if is_pass and env_var_name in _PASSWORDS_FROM_ENV:
+        return _PASSWORDS_FROM_ENV[env_var_name].strip()
     if env_var_name in os.environ:
         return os.environ[env_var_name].strip()
     if raise_if_missing:

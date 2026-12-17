@@ -37,8 +37,10 @@ from operate.cli import OperateApp
 from operate.constants import DEPLOYMENT_DIR, OPERATE
 from operate.operate_types import DeployedNodes, DeploymentStatus
 from operate.services.deployment_runner import (
+    BaseDeploymentRunner,
     HostPythonHostDeploymentRunner,
     PASSWORD_STDIN_ARG,
+    PyInstallerHostDeploymentRunnerMac,
 )
 from operate.services.manage import ServiceManager
 from operate.services.service import (
@@ -245,6 +247,53 @@ def test_account_password_is_removed_from_the_environment(
     """The password given through the environment logs in but is not left for child processes."""
     assert operate.password == ACCOUNT_PASSWORD
     assert "OPERATE_USER_PASSWORD" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "runner_class",
+    [HostPythonHostDeploymentRunner, PyInstallerHostDeploymentRunnerMac],
+    ids=["host_python", "pyinstaller"],
+)
+def test_agent_and_tendermint_never_inherit_account_password_variables(
+    operate: OperateApp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner_class: t.Type[BaseDeploymentRunner],
+) -> None:
+    """Neither account password variable reaches the agent's or tendermint's environment, even when set again after login."""
+    work_dir = tmp_path / "service" / DEPLOYMENT_DIR
+    _write_key_copy(operate, work_dir, KEY_SECRET)
+    (work_dir / "tendermint.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("OPERATE_PASSWORD", ACCOUNT_PASSWORD)
+    monkeypatch.setenv("OPERATE_USER_PASSWORD", ACCOUNT_PASSWORD)
+    runner = runner_class(work_dir, is_aea=False)
+    envs: t.List[t.Dict[str, str]] = []
+
+    def _popen(env: t.Dict[str, str], **_: t.Any) -> MagicMock:
+        envs.append(dict(env))
+        return MagicMock(pid=4242)
+
+    with (
+        patch("operate.services.deployment_runner.subprocess.Popen", _popen),
+        patch(
+            "operate.services.deployment_runner.agent_runner_help",
+            return_value=MagicMock(returncode=0, stdout=b""),
+        ),
+        patch(
+            "operate.services.deployment_runner.get_agent_runner_path",
+            return_value=Path("/fake/runner"),
+        ),
+        patch("operate.services.deployment_runner.write_pid_file"),
+        patch.object(runner, "_open_agent_runner_log_file"),
+        patch.object(runner, "_open_tendermint_log_file"),
+    ):
+        runner._start_agent(key_secret=KEY_SECRET)
+        runner._start_tendermint()
+
+    assert len(envs) == 2
+    for env in envs:
+        assert not {"OPERATE_PASSWORD", "OPERATE_USER_PASSWORD"} & env.keys()
+        assert ACCOUNT_PASSWORD not in env.values()
 
 
 def _planted_key_copies(path: Path) -> t.Tuple[Path, Path, Path]:
