@@ -21,7 +21,6 @@
 
 import enum
 import json
-import os
 import threading
 import traceback
 import typing as t
@@ -1155,34 +1154,28 @@ class EthereumMasterWallet(
 
     def upgrade_mnemonic_encryption(self, password: str) -> None:
         """Re-encrypt the mnemonic file at the current hasher's cost; on any failure keep the old file and log."""
-        upgraded_path = self.mnemonic_path.with_name(
-            f"{self.mnemonic_path.name}.upgrade.tmp"
-        )
         with self._mnemonic_file_lock:
-            if not self.mnemonic_path.exists():
-                return
             try:
+                if not self.mnemonic_path.exists():
+                    return
                 current = EncryptedData.load(self.mnemonic_path)
                 if current.uses_current_params():
                     return
                 plaintext = current.decrypt(password)
                 upgraded = EncryptedData.new(
-                    path=upgraded_path, password=password, plaintext_bytes=plaintext
+                    path=self.mnemonic_path,
+                    password=password,
+                    plaintext_bytes=plaintext,
                 )
-                upgraded_path.write_text(
-                    json.dumps(upgraded.json, indent=2), encoding="utf-8"
-                )
-                if EncryptedData.load(upgraded_path).decrypt(password) != plaintext:
+                if upgraded.decrypt(password) != plaintext:
                     raise ValueError("The re-encrypted mnemonic does not match.")
-                os.replace(upgraded_path, self.mnemonic_path)
+                upgraded.store()
             except Exception:  # pylint: disable=broad-except
                 logger.error(
                     "Could not re-encrypt the mnemonic at %s; keeping the old file.",
                     self.mnemonic_path,
                     exc_info=True,
                 )
-            finally:
-                upgraded_path.unlink(missing_ok=True)
 
     def _reencrypt_mnemonic(self, *, old_password: str, new_password: str) -> None:
         """Re-encrypt the on-disk mnemonic blob with ``new_password``.
@@ -1973,14 +1966,19 @@ class MasterWalletManager:
         return True
 
     def upgrade_mnemonic_encryption(self, password: str) -> None:
-        """Re-encrypt every wallet's mnemonic file at the current hasher's cost; a wallet that fails to load is logged."""
-        try:
-            for wallet in self:
-                wallet.upgrade_mnemonic_encryption(password)
-        except Exception:  # pylint: disable=broad-except
-            logger.error(
-                "Could not load a wallet to re-encrypt its mnemonic.", exc_info=True
-            )
+        """Re-encrypt every wallet's mnemonic file at the current hasher's cost; a wallet that fails is logged and skipped."""
+        for ledger_type in LedgerType:
+            if not self.exists(ledger_type=ledger_type):
+                continue
+            try:
+                self.load(ledger_type=ledger_type).upgrade_mnemonic_encryption(password)
+            except Exception:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not re-encrypt the %s wallet's mnemonic in %s.",
+                    ledger_type.name,
+                    self.path,
+                    exc_info=True,
+                )
 
     def update_password(self, new_password: str) -> None:
         """Updates password of manager and wallets."""

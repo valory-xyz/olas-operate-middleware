@@ -19,7 +19,6 @@
 
 """Tests for moving the seed phrase file to the shared password hasher's cost."""
 
-import threading
 import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -27,8 +26,8 @@ from unittest.mock import MagicMock, patch
 import argon2
 import pytest
 
-from operate.account.user import PASSWORD_HASHER
-from operate.operate_types import EncryptedData
+from operate.constants import PASSWORD_HASHER
+from operate.operate_types import EncryptedData, LedgerType
 from operate.wallet.master import (
     EthereumMasterWallet,
     MasterWallet,
@@ -58,8 +57,45 @@ def fixture_wallet(tmp_path: Path) -> EthereumMasterWallet:
     return wallet
 
 
-def _upgrade_path(wallet: EthereumMasterWallet) -> Path:
-    return wallet.mnemonic_path.with_name(f"{wallet.mnemonic_path.name}.upgrade.tmp")
+def _encrypted_at(**changed: t.Any) -> EncryptedData:
+    kdfparams = {
+        "time_cost": PASSWORD_HASHER.time_cost,
+        "memory_cost": PASSWORD_HASHER.memory_cost,
+        "parallelism": PASSWORD_HASHER.parallelism,
+        "type": PASSWORD_HASHER.type.name,
+        **changed,
+    }
+    return EncryptedData(
+        path=Path("mnemonic.txt"),
+        version=1,
+        cipher="",
+        cipherparams={},
+        ciphertext="",
+        kdf="",
+        kdfparams=kdfparams,
+    )
+
+
+def test_file_at_every_current_param_is_current() -> None:
+    """A file whose four cost fields all match the hasher is current."""
+    assert _encrypted_at().uses_current_params()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"time_cost": PASSWORD_HASHER.time_cost + 1},
+        {"memory_cost": PASSWORD_HASHER.memory_cost // 2},
+        {"parallelism": PASSWORD_HASHER.parallelism + 1},
+        {"type": argon2.Type.I.name},
+    ],
+    ids=["time_cost", "memory_cost", "parallelism", "type"],
+)
+def test_file_differing_in_one_param_is_not_current(
+    changed: t.Dict[str, t.Any],
+) -> None:
+    """A file that differs from the hasher in any one cost field is re-encrypted."""
+    assert not _encrypted_at(**changed).uses_current_params()
 
 
 def test_mnemonic_reencrypted_on_login(wallet: EthereumMasterWallet) -> None:
@@ -70,35 +106,31 @@ def test_mnemonic_reencrypted_on_login(wallet: EthereumMasterWallet) -> None:
     assert upgraded.uses_current_params()
     assert upgraded.kdfparams["memory_cost"] == PASSWORD_HASHER.memory_cost
     assert upgraded.decrypt(PASSWORD) == PHRASE
-    assert not _upgrade_path(wallet).exists()
 
 
 def test_mnemonic_reencrypt_is_crash_safe(wallet: EthereumMasterWallet) -> None:
-    """A crash before the replace leaves the old file intact, and a stale temp file does not block the next run."""
+    """A crash before the replace leaves the old file intact, and the next run completes."""
     original = wallet.mnemonic_path.read_bytes()
-    _upgrade_path(wallet).write_text("left by a crash", encoding="utf-8")
 
-    with patch("operate.wallet.master.os.replace", side_effect=SystemExit):
+    with patch("operate.resource.os.replace", side_effect=SystemExit):
         with pytest.raises(SystemExit):
             wallet.upgrade_mnemonic_encryption(PASSWORD)
     assert wallet.mnemonic_path.read_bytes() == original
 
-    _upgrade_path(wallet).write_text("left by a crash", encoding="utf-8")
     wallet.upgrade_mnemonic_encryption(PASSWORD)
     assert EncryptedData.load(wallet.mnemonic_path).uses_current_params()
     assert EncryptedData.load(wallet.mnemonic_path).decrypt(PASSWORD) == PHRASE
-    assert not _upgrade_path(wallet).exists()
 
 
 def test_mnemonic_reencrypt_verification_failure_keeps_old(
     wallet: EthereumMasterWallet,
 ) -> None:
-    """A re-encrypted file that does not decrypt to the same phrase is discarded, logged, and does not raise."""
+    """A re-encrypted file that does not decrypt to the same phrase is not stored, is logged, and does not raise."""
     original = wallet.mnemonic_path.read_bytes()
     real_decrypt = EncryptedData.decrypt
 
     def _decrypt(self: EncryptedData, password: str) -> bytes:
-        if self.path == _upgrade_path(wallet):
+        if self.uses_current_params():
             return b"another phrase"
         return real_decrypt(self, password)
 
@@ -109,7 +141,6 @@ def test_mnemonic_reencrypt_verification_failure_keeps_old(
         wallet.upgrade_mnemonic_encryption(PASSWORD)
 
     assert wallet.mnemonic_path.read_bytes() == original
-    assert not _upgrade_path(wallet).exists()
     logger.error.assert_called_once()
 
 
@@ -134,10 +165,10 @@ def test_mnemonic_at_current_params_is_left_alone(tmp_path: Path) -> None:
     ).store()
     original = wallet.mnemonic_path.read_bytes()
 
-    with patch("operate.wallet.master.os.replace") as replace:
+    with patch.object(EncryptedData, "store") as store:
         wallet.upgrade_mnemonic_encryption(PASSWORD)
 
-    replace.assert_not_called()
+    store.assert_not_called()
     assert wallet.mnemonic_path.read_bytes() == original
 
 
@@ -150,58 +181,111 @@ def test_missing_mnemonic_is_a_no_op(tmp_path: Path) -> None:
     assert not wallet.mnemonic_path.exists()
 
 
-def test_manager_upgrades_every_wallet() -> None:
-    """The manager re-encrypts each wallet's mnemonic with the given password."""
-    wallet = MagicMock()
+def test_manager_upgrades_each_wallet_and_logs_one_that_fails(tmp_path: Path) -> None:
+    """A wallet that fails is logged by ledger and does not stop the others; a missing one is skipped."""
     manager = MasterWalletManager.__new__(MasterWalletManager)
+    manager.path = tmp_path
+    upgraded = MagicMock()
+    loads: t.Dict[LedgerType, t.Any] = {
+        LedgerType.ETHEREUM: ValueError("bad wallet"),
+        LedgerType.SOLANA: upgraded,
+    }
 
-    with patch.object(MasterWalletManager, "__iter__", return_value=iter([wallet])):
-        manager.upgrade_mnemonic_encryption(PASSWORD)
-
-    wallet.upgrade_mnemonic_encryption.assert_called_once_with(PASSWORD)
-
-
-def test_manager_logs_a_wallet_that_fails_to_load() -> None:
-    """A wallet that cannot be loaded is logged and does not raise into the login."""
-    manager = MasterWalletManager.__new__(MasterWalletManager)
+    def _load(ledger_type: LedgerType) -> t.Any:
+        result = loads[ledger_type]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     with (
-        patch.object(
-            MasterWalletManager, "__iter__", side_effect=ValueError("bad wallet")
-        ),
+        patch.object(MasterWalletManager, "exists", return_value=True),
+        patch.object(MasterWalletManager, "load", side_effect=_load),
         patch("operate.wallet.master.logger") as logger,
     ):
         manager.upgrade_mnemonic_encryption(PASSWORD)
 
+    upgraded.upgrade_mnemonic_encryption.assert_called_once_with(PASSWORD)
     logger.error.assert_called_once()
+    assert LedgerType.ETHEREUM.name in logger.error.call_args.args
 
-
-def test_password_change_during_upgrade_is_not_overwritten(
-    wallet: EthereumMasterWallet,
-) -> None:
-    """A password change that starts while the file is being re-encrypted waits, and its file is the one kept."""
-    new_password = "new_password"  # nosec B105
-    real_new = EncryptedData.new
-    changes: t.List[threading.Thread] = []
-
-    def _new_starting_a_password_change(**kwargs: t.Any) -> EncryptedData:
-        if not changes:
-            change = threading.Thread(
-                target=wallet._reencrypt_mnemonic,  # pylint: disable=protected-access
-                kwargs={"old_password": PASSWORD, "new_password": new_password},
-            )
-            changes.append(change)
-            change.start()
-            change.join(timeout=0.5)
-        return real_new(**kwargs)
-
-    with patch.object(
-        EncryptedData, "new", side_effect=_new_starting_a_password_change
+    with (
+        patch.object(MasterWalletManager, "exists", return_value=False),
+        patch.object(MasterWalletManager, "load") as load,
     ):
-        wallet.upgrade_mnemonic_encryption(PASSWORD)
-        changes[0].join(timeout=10)
+        manager.upgrade_mnemonic_encryption(PASSWORD)
+    load.assert_not_called()
 
-    assert EncryptedData.load(wallet.mnemonic_path).decrypt(new_password) == PHRASE
+
+class _RecordingLock:
+    """A lock that records whether it is held, so a test can see what runs under it."""
+
+    def __init__(self) -> None:
+        self.held = False
+
+    def __enter__(self) -> None:
+        assert not self.held
+        self.held = True
+
+    def __exit__(self, *_: t.Any) -> None:
+        self.held = False
+
+
+VALID_MNEMONIC = " ".join(["abandon"] * 11 + ["about"])
+NEW_PASSWORD = "new_password"  # nosec B105
+
+
+@pytest.mark.parametrize(
+    ("write", "password_after"),
+    [
+        (lambda wallet: wallet.upgrade_mnemonic_encryption(PASSWORD), PASSWORD),
+        (
+            lambda wallet: wallet._reencrypt_mnemonic(  # pylint: disable=protected-access
+                old_password=PASSWORD, new_password=NEW_PASSWORD
+            ),
+            NEW_PASSWORD,
+        ),
+        (
+            lambda wallet: wallet.update_password_with_mnemonic(
+                VALID_MNEMONIC, NEW_PASSWORD
+            ),
+            NEW_PASSWORD,
+        ),
+    ],
+    ids=["upgrade", "password_change", "mnemonic_reset"],
+)
+def test_every_mnemonic_file_writer_holds_the_lock(
+    wallet: EthereumMasterWallet,
+    write: t.Callable[[EthereumMasterWallet], None],
+    password_after: str,
+) -> None:
+    """Each writer reads and stores the mnemonic file only while holding the shared lock."""
+    key_path = (
+        wallet.path / EthereumMasterWallet._key
+    )  # pylint: disable=protected-access
+    key_path.write_text("{}", encoding="utf-8")
+    lock = _RecordingLock()
+    held_at: t.List[bool] = []
+    real_load, real_store = EncryptedData.load, EncryptedData.store
+
+    def _load(path: Path) -> EncryptedData:
+        held_at.append(lock.held)
+        return real_load(path)
+
+    def _store(self: EncryptedData) -> None:
+        held_at.append(lock.held)
+        real_store(self)
+
+    with (
+        patch.object(EthereumMasterWallet, "_mnemonic_file_lock", lock),
+        patch.object(EncryptedData, "load", side_effect=_load),
+        patch.object(EncryptedData, "store", _store),
+        patch.object(EthereumMasterWallet, "is_mnemonic_valid", return_value=True),
+    ):
+        write(wallet)
+
+    assert held_at
+    assert all(held_at)
+    assert EncryptedData.load(wallet.mnemonic_path).decrypt(password_after)
 
 
 def test_base_wallet_upgrade_is_abstract() -> None:
