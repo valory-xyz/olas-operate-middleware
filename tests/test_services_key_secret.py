@@ -174,6 +174,7 @@ def test_key_secret_is_fresh_per_start(tmp_path: Path) -> None:
     """Each start builds and starts with a new 256-bit secret, never the account password."""
     manager = ServiceManager.__new__(ServiceManager)
     manager.keys_manager = MagicMock()
+    manager.wallet_manager = MagicMock(password=ACCOUNT_PASSWORD)
     service = MagicMock()
     service.agent_release = {"is_aea": False}
 
@@ -251,42 +252,73 @@ def _key_copies(path: Path) -> t.List[Path]:
     ]
 
 
-def test_stale_key_copies_removed_at_startup(tmp_path: Path) -> None:
+RUNNING = {
+    DeploymentStatus.DEPLOYING,
+    DeploymentStatus.DEPLOYED,
+    DeploymentStatus.STOPPING,
+}
+
+
+@pytest.mark.parametrize("status", list(DeploymentStatus))
+def test_stale_key_copies_removed_at_startup(
+    tmp_path: Path, status: DeploymentStatus
+) -> None:
     """Key copies left by an older build are removed for every service not running."""
-    services = []
-    for name, status in (
-        ("stopped", DeploymentStatus.BUILT),
-        ("deleted", DeploymentStatus.DELETED),
-        ("running", DeploymentStatus.DEPLOYED),
-    ):
-        service = MagicMock()
-        service.deployment = Deployment(
-            status=status,
-            nodes=DeployedNodes(agent=[], tendermint=[]),
-            path=_service_folder(tmp_path, name),
-        )
-        services.append(service)
+    service = MagicMock()
+    service.deployment = Deployment(
+        status=status,
+        nodes=DeployedNodes(agent=[], tendermint=[]),
+        path=_service_folder(tmp_path, "service"),
+    )
     manager = ServiceManager.__new__(ServiceManager)
 
     with patch.object(
-        ServiceManager, "get_all_services", return_value=(services, True)
+        ServiceManager, "get_all_services", return_value=([service], True)
     ):
         manager.remove_key_copies_of_stopped_services()
 
-    assert _key_copies(tmp_path / "stopped") == []
-    assert _key_copies(tmp_path / "deleted") == []
-    assert len(_key_copies(tmp_path / "running")) == 3
+    expected = 3 if status in RUNNING else 0
+    assert len(_key_copies(tmp_path / "service")) == expected
+
+
+def test_key_copy_that_cannot_be_removed_is_logged(tmp_path: Path) -> None:
+    """A key copy still on disk after the removal is logged with its path."""
+    path = _service_folder(tmp_path, "service")
+    deployment = Deployment(
+        status=DeploymentStatus.BUILT,
+        nodes=DeployedNodes(agent=[], tendermint=[]),
+        path=path,
+    )
+
+    with (
+        patch("operate.services.service.unrecoverable_delete"),
+        patch("operate.services.service.logger") as logger,
+    ):
+        deployment.remove_key_copies()
+
+    assert logger.error.call_count == 3
+    assert str(path / DEFAULT_KEYS_FILE) in logger.error.call_args.args[0]
 
 
 def test_startup_removes_key_copies_after_stopping_services() -> None:
-    """The daemon sweeps key copies once it has stopped the services left running."""
+    """The daemon sweeps key copies only after it has stopped the services left running."""
     operate = _make_mock_operate()
     service_manager = operate.service_manager.return_value
+    service_manager.json = [{"service_config_id": "sc-1"}]
+    service_manager.exists.return_value = True
+    deployment = service_manager.load.return_value.deployment
+    deployment.status = DeploymentStatus.DEPLOYED
+    order = MagicMock()
+    order.attach_mock(deployment.stop, "stop")
+    order.attach_mock(service_manager.remove_key_copies_of_stopped_services, "sweep")
+
     stack, _, _, _ = _open_app(operate)
     with stack:
         pass
 
-    service_manager.remove_key_copies_of_stopped_services.assert_called_once_with()
+    names = [name for name, _, _ in order.mock_calls]
+    assert "sweep" in names
+    assert names.index("stop") < names.index("sweep")
 
 
 def _host_build(tmp_path: Path, from_dir: t.Callable[..., t.Any]) -> Path:

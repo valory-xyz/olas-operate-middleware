@@ -124,7 +124,7 @@ def test_try_during_wait_is_refused_and_not_counted() -> None:
         assert refusal.value.retry_after == 4
         assert account.is_valid.call_count == hashes
 
-        # Had the refused try counted, these 14 would make 20 and lock.
+        # Had the refused try counted, these would reach LOCK_AFTER and lock.
         await _fail_after_each_wait(
             limiter,
             clock,

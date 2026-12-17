@@ -118,7 +118,13 @@ from operate.wallet.master import InsufficientFundsException, MasterWalletManage
 NUM_LOCAL_AGENT_INSTANCES = 1
 
 RPC_SYNC_TIMEOUT = 15
-KEY_SECRET_BYTES = 32  # 256 bits
+KEY_SECRET_BYTES = 32
+# A deployment in these states has, or is about to have, a running agent.
+_RUNNING_DEPLOYMENT_STATUSES = (
+    DeploymentStatus.DEPLOYING,
+    DeploymentStatus.DEPLOYED,
+    DeploymentStatus.STOPPING,
+)
 _T = t.TypeVar("_T")
 
 # Fallback gas limit for the mega-batch MultiSend. The full staking-update
@@ -2743,11 +2749,7 @@ class ServiceManager:
         try:  # pylint: disable=too-many-nested-blocks
             services, _ = self.get_all_services()
             for service in services:
-                if service.deployment.status in (
-                    DeploymentStatus.DEPLOYING,
-                    DeploymentStatus.DEPLOYED,
-                    DeploymentStatus.STOPPING,
-                ):
+                if service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES:
                     # A locally running/transitioning deployment must not race
                     # with maintenance transfers.
                     continue
@@ -2859,13 +2861,8 @@ class ServiceManager:
         """Remove the agent key copies of every service that is not running."""
         services, _ = self.get_all_services()
         for service in services:
-            if service.deployment.status in (
-                DeploymentStatus.DEPLOYING,
-                DeploymentStatus.DEPLOYED,
-                DeploymentStatus.STOPPING,
-            ):
-                continue
-            service.deployment.remove_key_copies()
+            if service.deployment.status not in _RUNNING_DEPLOYMENT_STATUSES:
+                service.deployment.remove_key_copies()
 
     def stop_service_locally(
         self,

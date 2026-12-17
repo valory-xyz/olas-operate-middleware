@@ -1951,18 +1951,20 @@ class TestAgentRunnerHelpCache:
 
 
 # ---------------------------------------------------------------------------
-# _write_password_to_stdin tests
+# _write_key_secret_to_stdin tests
 # ---------------------------------------------------------------------------
 
 
 class TestWritePasswordToStdin:
-    """Tests for _write_password_to_stdin."""
+    """Tests for _write_key_secret_to_stdin."""
 
     def test_writes_password_line_and_closes_pipe(self, tmp_path: Path) -> None:
         """Password plus newline is written as bytes, then the pipe is closed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
-        runner._write_password_to_stdin(process=process, key_secret="pw")  # nosec B106
+        runner._write_key_secret_to_stdin(
+            process=process, key_secret="pw"
+        )  # nosec B106
         process.stdin.write.assert_called_once_with(b"pw\n")
         process.stdin.flush.assert_called_once()
         process.stdin.close.assert_called_once()
@@ -1972,7 +1974,9 @@ class TestWritePasswordToStdin:
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         process.stdin = None
-        runner._write_password_to_stdin(process=process, key_secret="pw")  # nosec B106
+        runner._write_key_secret_to_stdin(
+            process=process, key_secret="pw"
+        )  # nosec B106
 
     def test_broken_pipe_raises_start_failure_and_closes_pipe(
         self, tmp_path: Path
@@ -1982,8 +1986,8 @@ class TestWritePasswordToStdin:
         process = MagicMock()
         process.stdin.write.side_effect = BrokenPipeError("child exited")
         process.poll.return_value = 1
-        with pytest.raises(RuntimeError, match="did not accept the keystore"):
-            runner._write_password_to_stdin(
+        with pytest.raises(RuntimeError, match="did not accept the key secret"):
+            runner._write_key_secret_to_stdin(
                 process=process, key_secret="pw"  # nosec B106
             )
         process.stdin.close.assert_called_once()
@@ -1994,7 +1998,7 @@ class TestWritePasswordToStdin:
         process = MagicMock()
         process.stdin.close.side_effect = OSError("close failed")
         with patch.object(runner.logger, "debug") as mock_debug:
-            runner._write_password_to_stdin(
+            runner._write_key_secret_to_stdin(
                 process=process, key_secret="pw"  # nosec B106
             )
         process.stdin.write.assert_called_once_with(b"pw\n")
@@ -2011,7 +2015,7 @@ class TestWritePasswordToStdin:
         """
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
-        runner._write_password_to_stdin(
+        runner._write_key_secret_to_stdin(
             process=process, key_secret="line1\nline2"  # nosec B106
         )
         process.stdin.write.assert_called_once_with(b"line1\nline2\n")
@@ -2019,22 +2023,22 @@ class TestWritePasswordToStdin:
 
 
 # ---------------------------------------------------------------------------
-# _deliver_password_or_kill tests
+# _deliver_key_secret_or_kill tests
 # ---------------------------------------------------------------------------
 
 
 class TestDeliverPasswordOrKill:
-    """Tests for _deliver_password_or_kill."""
+    """Tests for _deliver_key_secret_or_kill."""
 
     def test_success_delegates_to_writer(self, tmp_path: Path) -> None:
         """The happy path just writes; nothing is killed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         with (
-            patch.object(runner, "_write_password_to_stdin") as mock_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_write,
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
         ):
-            runner._deliver_password_or_kill(
+            runner._deliver_key_secret_or_kill(
                 process=process, key_secret="pw"  # nosec B106
             )
         mock_write.assert_called_once_with(
@@ -2050,13 +2054,13 @@ class TestDeliverPasswordOrKill:
         with (
             patch.object(
                 runner,
-                "_write_password_to_stdin",
+                "_write_key_secret_to_stdin",
                 side_effect=RuntimeError("delivery failed"),
             ),
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
-            runner._deliver_password_or_kill(
+            runner._deliver_key_secret_or_kill(
                 process=process, key_secret="pw"  # nosec B106
             )
         mock_kill.assert_called_once_with(4242)
@@ -2069,7 +2073,7 @@ class TestDeliverPasswordOrKill:
         with (
             patch.object(
                 runner,
-                "_write_password_to_stdin",
+                "_write_key_secret_to_stdin",
                 side_effect=RuntimeError("delivery failed"),
             ),
             patch(
@@ -2078,7 +2082,7 @@ class TestDeliverPasswordOrKill:
             ),
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
-            runner._deliver_password_or_kill(
+            runner._deliver_key_secret_or_kill(
                 process=process, key_secret="pw"  # nosec B106
             )
 
@@ -2436,7 +2440,7 @@ class TestPyInstallerMacStartProcessMethods:
                 "_resolve_agent_start_args",
                 return_value=(["/fake/runner", PASSWORD_STDIN_ARG], True),
             ),
-            patch.object(runner, "_write_password_to_stdin") as mock_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_write,
         ):
             result = runner._start_agent_process(
                 env={"VAR": "val"},
@@ -2619,7 +2623,7 @@ class TestHostPythonStartAgent:
                 "_resolve_agent_start_args",
                 return_value=(start_args, use_stdin),
             ),
-            patch.object(runner, "_write_password_to_stdin") as mock_stdin_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_stdin_write,
             patch("operate.services.deployment_runner.write_pid_file"),
         ):
             runner._start_agent(key_secret="pw")  # nosec B106

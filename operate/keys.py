@@ -149,9 +149,11 @@ class KeysManager:
 
     def get_encrypted_with(self, address: str, secret: str) -> dict:
         """The key JSON with its private key encrypted with ``secret`` instead of the account password."""
-        key = self.get(address)
-        crypto = self.private_key_to_crypto(key.private_key, self.password)
-        return {**key.json, "private_key": crypto.encrypt(password=secret)}
+        crypto = self.get_crypto_instance(address)
+        return {
+            **self.get(address).json,
+            "private_key": crypto.encrypt(password=secret),
+        }
 
     def get_private_key_file(self, address: str) -> Path:
         """Get the path to the private key file for the given address."""

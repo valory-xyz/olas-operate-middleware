@@ -453,6 +453,13 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         return self
 
 
+def _remove_key_copy(path: Path) -> None:
+    """Delete an agent key copy unrecoverably, logging one that stays on disk."""
+    unrecoverable_delete(path)
+    if path.exists():
+        logger.error(f"Could not remove the agent key copy at {path}.")
+
+
 def agent_release_version(service: "Service") -> t.Optional[str]:
     """The release tag in the service's agent_release, or None when it has none; an unusable one is logged."""
     agent_release = service.agent_release
@@ -836,7 +843,7 @@ class Deployment(LocalResource):
                 shutil.rmtree(build)
             raise e
         finally:
-            unrecoverable_delete(keys_file)
+            _remove_key_copy(keys_file)
 
         self.status = DeploymentStatus.BUILT
         self.store()
@@ -1073,12 +1080,13 @@ class Deployment(LocalResource):
     def remove_key_copies(self) -> None:
         """Remove the agent key copies a build leaves in the service folder."""
         build = self.path / DEPLOYMENT_DIR
+        key_file = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
         for key_copy in (
-            build / "ethereum_private_key.txt",
-            build / "agent" / "ethereum_private_key.txt",
+            build / key_file,
+            build / "agent" / key_file,
             self.path / DEFAULT_KEYS_FILE,
         ):
-            unrecoverable_delete(key_copy)
+            _remove_key_copy(key_copy)
 
     def delete(self) -> None:
         """Delete the deployment."""

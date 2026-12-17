@@ -845,7 +845,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         # Legacy binaries without stdin support still need argv
         return [binary, "--password", key_secret], False
 
-    def _write_password_to_stdin(
+    def _write_key_secret_to_stdin(
         self, process: subprocess.Popen, key_secret: str
     ) -> None:
         """Deliver the key secret on the child's stdin, docker-style.
@@ -863,7 +863,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             # The child died (or closed stdin) before reading the key secret;
             # treat it as a failed start so the caller's retry loop handles it.
             raise RuntimeError(
-                f"Agent process did not accept the keystore password on stdin "
+                f"Agent process did not accept the key secret on stdin "
                 f"(exit code: {process.poll()}): {e}"
             ) from e
         finally:
@@ -872,7 +872,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             except OSError as e:
                 self.logger.debug(f"Error closing agent stdin pipe: {e}")
 
-    def _deliver_password_or_kill(
+    def _deliver_key_secret_or_kill(
         self, process: subprocess.Popen, key_secret: str
     ) -> None:
         """Write the key secret to the child's stdin; reap the child on failure.
@@ -882,7 +882,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         and collide with the retry's process.
         """
         try:
-            self._write_password_to_stdin(process=process, key_secret=key_secret)
+            self._write_key_secret_to_stdin(process=process, key_secret=key_secret)
         except Exception:
             with suppress(Exception):
                 kill_process(process.pid)
@@ -993,18 +993,20 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
     ) -> subprocess.Popen:
         """Start agent process."""
         self._agent_log_file = self._open_agent_runner_log_file()
-        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
+        args, key_secret_on_stdin = self._resolve_agent_start_args(
+            key_secret=key_secret
+        )
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=args,
             cwd=working_dir / "agent",
-            stdin=subprocess.PIPE if use_password_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
             preexec_fn=os.setpgrp,
         )
-        if use_password_stdin:
-            self._deliver_password_or_kill(process=process, key_secret=key_secret)
+        if key_secret_on_stdin:
+            self._deliver_key_secret_or_kill(process=process, key_secret=key_secret)
         return process
 
     def _start_tendermint_process(
@@ -1140,19 +1142,21 @@ class PyInstallerHostDeploymentRunnerWindows(
     ) -> subprocess.Popen:
         """Start agent process."""
         self._agent_log_file = self._open_agent_runner_log_file()
-        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
+        args, key_secret_on_stdin = self._resolve_agent_start_args(
+            key_secret=key_secret
+        )
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=working_dir / "agent",
-            stdin=subprocess.PIPE if use_password_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
             creationflags=0x00000200,  # Detach process from the main process
         )
         self.assign_to_job(process._handle)  # type: ignore # pylint: disable=protected-access
-        if use_password_stdin:
-            self._deliver_password_or_kill(process=process, key_secret=key_secret)
+        if key_secret_on_stdin:
+            self._deliver_key_secret_or_kill(process=process, key_secret=key_secret)
         return process
 
     def _start_tendermint_process(
@@ -1199,20 +1203,22 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         env = self._inject_runtime_ca_bundle({**os.environ, **env})
         self._agent_log_file = self._open_agent_runner_log_file()
 
-        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
+        args, key_secret_on_stdin = self._resolve_agent_start_args(
+            key_secret=key_secret
+        )
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=str(working_dir / "agent"),
             env=env,
-            stdin=subprocess.PIPE if use_password_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             creationflags=(
                 0x00000008 if platform.system() == "Windows" else 0
             ),  # Detach process from the main process
         )
-        if use_password_stdin:
-            self._deliver_password_or_kill(process=process, key_secret=key_secret)
+        if key_secret_on_stdin:
+            self._deliver_key_secret_or_kill(process=process, key_secret=key_secret)
 
         # Write PID file with validation and locking
         pid_file = working_dir / constants.AGENT_PID_FILE

@@ -63,10 +63,7 @@ class PasswordLimiter:
         self._locked = False
 
     async def check(self, account: UserAccount, password: str) -> bool:
-        """Whether ``password`` is the account's password.
-
-        Checks run one at a time, so parallel tries cannot overshoot either
-        limit. The hash runs off the event loop.
+        """Whether ``password`` is the account's password; checks run one at a time so parallel tries cannot overshoot.
 
         :raises TooManyAttempts: before checking, while locked or inside a
             wait; after checking, when this wrong password starts a wait or

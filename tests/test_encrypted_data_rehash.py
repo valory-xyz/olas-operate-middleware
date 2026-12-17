@@ -19,6 +19,8 @@
 
 """Tests for moving the seed phrase file to the shared password hasher's cost."""
 
+import threading
+import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -157,6 +159,49 @@ def test_manager_upgrades_every_wallet() -> None:
         manager.upgrade_mnemonic_encryption(PASSWORD)
 
     wallet.upgrade_mnemonic_encryption.assert_called_once_with(PASSWORD)
+
+
+def test_manager_logs_a_wallet_that_fails_to_load() -> None:
+    """A wallet that cannot be loaded is logged and does not raise into the login."""
+    manager = MasterWalletManager.__new__(MasterWalletManager)
+
+    with (
+        patch.object(
+            MasterWalletManager, "__iter__", side_effect=ValueError("bad wallet")
+        ),
+        patch("operate.wallet.master.logger") as logger,
+    ):
+        manager.upgrade_mnemonic_encryption(PASSWORD)
+
+    logger.error.assert_called_once()
+
+
+def test_password_change_during_upgrade_is_not_overwritten(
+    wallet: EthereumMasterWallet,
+) -> None:
+    """A password change that starts while the file is being re-encrypted waits, and its file is the one kept."""
+    new_password = "new_password"  # nosec B105
+    real_new = EncryptedData.new
+    changes: t.List[threading.Thread] = []
+
+    def _new_starting_a_password_change(**kwargs: t.Any) -> EncryptedData:
+        if not changes:
+            change = threading.Thread(
+                target=wallet._reencrypt_mnemonic,  # pylint: disable=protected-access
+                kwargs={"old_password": PASSWORD, "new_password": new_password},
+            )
+            changes.append(change)
+            change.start()
+            change.join(timeout=0.5)
+        return real_new(**kwargs)
+
+    with patch.object(
+        EncryptedData, "new", side_effect=_new_starting_a_password_change
+    ):
+        wallet.upgrade_mnemonic_encryption(PASSWORD)
+        changes[0].join(timeout=10)
+
+    assert EncryptedData.load(wallet.mnemonic_path).decrypt(new_password) == PHRASE
 
 
 def test_base_wallet_upgrade_is_abstract() -> None:
