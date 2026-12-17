@@ -472,6 +472,16 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
     return None
 
 
+def agent_environment(
+    service: "Service", base: t.Mapping[str, str]
+) -> t.Dict[str, str]:
+    """The environment the agent runs with: base without an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
+    env = {**base}
+    env.pop(AGENT_RELEASE_ENV_VAR, None)
+    env.update(service.env_variables_as_environment())
+    return env
+
+
 def _warn_unusable_release(service: "Service", field: str, value: t.Any) -> None:
     """Log a stored agent_release field that cannot give a release tag."""
     logger.warning(
@@ -890,11 +900,8 @@ class Deployment(LocalResource):
             # Stopped here, not in the child, so the deployment manager's state stays in this process.
             if not self._clear_host_build(force=force):
                 return
-            env = {**os.environ}
-            env.pop(AGENT_RELEASE_ENV_VAR, None)
-            env.update(service.env_variables_as_environment())
             self._build_host_in_child_process(
-                env=env,
+                env=agent_environment(service, os.environ),
                 keys=[
                     keys_manager.get(address).json
                     for address in service.agent_addresses

@@ -25,7 +25,6 @@ import typing as t
 
 from aea.helpers.logging import setup_logger
 
-from operate.constants import AGENT_RELEASE_ENV_VAR
 from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
 from operate.services.agent_assets import get_agent_runner_path
 from operate.services.deployment_runner import (
@@ -34,7 +33,7 @@ from operate.services.deployment_runner import (
     inject_runtime_ca_bundle,
     no_window_creationflags,
 )
-from operate.services.service import Service
+from operate.services.service import Service, agent_environment
 
 PRESTART_CHECK_COMMAND = "prestart-check"
 PRESTART_CHECK_TIMEOUT = 120  # seconds, the one-file binary's unpack included
@@ -55,11 +54,8 @@ def _result(
 
 def _service_env(service: Service) -> t.Dict[str, str]:
     """Return the environment the agent is started with, as far as its checks need it."""
-    inherited = {**os.environ}
-    inherited.pop(AGENT_RELEASE_ENV_VAR, None)
     env = {
-        **inherited,
-        **service.env_variables_as_environment(),
+        **agent_environment(service, os.environ),
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf8",
     }
