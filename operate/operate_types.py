@@ -38,6 +38,7 @@ from cryptography.fernet import Fernet
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
 from web3 import Web3
 
+from operate.account.user import PASSWORD_HASHER
 from operate.constants import (
     ACHIEVEMENTS_NOTIFICATIONS_JSON,
     FERNET_KEY_LENGTH,
@@ -599,7 +600,7 @@ class EncryptedData(LocalResource):
     @classmethod
     def new(cls, path: Path, password: str, plaintext_bytes: bytes) -> "EncryptedData":
         """Creates a new EncryptedData"""
-        ph = argon2.PasswordHasher()
+        ph = PASSWORD_HASHER
         salt = os.urandom(ph.salt_len)
         time_cost = ph.time_cost
         memory_cost = ph.memory_cost
@@ -637,6 +638,20 @@ class EncryptedData(LocalResource):
                 "hash_len": hash_len,
                 "type": argon2_type.name,
             },
+        )
+
+    def uses_current_params(self) -> bool:
+        """Whether the key is derived with the current password hasher's cost."""
+        return (
+            self.kdfparams.get("time_cost"),
+            self.kdfparams.get("memory_cost"),
+            self.kdfparams.get("parallelism"),
+            self.kdfparams.get("type"),
+        ) == (
+            PASSWORD_HASHER.time_cost,
+            PASSWORD_HASHER.memory_cost,
+            PASSWORD_HASHER.parallelism,
+            PASSWORD_HASHER.type.name,
         )
 
     def decrypt(self, password: str) -> bytes:

@@ -27,11 +27,18 @@ import argon2
 
 from operate.resource import LocalResource
 
+# Shared by the account hash and the seed phrase file, so neither is cheaper to guess.
+PASSWORD_HASHER = argon2.PasswordHasher(
+    time_cost=3,
+    memory_cost=128 * 1024,  # KiB
+    parallelism=4,
+    type=argon2.Type.ID,
+)
+
 
 def argon2id(password: str) -> str:
     """Get Argon2id digest of a password."""
-    ph = argon2.PasswordHasher()  # Defaults to Argon2id
-    return ph.hash(password)
+    return PASSWORD_HASHER.hash(password)
 
 
 @dataclass
@@ -59,10 +66,9 @@ class UserAccount(LocalResource):
     def is_valid(self, password: str) -> bool:
         """Check if a password string is valid."""
         try:
-            ph = argon2.PasswordHasher()
-            valid = ph.verify(self.password_hash, password)
+            valid = PASSWORD_HASHER.verify(self.password_hash, password)
 
-            if valid and ph.check_needs_rehash(self.password_hash):
+            if valid and PASSWORD_HASHER.check_needs_rehash(self.password_hash):
                 self.password_hash = argon2id(password)
                 self.store()
 

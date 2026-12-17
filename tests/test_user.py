@@ -26,7 +26,7 @@ from unittest.mock import patch
 import argon2
 import pytest
 
-from operate.account.user import UserAccount, argon2id
+from operate.account.user import PASSWORD_HASHER, UserAccount, argon2id
 
 
 class TestUserAccount:
@@ -127,3 +127,55 @@ class TestUserAccount:
         hashed = argon2id(password)
         ph = argon2.PasswordHasher()
         assert ph.verify(hashed, password)
+
+
+MAX_HASH_MEMORY_KIB = 128 * 1024
+
+
+def _params(password_hash: str) -> argon2.Parameters:
+    return argon2.extract_parameters(password_hash)
+
+
+def test_hasher_is_argon2id_within_the_memory_cap() -> None:
+    """The shared hasher is argon2id, costs more than the library default, and stays within 128 MiB."""
+    default = argon2.PasswordHasher()
+    assert PASSWORD_HASHER.type is argon2.Type.ID
+    assert PASSWORD_HASHER.memory_cost <= MAX_HASH_MEMORY_KIB
+    assert PASSWORD_HASHER.memory_cost > default.memory_cost
+    assert PASSWORD_HASHER.time_cost >= default.time_cost
+
+
+def test_legacy_hash_migrates_to_new_params(tmp_path: Path) -> None:
+    """A correct password against a legacy sha256 hash stores an argon2id hash at the shared parameters."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    UserAccount(
+        password_hash=hashlib.sha256(password.encode()).hexdigest(), path=account_path
+    ).store()
+
+    assert UserAccount.load(account_path).is_valid(password=password)
+
+    stored = _params(UserAccount.load(account_path).password_hash)
+    assert stored.memory_cost == PASSWORD_HASHER.memory_cost
+    assert stored.time_cost == PASSWORD_HASHER.time_cost
+    assert stored.parallelism == PASSWORD_HASHER.parallelism
+
+
+def test_rehash_on_login_to_new_params(tmp_path: Path) -> None:
+    """A hash made with the library defaults is rehashed at the shared parameters on the next correct password."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    UserAccount(
+        password_hash=argon2.PasswordHasher().hash(password), path=account_path
+    ).store()
+
+    wrong_password = "wrong_password"  # nosec B105
+    assert not UserAccount.load(account_path).is_valid(password=wrong_password)
+    assert _params(UserAccount.load(account_path).password_hash).memory_cost == (
+        argon2.PasswordHasher().memory_cost
+    )
+
+    assert UserAccount.load(account_path).is_valid(password=password)
+    assert _params(UserAccount.load(account_path).password_hash).memory_cost == (
+        PASSWORD_HASHER.memory_cost
+    )
