@@ -466,14 +466,18 @@ def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
 
 
 def _is_link(path: Path) -> bool:
-    """Whether ``path`` is a symlink or, on Windows, any other reparse point, such as an NTFS directory junction."""
-    if path.is_symlink():
-        return True
+    """Whether ``path`` is a symlink or, on Windows, any reparse point, such as an NTFS directory junction; a path that cannot be checked counts as one."""
     try:
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+        status = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError:
-        return False  # Nothing there; is_symlink raises on any other error.
-    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        logger.warning(f"Could not check whether {path} is a link.", exc_info=True)
+        return True
+    attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
+    return stat.S_ISLNK(status.st_mode) or bool(
+        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def _link_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
@@ -487,12 +491,12 @@ def _link_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
 
 
 def remove_key_copies(service_path: Path) -> None:
-    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink or junction is left alone, so its target is never overwritten."""
+    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink or reparse point is left alone, so its target is never overwritten."""
     for key_copy in key_copy_paths(service_path):
         link = _link_on_the_way(key_copy, service_path)
         if link is not None:
             logger.warning(
-                f"Not removing the agent key copy at {key_copy}: {link} is a symlink or junction."
+                f"Not removing the agent key copy at {key_copy}: {link} is, or may be, a symlink or reparse point."
             )
             continue
         delete_key_file(key_copy, logger)

@@ -26,6 +26,7 @@ import platform
 import stat
 import typing as t
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -444,9 +445,14 @@ def test_key_copy_behind_a_junction_is_left_and_its_target_kept(
     lstat = Path.lstat
 
     def _lstat(self: Path) -> t.Any:
-        if self == junction:
-            return MagicMock(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        return lstat(self)
+        status = lstat(self)
+        if self != junction:
+            return status
+        # A directory whose attributes mark it as a reparse point, as Windows reports a junction.
+        return SimpleNamespace(
+            st_mode=status.st_mode,
+            st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+        )
 
     monkeypatch.setattr(Path, "lstat", _lstat)
 
@@ -458,6 +464,29 @@ def test_key_copy_behind_a_junction_is_left_and_its_target_kept(
     assert set(_key_copies(path)) == set(behind)
     assert logger.warning.call_count == len(behind)
     assert all(str(junction) in c.args[0] for c in logger.warning.call_args_list)
+
+
+def test_key_copies_under_a_folder_that_cannot_be_checked_are_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder whose link status cannot be read is treated as a link: the copies under it are left and the error logged."""
+    path = _service_folder(tmp_path, None)
+    build = path / DEPLOYMENT_DIR
+    lstat = Path.lstat
+
+    def _lstat(self: Path) -> t.Any:
+        if self == build:
+            raise PermissionError("denied")
+        return lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+
+    with patch("operate.services.service.logger") as logger:
+        remove_key_copies(path)
+
+    assert _key_copies(path) == list(_planted_key_copies(path)[1:])
+    assert logger.warning.call_count == 4  # Per copy left: the failed check, then the skip.
+    assert logger.warning.call_args_list[0].kwargs["exc_info"]
 
 
 def test_missing_key_copies_are_not_reported(tmp_path: Path) -> None:
