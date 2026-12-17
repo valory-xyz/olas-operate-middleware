@@ -374,18 +374,21 @@ SYMLINK_TARGET = b"a key file the sweep must not touch"
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
 def test_sweep_skips_a_symlinked_service_folder(tmp_path: Path) -> None:
-    """A service folder that is a symlink is skipped and logged; the key copies it points at keep their bytes."""
+    """A service folder that is a symlink is skipped and each copy logged; the key copies it points at keep their bytes."""
     elsewhere = _service_folder(tmp_path / "elsewhere", None)
     for key_copy in _planted_key_copies(elsewhere):
         key_copy.write_bytes(SYMLINK_TARGET)
     services = tmp_path / "services"
     services.mkdir()
-    (services / f"{SERVICE_CONFIG_PREFIX}linked").symlink_to(elsewhere)
+    linked = services / f"{SERVICE_CONFIG_PREFIX}linked"
+    linked.symlink_to(elsewhere)
 
-    logger = _sweep(services)
+    with patch("operate.services.service.logger") as logger:
+        _sweep(services)
 
     assert all(p.read_bytes() == SYMLINK_TARGET for p in _planted_key_copies(elsewhere))
-    logger.warning.assert_called_once()
+    assert logger.warning.call_count == len(_planted_key_copies(elsewhere))
+    assert all(str(linked) in c.args[0] for c in logger.warning.call_args_list)
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
