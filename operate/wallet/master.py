@@ -267,7 +267,7 @@ class MasterWallet(LocalResource):
         raise NotImplementedError()
 
     def upgrade_mnemonic_encryption(self, password: str) -> None:
-        """Re-encrypt the mnemonic file with the current password hasher's cost."""
+        """Re-encrypt the mnemonic file with the current password hasher's parameters."""
         raise NotImplementedError()
 
     def create_safe(
@@ -1153,7 +1153,7 @@ class EthereumMasterWallet(
         self.password = new_password
 
     def upgrade_mnemonic_encryption(self, password: str) -> None:
-        """Re-encrypt the mnemonic file at the current hasher's cost; on any failure keep the old file and log."""
+        """Re-encrypt the mnemonic file with the current hasher's parameters; a failure is logged, never raised."""
         with self._mnemonic_file_lock:
             try:
                 if not self.mnemonic_path.exists():
@@ -1161,7 +1161,11 @@ class EthereumMasterWallet(
                 current = EncryptedData.load(self.mnemonic_path)
                 if current.uses_current_params():
                     return
-                plaintext = current.decrypt(password)
+                try:
+                    plaintext = current.decrypt(password)
+                except InvalidToken:
+                    self._log_mnemonic_out_of_sync()
+                    return
                 upgraded = EncryptedData.new(
                     path=self.mnemonic_path,
                     password=password,
@@ -1175,10 +1179,18 @@ class EthereumMasterWallet(
                     raise OSError("The re-encrypted mnemonic was not written.")
             except Exception:  # pylint: disable=broad-except
                 logger.error(
-                    "Could not re-encrypt the mnemonic at %s; keeping the old file.",
+                    "Could not finish re-encrypting the mnemonic at %s.",
                     self.mnemonic_path,
                     exc_info=True,
                 )
+
+    def _log_mnemonic_out_of_sync(self) -> None:
+        logger.warning(
+            "Could not decrypt mnemonic at %s with the current password; "
+            "leaving the blob untouched. Use the seed-phrase recovery "
+            "flow to resync.",
+            self.mnemonic_path,
+        )
 
     def _reencrypt_mnemonic(self, *, old_password: str, new_password: str) -> None:
         """Re-encrypt the on-disk mnemonic blob with ``new_password``.
@@ -1195,12 +1207,7 @@ class EthereumMasterWallet(
             try:
                 plaintext = EncryptedData.load(self.mnemonic_path).decrypt(old_password)
             except InvalidToken:
-                logger.warning(
-                    "Could not decrypt mnemonic at %s with the current password; "
-                    "leaving the blob untouched. Use the seed-phrase recovery "
-                    "flow to resync.",
-                    self.mnemonic_path,
-                )
+                self._log_mnemonic_out_of_sync()
                 return
             create_backup(self.mnemonic_path)
             EncryptedData.new(

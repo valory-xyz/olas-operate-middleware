@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Tests for moving the seed phrase file to the shared password hasher's cost."""
+"""Tests for moving the seed phrase file to the shared password hasher's parameters."""
 
 import typing as t
 from pathlib import Path
@@ -77,7 +77,7 @@ def _encrypted_at(**changed: t.Any) -> EncryptedData:
 
 
 def test_file_at_every_current_param_is_current() -> None:
-    """A file whose four cost fields all match the hasher is current."""
+    """A file whose four parameters all match the hasher is current."""
     assert _encrypted_at().uses_current_params()
 
 
@@ -94,7 +94,7 @@ def test_file_at_every_current_param_is_current() -> None:
 def test_file_differing_in_one_param_is_not_current(
     changed: t.Dict[str, t.Any],
 ) -> None:
-    """A file that differs from the hasher in any one cost field is re-encrypted."""
+    """A file that differs from the hasher in any one parameter is re-encrypted."""
     assert not _encrypted_at(**changed).uses_current_params()
 
 
@@ -163,14 +163,16 @@ def test_mnemonic_reencrypt_write_failure_keeps_old_and_is_logged(
 def test_mnemonic_reencrypt_with_wrong_password_keeps_old(
     wallet: EthereumMasterWallet,
 ) -> None:
-    """A password that does not open the file leaves it as it was."""
+    """A password that does not open the file leaves it as it was, with a warning naming the recovery flow."""
     original = wallet.mnemonic_path.read_bytes()
 
     with patch("operate.wallet.master.logger") as logger:
         wallet.upgrade_mnemonic_encryption("wrong_password")  # nosec B106
 
     assert wallet.mnemonic_path.read_bytes() == original
-    logger.error.assert_called_once()
+    logger.error.assert_not_called()
+    logger.warning.assert_called_once()
+    assert "seed-phrase recovery" in logger.warning.call_args.args[0]
 
 
 def test_mnemonic_at_current_params_is_left_alone(tmp_path: Path) -> None:

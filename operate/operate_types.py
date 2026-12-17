@@ -641,7 +641,7 @@ class EncryptedData(LocalResource):
         )
 
     def uses_current_params(self) -> bool:
-        """Whether the key is derived with the current password hasher's cost."""
+        """Whether the key is derived with the current password hasher's parameters."""
         return (
             self.kdfparams.get("time_cost"),
             self.kdfparams.get("memory_cost"),
