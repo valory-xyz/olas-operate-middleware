@@ -24,6 +24,7 @@ import json
 import logging
 import sys
 import threading
+import time
 import traceback
 import typing as t
 from pathlib import Path
@@ -52,8 +53,9 @@ from operate.redaction import (
 from operate.services.service import Service
 from operate.wallet.master import EthereumMasterWallet
 
-# Fake values only: none of these is or was ever a real secret.
 T = t.TypeVar("T")
+
+# Fake values only: none of these is or was ever a real secret.
 
 HELD_HEX = "0123456789abcdef" * 4
 SEED_12 = "legal winner thank year wave sausage worth useful legal winner thank yellow"
@@ -111,12 +113,13 @@ def isolated_output(
 
 def _master_key_on_disk(wallet: EthereumMasterWallet, password: str) -> str:
     """Read the key from disk; ``wallet.crypto`` would register it."""
-    key_path = wallet.path / wallet._key  # pylint: disable=protected-access
-    return EthereumCrypto(private_key_path=str(key_path), password=password).private_key
+    return EthereumCrypto(
+        private_key_path=str(wallet.key_path), password=password
+    ).private_key
 
 
 def _finishes_within(action: t.Callable[[], T], seconds: float = 5) -> T:
-    """Run ``action`` on a thread and return its result; a hang fails the test instead of blocking it."""
+    """Run ``action`` on a thread and return its result; a Python-level hang (e.g. lock re-entry) fails the test, but a C call holding the GIL cannot be timed out."""
     outcome: t.Dict[str, t.Any] = {}
 
     def run_action() -> None:
@@ -183,7 +186,10 @@ class TestRules:
     def test_long_run_of_secret_names_is_fast(self, name: str) -> None:
         """Redaction stays linear on a long run of name characters."""
         text = name * 20000
-        assert _finishes_within(lambda: redact(text), seconds=10) == text
+        start = time.monotonic()
+        assert redact(text) == text
+        # Linear takes milliseconds; the quadratic form takes tens of seconds.
+        assert time.monotonic() - start < 5
 
     def test_held_agent_key_any_form(self, tmp_path: Path) -> None:
         """An agent key the middleware creates is redacted with or without 0x, in any case."""
@@ -462,6 +468,39 @@ class TestFilterAndStreams:
         assert record.exc_text == UNPARSEABLE
         assert record.exc_info is None
         assert raw_stderr.getvalue().startswith("Output redaction failed (")
+
+    def test_stream_wrapper_keeps_reentered_partial_line(self) -> None:
+        """A handler's unfinished line is kept and written once, after the outer line."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+
+        def handler_writes_partial(text: str) -> str:
+            if text == "outer\n":
+                stream.write("tail")
+            return text
+
+        with patch("operate.redaction.redact", side_effect=handler_writes_partial):
+            _finishes_within(lambda: stream.write("outer\n"))
+        stream.write("\n")
+        stream.flush()
+        assert out.getvalue() == "outer\ntail\n"
+
+    def test_stream_wrapper_reentry_during_flush(self) -> None:
+        """A handler writing while flush() writes the partial line neither repeats nor drops text."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+
+        def handler_writes_during_flush(text: str) -> str:
+            if text == "partial":
+                stream.write("msg\n")
+                stream.write("x")
+            return text
+
+        stream.write("partial")
+        with patch("operate.redaction.redact", side_effect=handler_writes_during_flush):
+            _finishes_within(stream.flush)
+        stream.flush()
+        assert out.getvalue() == "msg\npartialx"
 
     def test_failure_notice_without_console(self) -> None:
         """With no raw stderr at all, a failed line still becomes the marker."""

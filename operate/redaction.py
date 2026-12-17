@@ -25,6 +25,7 @@ import re
 import sys
 import threading
 import typing as t
+from contextlib import suppress
 
 from eth_account.hdaccount.mnemonic import VALID_WORD_COUNTS, get_wordlist
 
@@ -235,14 +236,12 @@ def _report_redaction_failure(error: Exception) -> None:
     if _redaction_failure_reported or sys.__stderr__ is None:
         return
     _redaction_failure_reported = True
-    try:
+    # A last-resort notice must never break the fallback that called it.
+    with suppress(OSError, ValueError):
         sys.__stderr__.write(
             f"Output redaction failed ({type(error).__name__}); "
             f"affected output is written as {UNPARSEABLE}\n"
         )
-    except (OSError, ValueError):
-        # A last-resort notice must never break the fallback that called it.
-        pass
 
 
 class RedactingFilter(logging.Filter):
@@ -322,13 +321,21 @@ class RedactingStream(io.TextIOBase):
         return rest
 
     def flush(self) -> None:
-        """Write out any partial line, redacted, and flush the wrapped stream."""
+        """Write out any partial line, redacted, unless a write is in progress; then flush the wrapped stream."""
         if self._wrapped.closed:
             return
         with self._lock:
             if self._pending and not self._writing:
-                self._wrapped.write(_redact_or_unparseable(self._pending))
-                self._pending = ""
+                self._writing = True
+                try:
+                    pending, self._pending = self._pending, ""
+                    self._wrapped.write(_redact_or_unparseable(pending))
+                finally:
+                    self._writing = False
+                    self._pending, self._reentered = (
+                        self._pending + self._reentered,
+                        "",
+                    )
         self._wrapped.flush()
 
     def fileno(self) -> int:
