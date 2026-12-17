@@ -461,6 +461,8 @@ withdrawn in the same batch share the same transaction hashes.
 }
 ```
 
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
+
 **Response (Insufficient funds - 400):**
 
 ```json
@@ -534,6 +536,8 @@ Get Master EOA private key.
 }
 ```
 
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
+
 ### `POST /api/wallet/mnemonic`
 
 Get Master EOA mnemonic.
@@ -586,6 +590,8 @@ Get Master EOA mnemonic.
   "error": "Password is not valid."
 }
 ```
+
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
 
 **Response (Failed - 500):**
 
@@ -1236,7 +1242,7 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 Update safe settings, such as backup owner. Omitting `backup_owner` removes the current one.
 
-`password` is required: a missing one is a `400`, a wrong one a `401`.
+`password` is required: a missing one is a `400`, a wrong one a `401`, and one the [password attempt limit](#password-attempt-limit) refuses a `429`.
 
 **Request Body:**
 
@@ -1374,6 +1380,8 @@ EOA, is refused with `400` `BACKUP_OWNER_INVALID`, and nothing is stored or sent
   "error": "Invalid password."
 }
 ```
+
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
 
 **Response (Already linked - 409):**
 
