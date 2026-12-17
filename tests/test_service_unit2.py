@@ -1399,7 +1399,7 @@ def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
     assert dict(os.environ) == environment
 
 
-_RELEASE = {
+_RELEASE: t.Dict[str, t.Any] = {
     "is_aea": True,
     "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.43.1"},
 }
@@ -1410,45 +1410,44 @@ _BUILD_PATHS = pytest.mark.parametrize(
 )
 
 
+def _build_and_capture_env(
+    service: Service,
+    use_docker: bool = False,
+    use_kubernetes: bool = False,
+) -> t.Dict[str, str]:
+    """Run build() on a real Service and return the environment the build step got: os.environ for docker and k8s, the child's env for host."""
+    depl = Deployment.new(path=service.path)
+    seen: t.Dict[str, str] = {}
+
+    def _capture(**_: t.Any) -> None:
+        seen.update(os.environ)
+
+    def _capture_child_env(env: t.Dict[str, str], **_: t.Any) -> None:
+        seen.update(env)
+
+    with (
+        patch("operate.services.service.Service.load", return_value=service),
+        patch(
+            "operate.services.service.create_ssl_certificate",
+            return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+        ),
+        patch.object(depl, "_clear_host_build", return_value=True),
+        patch.object(
+            depl, "_build_host_in_child_process", side_effect=_capture_child_env
+        ),
+        patch.object(depl, "_build_docker", side_effect=_capture),
+        patch.object(depl, "_build_kubernetes", side_effect=_capture),
+    ):
+        depl.build(
+            keys_manager=MagicMock(),
+            use_docker=use_docker,
+            use_kubernetes=use_kubernetes,
+        )
+    return seen
+
+
 class TestDeploymentBuildAgentReleaseEnv:
     """Tests for the agent release tag Deployment.build() hands to the service."""
-
-    def _build_and_capture_env(
-        self,
-        tmp_path: Path,
-        service: Service,
-        use_docker: bool = False,
-        use_kubernetes: bool = False,
-    ) -> t.Dict[str, str]:
-        """Run build() on a real Service and return the environment the build step got: os.environ for docker and k8s, the child's env for host."""
-        depl = Deployment.new(path=service.path)
-        seen: t.Dict[str, str] = {}
-
-        def _capture(**_: t.Any) -> None:
-            seen.update(os.environ)
-
-        def _capture_child_env(env: t.Dict[str, str], **_: t.Any) -> None:
-            seen.update(env)
-
-        with (
-            patch("operate.services.service.Service.load", return_value=service),
-            patch(
-                "operate.services.service.create_ssl_certificate",
-                return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
-            ),
-            patch.object(depl, "_clear_host_build", return_value=True),
-            patch.object(
-                depl, "_build_host_in_child_process", side_effect=_capture_child_env
-            ),
-            patch.object(depl, "_build_docker", side_effect=_capture),
-            patch.object(depl, "_build_kubernetes", side_effect=_capture),
-        ):
-            depl.build(
-                keys_manager=MagicMock(),
-                use_docker=use_docker,
-                use_kubernetes=use_kubernetes,
-            )
-        return seen
 
     @pytest.mark.parametrize("version", ["v0.43.1", "v0.44.0-rc1"])
     @_BUILD_PATHS
@@ -1460,8 +1459,8 @@ class TestDeploymentBuildAgentReleaseEnv:
             tmp_path, agent_release={"is_aea": True, "repository": {"version": version}}
         )
 
-        seen = self._build_and_capture_env(
-            tmp_path, service, use_docker=use_docker, use_kubernetes=use_kubernetes
+        seen = _build_and_capture_env(
+            service, use_docker=use_docker, use_kubernetes=use_kubernetes
         )
 
         assert seen[AGENT_RELEASE_ENV_VAR] == version
@@ -1488,8 +1487,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         service = _make_service(tmp_path, agent_release=agent_release)
 
         with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "stale"}):
-            seen = self._build_and_capture_env(
-                tmp_path,
+            seen = _build_and_capture_env(
                 service,
                 use_docker=use_docker,
                 use_kubernetes=use_kubernetes,
@@ -1510,8 +1508,8 @@ class TestDeploymentBuildAgentReleaseEnv:
             },
         )
 
-        seen = self._build_and_capture_env(
-            tmp_path, service, use_docker=use_docker, use_kubernetes=use_kubernetes
+        seen = _build_and_capture_env(
+            service, use_docker=use_docker, use_kubernetes=use_kubernetes
         )
 
         assert seen[AGENT_RELEASE_ENV_VAR] == "v0.43.1"
@@ -1520,12 +1518,11 @@ class TestDeploymentBuildAgentReleaseEnv:
     def test_build_puts_back_a_preset_release_variable(
         self, tmp_path: Path, use_docker: bool, use_kubernetes: bool
     ) -> None:
-        """A value the daemon already had is back once the build has overwritten it."""
+        """The daemon's own value is unchanged after any build."""
         service = _make_service(tmp_path, agent_release=_RELEASE)
 
         with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "prior"}):
-            seen = self._build_and_capture_env(
-                tmp_path,
+            seen = _build_and_capture_env(
                 service,
                 use_docker=use_docker,
                 use_kubernetes=use_kubernetes,
@@ -1557,16 +1554,6 @@ class TestDeploymentBuildAgentReleaseEnv:
             leaked = os.environ.get(AGENT_RELEASE_ENV_VAR)
 
         assert leaked is None
-
-    def test_next_build_sets_the_updated_tag(self, tmp_path: Path) -> None:
-        """After the template moves the service to a new tag, the next build uses it."""
-        service = _make_service(tmp_path, agent_release=_RELEASE)
-        self._build_and_capture_env(tmp_path, service)
-        service.agent_release = {"is_aea": True, "repository": {"version": "v0.44.0"}}
-
-        seen = self._build_and_capture_env(tmp_path, service)
-
-        assert seen[AGENT_RELEASE_ENV_VAR] == "v0.44.0"
 
 
 class TestEnvVariablesAsEnvironmentRelease:
@@ -1988,6 +1975,23 @@ class TestServiceUpdate:
                 self._base_template(service, hash="newHash123"),
                 allow_different_service_public_id=True,
             )
+
+    def test_build_after_update_sets_the_new_tag(self, tmp_path: Path) -> None:
+        """A template that moves the service to a new hash and tag gives the next build the new tag."""
+        service = _make_service(tmp_path, agent_release=_RELEASE)
+        new_release = {
+            **_RELEASE,
+            "repository": {**_RELEASE["repository"], "version": "v0.44.0"},
+        }
+
+        with self._patch_update_deps(service):
+            service.update(
+                self._base_template(
+                    service, hash="brandNewHash456", agent_release=new_release
+                )
+            )
+
+        assert _build_and_capture_env(service)[AGENT_RELEASE_ENV_VAR] == "v0.44.0"
 
     def test_update_adds_new_hash_to_history(self, tmp_path: Path) -> None:
         """update() appends new hash to hash_history when hash changes."""

@@ -472,11 +472,6 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
     return None
 
 
-def _drop_inherited_release_version(env: t.MutableMapping[str, str]) -> None:
-    """Remove AGENT_RELEASE_VERSION from env, so only the service's own agent_release can set it."""
-    env.pop(AGENT_RELEASE_ENV_VAR, None)
-
-
 def _warn_unusable_release(service: "Service", field: str, value: t.Any) -> None:
     """Log a stored agent_release field that cannot give a release tag."""
     logger.warning(
@@ -871,7 +866,7 @@ class Deployment(LocalResource):
                         ).as_posix(),
                     }
                 )
-                _drop_inherited_release_version(os.environ)
+                os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
                 service.consume_env_variables()
                 if use_docker:
                     self._build_docker(
@@ -896,7 +891,7 @@ class Deployment(LocalResource):
             if not self._clear_host_build(force=force):
                 return
             env = {**os.environ}
-            _drop_inherited_release_version(env)
+            env.pop(AGENT_RELEASE_ENV_VAR, None)
             env.update(service.env_variables_as_environment())
             self._build_host_in_child_process(
                 env=env,
