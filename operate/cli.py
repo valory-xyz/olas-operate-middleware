@@ -29,7 +29,6 @@ import sys
 import traceback
 import typing as t
 import uuid
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
@@ -145,7 +144,7 @@ from operate.services.service import Service, changes_package_source
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
-from operate.utils.locks import KeyedLocks
+from operate.utils.locks import AsyncKeyedLocks, KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
 from operate.validators import (
     SAFE_ID_PATTERN,
@@ -616,7 +615,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     kill_endpoint = kill_route(kill_route_id)
     operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
-    service_update_locks: t.DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+    service_update_locks: AsyncKeyedLocks[str] = AsyncKeyedLocks()
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
         loop = asyncio.get_event_loop()
@@ -2012,7 +2011,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return error
         # The release check awaits GitHub: hold this service's lock so no other update
         # can change its hash or release between the check and the stored update.
-        async with service_update_locks[service_config_id]:
+        async with service_update_locks.get(service_config_id):
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):
                 agent_release = template.get("agent_release", service.agent_release)

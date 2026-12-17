@@ -233,7 +233,7 @@ def changes_package_source(service: "Service", service_template: t.Any) -> bool:
 
 
 def _env_check(service_template: ServiceTemplate) -> t.Callable[[Path], None]:
-    """A `download_verified` check refusing the template's env variables that the package does not declare."""
+    """A `download_verified` check applying the env rule (`check_env_variables`) to the template's env variables."""
 
     def check(package_path: Path) -> None:
         check_env_variables(
@@ -1205,7 +1205,7 @@ class Service(LocalResource):
         storage: Path,
         check_env: bool = False,
     ) -> "Service":
-        """Create a new service; with `check_env`, refuse env variables its package does not declare."""
+        """Create a new service; with `check_env`, apply the env rule (`check_env_variables`) to its env variables."""
 
         service_config_id = Service.get_new_service_config_id(storage)
         path = storage / service_config_id
@@ -1547,7 +1547,7 @@ class Service(LocalResource):
         partial_update: bool = False,
         check_env: bool = False,
     ) -> None:
-        """Update service; with `check_env`, refuse env variables the package it ends on does not declare."""
+        """Update service; with `check_env`, apply the env rule (`check_env_variables`) against the package it ends on."""
 
         resulting_hash = service_template.get("hash", self.hash)
         check_package = _env_check(service_template) if check_env else None

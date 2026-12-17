@@ -241,9 +241,15 @@ class TestApi:
                 first_check_started.set()
                 assert release_first_check.wait(timeout=10)
 
-        client.manager.update.side_effect = lambda **kwargs: events.append(
-            f"update {kwargs['service_template']}"
-        ) or MagicMock(json={})
+        stored = {"hash": TRADER_HASH, "agent_release": STORED_RELEASE}
+
+        def update(**kwargs: t.Any) -> MagicMock:
+            events.append(f"update {kwargs['service_template']}")
+            stored.update(kwargs["service_template"])
+            return MagicMock(json={})
+
+        client.manager.load.side_effect = lambda **_: MagicMock(**stored)
+        client.manager.update.side_effect = update
         with patch("operate.cli.check_agent_release", side_effect=check):
             first = threading.Thread(
                 target=client.patch,
@@ -268,7 +274,7 @@ class TestApi:
         assert events == [
             f"check {POLYSTRAT_HASH}",
             f"update {{'hash': '{POLYSTRAT_HASH}'}}",
-            f"check {TRADER_HASH}",
+            f"check {POLYSTRAT_HASH}",
             f"update {{'agent_release': {NEXT_RELEASE}}}",
         ]
 

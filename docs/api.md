@@ -1423,7 +1423,7 @@ Get all valid services.
       "repository": {
         "owner": "org",
         "name": "repo",
-        "release_tag": "v0.0.100"
+        "version": "v0.0.100"
       }
     },
     "agent_addresses": [
@@ -1619,7 +1619,7 @@ Get a specific service.
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2141,7 +2141,7 @@ The service package must be a service of a trusted, published agent release name
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2207,7 +2207,7 @@ The service package must be a service of a trusted, published agent release name
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2323,7 +2323,7 @@ Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VAR
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2391,7 +2391,7 @@ For a chain the service already has, an entry in the template's `configurations`
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2477,7 +2477,7 @@ Deploy and run a service.
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [

@@ -384,7 +384,7 @@ class ServiceManager:
 
         :param service_template: Service template
         :param agent_addresses: Agents' addresses to be used for the service.
-        :param check_env: Refuse env variables the package does not declare.
+        :param check_env: Apply the env rule (`check_env_variables`) to the env variables.
         :return: Service instance
         """
         service = Service.new(
@@ -2886,7 +2886,7 @@ class ServiceManager:
         partial_update: bool = True,
         check_env: bool = False,
     ) -> Service:
-        """Update a service; with `check_env`, refuse env variables its package does not declare."""
+        """Update a service; with `check_env`, apply the env rule (`check_env_variables`)."""
 
         self.logger.info(f"Updating {service_config_id=}")
         service = self.load(service_config_id=service_config_id)
