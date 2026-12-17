@@ -1031,6 +1031,7 @@ class EthereumMasterWallet(
         account = Account()
         account.enable_unaudited_hdwallet_features()
         crypto, mnemonic = account.create_with_mnemonic()
+        register_held_value(crypto.key.hex(), PRIVATE_KEY_KIND)
         encrypted_mnemonic = EncryptedData.new(
             path=eoa_mnemonic_path, password=password, plaintext_bytes=mnemonic.encode()
         )
@@ -1078,6 +1079,7 @@ class EthereumMasterWallet(
         w3 = Web3()
         w3.eth.account.enable_unaudited_hdwallet_features()
         account = w3.eth.account.from_mnemonic(mnemonic)
+        register_held_value(account.key.hex(), PRIVATE_KEY_KIND)
 
         encrypted_mnemonic = EncryptedData.new(
             path=eoa_mnemonic_path,
@@ -1200,6 +1202,7 @@ class EthereumMasterWallet(
         w3 = Web3()
         w3.eth.account.enable_unaudited_hdwallet_features()
         crypto = Web3().eth.account.from_mnemonic(mnemonic)
+        register_held_value(crypto.key.hex(), PRIVATE_KEY_KIND)
         (path).write_text(
             data=json.dumps(
                 Account.encrypt(

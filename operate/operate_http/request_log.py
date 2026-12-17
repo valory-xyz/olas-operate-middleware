@@ -38,12 +38,12 @@ class RequestSummaryMiddleware:
         self,
         app: ASGIApp,
         logger: logging.Logger,
-        hidden_paths: t.Collection[str] = (),
+        hidden_paths: t.FrozenSet[str] = frozenset(),
     ) -> None:
         """Wrap ``app``; requests whose route is in ``hidden_paths`` are never logged."""
         self.app = app
         self.logger = logger
-        self.hidden_paths = frozenset(hidden_paths)
+        self.hidden_paths = hidden_paths
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Run the request and log its summary when it changes something or fails."""

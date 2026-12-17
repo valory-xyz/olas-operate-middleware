@@ -182,6 +182,16 @@
       "name": "user env value that is an address kept",
       "input": "priority mech 0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd",
       "expected": "priority mech 0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd"
+    },
+    {
+      "name": "seed phrase with a capital first word",
+      "input": "restored Legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "restored [REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase in capitals",
+      "input": "restored LEGAL WINNER THANK YEAR WAVE SAUSAGE WORTH USEFUL LEGAL WINNER THANK YELLOW",
+      "expected": "restored [REDACTED:seed_phrase]"
     }
   ]
 }

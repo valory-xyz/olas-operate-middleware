@@ -204,7 +204,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - Daemon, CLI entrypoint, HTTP API routes and request handling: `operate/cli.py`
 - Launch config, the launch token and the JSON-write rule: `operate/operate_http/launch.py`
 - Per-route account, login and password checks (`declares()`): `operate/operate_http/route_checks.py`
-- Redaction of everything the daemon and Quickstart write to stdout/stderr: `operate/redaction.py`
+- Redaction of the middleware's stdout, stderr and root log handlers: `operate/redaction.py`
 - Service lifecycle and deployment logic: `operate/services/` - especially `manage.py`, `service.py`, `protocol.py`
 - Wallet and recovery workflows: `operate/wallet/`
 - Chain profiles and bridge logic: `operate/ledger/`, `operate/bridge/`
@@ -246,8 +246,8 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - See `docs/api.md` for comprehensive API documentation
 
 **Redaction (`operate/redaction.py`)**
-- `install_redaction()`, called first by `daemon` and `quickstart`, wraps stdout/stderr and filters every root log handler, so all output passes `redact()`
-- `register_held_value(value, kind)`: call it where a secret becomes known (keys, password, launch token, user env values) so it is redacted wherever it appears
+- `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler, so all output passes `redact()`
+- `register_held_value(value, kind)`: call it where a secret becomes known (keys when created, derived or decrypted; passwords in `UserAccount`; launch token; user env values) so it is redacted wherever it appears
 - The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 
 **Bridge Management (`operate/bridge/`)**

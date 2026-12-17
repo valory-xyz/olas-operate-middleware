@@ -822,7 +822,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     # Added last so it runs first and sees the status every other layer settles on.
     app.add_middleware(
-        RequestSummaryMiddleware, logger=logger, hidden_paths=(kill_endpoint,)
+        RequestSummaryMiddleware,
+        logger=logger,
+        hidden_paths=frozenset({kill_endpoint}),
     )
 
     @app.get(
@@ -2879,6 +2881,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 @group(name="operate")
 def _operate() -> None:
     """Operate - deploy autonomous services."""
+    install_redaction()
     logger.info(f"Operate version: {__version__}")  # pragma: no cover
 
 
@@ -2929,7 +2932,6 @@ def _daemon(
     ] = None,
 ) -> None:
     """Launch operate daemon."""
-    install_redaction()
     launch = read_launch_config(sys.stdin)
     detach_stdin()
     # Before create_app, which replaces the previous instance's kill file.
@@ -2983,7 +2985,6 @@ def qs_start(
     ] = False,
 ) -> None:
     """Quickstart."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3008,7 +3009,6 @@ def qs_stop(
     ] = "true",
 ) -> None:
     """Quickstop."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3023,7 +3023,6 @@ def qs_terminate(
     ] = "true",
 ) -> None:
     """Terminate service."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3038,7 +3037,6 @@ def qs_claim(
     ] = "true",
 ) -> None:
     """Quickclaim staking rewards."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3053,7 +3051,6 @@ def qs_reset_configs(
     ] = "true",
 ) -> None:
     """Reset configs."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3068,7 +3065,6 @@ def qs_reset_staking(
     ] = "true",
 ) -> None:
     """Reset staking."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3082,7 +3078,6 @@ def qs_reset_password(
     ] = "true",
 ) -> None:
     """Reset password."""
-    install_redaction()
     os.environ["ATTENDED"] = attended.lower()
     operate = OperateApp()
     operate.setup()
@@ -3141,7 +3136,6 @@ def qs_analyse_logs(  # pylint: disable=too-many-arguments
     ],
 ) -> None:
     """Analyse the logs of an agent."""
-    install_redaction()
     operate = OperateApp()
     operate.setup()
     analyse_logs(

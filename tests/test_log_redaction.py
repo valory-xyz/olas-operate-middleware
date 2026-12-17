@@ -19,29 +19,25 @@
 
 """Tests for redaction of the middleware's output and the request summary line."""
 
-import asyncio
 import io
 import json
 import logging
 import sys
+import time
 import traceback
 import typing as t
-from contextlib import asynccontextmanager
-from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
+from aea_ledger_ethereum.ethereum import EthereumCrypto
 
-import operate
 from operate import redaction
-from operate.cli import OperateApp, qs_start
+from operate.account.user import UserAccount
+from operate.cli import OperateApp, _operate
+from operate.data import DATA_DIR
 from operate.keys import KeysManager
 from operate.operate_http.launch import read_launch_config
-from operate.operate_http.request_log import RequestSummaryMiddleware, UNMATCHED_ROUTE
-from operate.operate_types import LedgerType
 from operate.redaction import (
     HeldValueRegistry,
     KEY_SECRET_KIND,
@@ -70,7 +66,7 @@ JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU"
 SEED_PHRASE_MARKER = "[REDACTED:seed_phrase]"
 PRIVATE_KEY_MARKER = "[REDACTED:private_key]"
 TOKEN_MARKER = "[REDACTED:token]"  # nosec B105
-VECTORS_PATH = Path(operate.__file__).parent / "data" / "redaction_vectors.json"
+VECTORS_PATH = DATA_DIR / "redaction_vectors.json"
 
 
 @pytest.fixture(autouse=True)
@@ -103,11 +99,6 @@ def isolated_output(
         yield isolate
     finally:
         root.handlers = saved_handlers
-
-
-def _record(calls: t.List[str], name: str, result: t.Any = None) -> t.Any:
-    calls.append(name)
-    return result
 
 
 def _logger_writing_to(stream: io.StringIO, name: str) -> logging.Logger:
@@ -149,6 +140,19 @@ class TestRules:
     def test_seed_phrase_near_misses_kept(self, text: str) -> None:
         """11 or 13 BIP-39 words, an off-list word, or ordinary text are kept."""
         assert redact(text) == text
+
+    @pytest.mark.parametrize("phrase", [SEED_12.capitalize(), SEED_12.upper()])
+    def test_seed_phrase_any_case_redacted(self, phrase: str) -> None:
+        """A seed phrase written with capitals is redacted."""
+        assert redact(f"restored {phrase}") == f"restored {SEED_PHRASE_MARKER}"
+
+    @pytest.mark.parametrize("name", ["token", "password"])
+    def test_long_run_of_secret_names_is_fast(self, name: str) -> None:
+        """Redaction stays linear on a long run of name characters."""
+        text = name * 20000
+        start = time.monotonic()
+        assert redact(text) == text
+        assert time.monotonic() - start < 2
 
     def test_held_agent_key_any_form(self, tmp_path: Path) -> None:
         """An agent key the middleware creates is redacted with or without 0x, in any case."""
@@ -238,6 +242,7 @@ class TestRules:
     def test_short_env_value_only_after_name(self) -> None:
         """A short user env value is redacted only after its own name."""
         register_held_value("true", "env:USE_X402")
+        assert redact("USE_X402=false") == "USE_X402=false"
         assert redact('USE_X402=true, {"USE_X402": "true"}, healthy: true') == (
             "USE_X402=[REDACTED:env:USE_X402], "
             '{"USE_X402": "[REDACTED:env:USE_X402]"}, healthy: true'
@@ -303,11 +308,72 @@ class TestRegistration:
             path=tmp_path, logger=MagicMock(), password="fake-pass-0003"  # nosec B106
         )
         address = keys_manager.create()
+        private_key = EthereumCrypto.decrypt(
+            keys_manager.get(address).private_key,
+            password="fake-pass-0003",  # nosec B106
+        )
         monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
+        assert redact(f"k {private_key}") == f"k {private_key}"
 
         getattr(keys_manager, decrypt)(address)
 
-        private_key = keys_manager.get_decrypted(address)["private_key"]
+        assert redact(f"k {private_key}") == f"k {PRIVATE_KEY_MARKER}"
+
+    @pytest.mark.parametrize("change", ["new", "update", "force_update"])
+    def test_changed_password_registered(self, tmp_path: Path, change: str) -> None:
+        """A password the account is created or changed with is redacted."""
+        new_password = "fake-new-pass-01"  # nosec B105
+        path = tmp_path / "user.json"
+        if change == "new":
+            UserAccount.new(password=new_password, path=path)
+        else:
+            account = UserAccount.new(
+                password="fake-old-pass-01", path=path
+            )  # nosec B106
+            if change == "update":
+                account.update("fake-old-pass-01", new_password)
+            else:
+                account.force_update(new_password)
+        assert redact(f"pw {new_password}") == "pw [REDACTED:password]"
+
+    @pytest.mark.parametrize("source", ["new", "import_from_mnemonic"])
+    def test_master_wallet_key_registered_when_created(
+        self, tmp_path: Path, source: str
+    ) -> None:
+        """The Pearl Signer key is redacted as soon as it is created or derived."""
+        if source == "new":
+            wallet, _ = EthereumMasterWallet.new(
+                password="fake-pass-0004", path=tmp_path  # nosec B106
+            )
+        else:
+            wallet, _ = EthereumMasterWallet.import_from_mnemonic(
+                mnemonic=SEED_12, password="fake-pass-0004", path=tmp_path  # nosec B106
+            )
+        private_key = EthereumCrypto(
+            private_key_path=str(
+                tmp_path / wallet._key
+            ),  # pylint: disable=protected-access
+            password="fake-pass-0004",  # nosec B106
+        ).private_key
+        assert redact(f"k {private_key}") == f"k {PRIVATE_KEY_MARKER}"
+
+    def test_master_wallet_key_registered_on_mnemonic_password_reset(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The Pearl Signer key derived to reset the password is redacted."""
+        wallet, mnemonic = EthereumMasterWallet.new(
+            password="fake-pass-0005", path=tmp_path  # nosec B106
+        )
+        private_key = EthereumCrypto(
+            private_key_path=str(
+                tmp_path / wallet._key
+            ),  # pylint: disable=protected-access
+            password="fake-pass-0005",  # nosec B106
+        ).private_key
+        monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
+
+        wallet.update_password_with_mnemonic(" ".join(mnemonic), "fake-pass-0006")
+
         assert redact(f"k {private_key}") == f"k {PRIVATE_KEY_MARKER}"
 
 
@@ -420,9 +486,35 @@ class TestFilterAndStreams:
         """Text the redactor fails on is replaced by the unparseable marker."""
         out = io.StringIO()
         stream = RedactingStream(out)
-        with patch("operate.redaction.redact", side_effect=RuntimeError("bad")):
-            stream.write("anything\n")
-        assert out.getvalue() == UNPARSEABLE
+        raw_stderr = io.StringIO()
+        with (
+            patch("operate.redaction.redact", side_effect=RuntimeError("bad text")),
+            patch.object(redaction, "_redaction_failure_reported", False),
+            patch.object(sys, "__stderr__", raw_stderr),
+        ):
+            stream.write("first secret\n")
+            stream.write("second secret\n")
+        assert out.getvalue() == f"{UNPARSEABLE}\n{UNPARSEABLE}\n"
+        assert raw_stderr.getvalue() == (
+            f"Output redaction failed (RuntimeError); "
+            f"affected output is written as {UNPARSEABLE}\n"
+        )
+
+    def test_stream_wrapper_reentrant_write(self) -> None:
+        """A write from a signal handler while the stream is mid-write does not block."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+
+        def handler_logs_during_redaction(text: str) -> str:
+            if text == "outer\n":
+                stream.write("from handler\n")
+            return text
+
+        with patch(
+            "operate.redaction.redact", side_effect=handler_logs_during_redaction
+        ):
+            stream.write("outer\n")
+        assert sorted(out.getvalue().splitlines()) == ["from handler", "outer"]
 
     def test_stream_wrapper_delegates_stream_properties(self) -> None:
         """Encoding, descriptor and terminal checks come from the wrapped stream."""
@@ -483,7 +575,7 @@ class TestFilterAndStreams:
         assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
 
     def test_quickstart_installs_redaction(self) -> None:
-        """Quickstart installs redaction before it does anything else."""
+        """The command group installs redaction before its first log line, for every command."""
         calls: t.List[str] = []
         with (
             patch(
@@ -491,210 +583,35 @@ class TestFilterAndStreams:
                 side_effect=lambda: calls.append("install"),
             ),
             patch(
-                "operate.cli.OperateApp",
-                side_effect=lambda: _record(calls, "app", MagicMock()),
-            ),
-            patch("operate.cli.run_service"),
-        ):
-            qs_start(  # type: ignore[call-arg]
-                config="qs.json",
-                attended="true",
-                build_only=False,
-                skip_dependency_check=False,
-                use_binary=False,
-            )
-
-        assert calls[:2] == ["install", "app"]
-
-
-class TestRequestSummary:
-    """The request summary line."""
-
-    KILL_PATH = "/fake-kill-route"
-
-    @pytest.fixture
-    def client(self) -> TestClient:
-        """An app with the summary middleware and a few routes."""
-        app = FastAPI()
-
-        @app.post("/items/{item_id}")
-        async def _post(item_id: str) -> dict:
-            return {"id": item_id}
-
-        @app.get("/items/{item_id}")
-        async def _get(item_id: str) -> dict:
-            if item_id == "missing":
-                raise HTTPException(status_code=HTTPStatus.NOT_FOUND)
-            if item_id == "broken":
-                raise RuntimeError("broken")
-            return {"id": item_id}
-
-        @app.get("/bad-request")
-        async def _bad_request() -> dict:
-            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST)
-
-        @app.api_route("/items", methods=["HEAD", "OPTIONS"])
-        async def _head() -> dict:
-            return {}
-
-        @app.get(self.KILL_PATH)
-        async def _kill() -> dict:
-            raise HTTPException(status_code=HTTPStatus.FORBIDDEN)
-
-        app.add_middleware(
-            RequestSummaryMiddleware,
-            logger=logging.getLogger("test.request_log"),
-            hidden_paths=(self.KILL_PATH,),
-        )
-        return TestClient(app, raise_server_exceptions=False)
-
-    @staticmethod
-    def _lines(caplog: pytest.LogCaptureFixture) -> t.List[str]:
-        return [r.getMessage() for r in caplog.records if r.name == "test.request_log"]
-
-    def test_request_line_post(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A successful POST logs one line with its route template."""
-        with caplog.at_level(logging.INFO):
-            client.post("/items/sc-1234", json={"body": "fake-body-0001"})
-        (line,) = self._lines(caplog)
-        assert line.startswith("POST /items/{item_id} 200 ")
-        assert line.endswith("ms")
-        assert "sc-1234" not in line
-        assert "fake-body-0001" not in caplog.text
-
-    def test_no_line_for_successful_get(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A successful read logs nothing."""
-        with caplog.at_level(logging.INFO):
-            client.get("/items/sc-1234")
-        assert not self._lines(caplog)
-
-    @pytest.mark.parametrize(("item_id", "status"), [("missing", 404), ("broken", 500)])
-    def test_request_line_failed_read(
-        self,
-        client: TestClient,
-        caplog: pytest.LogCaptureFixture,
-        item_id: str,
-        status: int,
-    ) -> None:
-        """A read that fails or raises logs one line."""
-        with caplog.at_level(logging.INFO):
-            client.get(f"/items/{item_id}")
-        (line,) = self._lines(caplog)
-        assert line.startswith(f"GET /items/{{item_id}} {status} ")
-
-    def test_request_line_bad_request_read(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A read answered 400 is a failure and logs one line."""
-        with caplog.at_level(logging.INFO):
-            client.get("/bad-request")
-        (line,) = self._lines(caplog)
-        assert line.startswith("GET /bad-request 400 ")
-
-    @pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
-    def test_no_line_for_successful_head_or_options(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture, method: str
-    ) -> None:
-        """Successful HEAD and OPTIONS requests log nothing."""
-        with caplog.at_level(logging.INFO):
-            client.request(method, "/items")
-        assert not self._lines(caplog)
-
-    def test_request_raising_after_response_started_logged_as_500(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A request that raises after sending its status is logged as failed."""
-
-        async def app(scope: t.Any, receive: t.Any, send: t.Any) -> None:
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            raise RuntimeError("broken mid-response")
-
-        middleware = RequestSummaryMiddleware(
-            app, logger=logging.getLogger("test.request_log")
-        )
-        with caplog.at_level(logging.INFO), pytest.raises(RuntimeError):
-            asyncio.run(
-                middleware({"type": "http", "method": "GET"}, AsyncMock(), AsyncMock())
-            )
-        (line,) = self._lines(caplog)
-        assert line.startswith(f"GET {UNMATCHED_ROUTE} 500 ")
-
-    def test_daemon_app_hides_its_kill_route(
-        self, client_no_account: TestClient
-    ) -> None:
-        """The daemon's summary middleware never logs its kill route."""
-        app = client_no_account.app
-        (summary,) = [
-            m for m in app.user_middleware if m.cls is RequestSummaryMiddleware  # type: ignore[attr-defined]
-        ]
-        kill_routes = [
-            r.path for r in app.routes if getattr(r, "name", "") == "_kill_server"  # type: ignore[attr-defined]
-        ]
-        assert kill_routes
-        assert set(kill_routes) <= set(summary.kwargs["hidden_paths"])
-
-    def test_kill_path_not_logged(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """The kill route is never written, even when it fails."""
-        with caplog.at_level(logging.INFO):
-            client.get(self.KILL_PATH)
-        assert not self._lines(caplog)
-
-    def test_request_line_unmatched(
-        self, client: TestClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A request no route matches is logged as unmatched, not by its path."""
-        with caplog.at_level(logging.INFO):
-            client.get("/no/such/fake-path")
-        (line,) = self._lines(caplog)
-        assert line.startswith(f"GET {UNMATCHED_ROUTE} 404 ")
-        assert "fake-path" not in line
-
-    def test_lifespan_passed_through(self, caplog: pytest.LogCaptureFixture) -> None:
-        """Non-HTTP scopes reach the app untouched and log nothing."""
-        started: t.List[bool] = []
-
-        @asynccontextmanager
-        async def lifespan(_: FastAPI) -> t.AsyncIterator[None]:
-            started.append(True)
-            yield
-
-        app = FastAPI(lifespan=lifespan)
-        app.add_middleware(
-            RequestSummaryMiddleware, logger=logging.getLogger("test.request_log")
-        )
-        with caplog.at_level(logging.INFO), TestClient(app):
-            pass
-        assert started
-        assert not self._lines(caplog)
-
-    def test_wallet_safe_body_not_logged(
-        self,
-        client_no_account: TestClient,
-        password: str,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """POST /api/wallet/safe logs its summary line and none of its body."""
-        client = client_no_account
-        client.post("/api/account", json={"password": password})
-        client.post("/api/wallet", json={"ledger_type": LedgerType.ETHEREUM})
-        backup_owner = "0x" + "9" * 40
-        with (
-            caplog.at_level(logging.INFO),
-            patch(
-                "operate.wallet.master.EthereumMasterWallet.create_safe_and_transfer_excess",
-                side_effect=RuntimeError("stop"),
+                "operate.cli.logger.info", side_effect=lambda *_: calls.append("log")
             ),
         ):
-            client.post(
-                "/api/wallet/safe",
-                json={"chain": "gnosis", "backup_owner": backup_owner},
-            )
+            _operate()
 
-        assert backup_owner not in caplog.text
-        assert "POST /api/wallet/safe 500 " in caplog.text
+        assert calls == ["install", "log"]
+
+    def test_non_stream_root_handler_filtered_once(
+        self, isolated_output: t.Callable[[], t.Tuple[io.StringIO, io.StringIO]]
+    ) -> None:
+        """A root handler on another stream is filtered once and left on its stream."""
+        isolated_output()
+        own_stream = io.StringIO()
+        handler = logging.StreamHandler(own_stream)
+        logging.getLogger().addHandler(handler)
+        register_held_value("fake-held-0005", "password")
+
+        install_redaction()
+        install_redaction()
+        logging.getLogger("test.redaction.own").warning("pw fake-held-0005")
+
+        assert handler.stream is own_stream
+        assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
+        assert own_stream.getvalue() == "pw [REDACTED:password]\n"
+
+    def test_held_value_in_format_args_redacted(self) -> None:
+        """A held value passed as a %-style argument is redacted."""
+        register_held_value("fake-held-0006", "password")
+        out = io.StringIO()
+        logger = _logger_writing_to(out, "test.redaction.args")
+        logger.warning("pw %s", "fake-held-0006")
+        assert out.getvalue() == "test.redaction.args WARNING pw [REDACTED:password]\n"

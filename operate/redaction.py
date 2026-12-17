@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Redaction of secrets from everything the middleware writes."""
+"""Redaction of secrets from the middleware's stdout, stderr and root log handlers."""
 
 import io
 import logging
@@ -59,7 +59,7 @@ _KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
 _BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
-_SECRET_NAME = rf"[{_NAME_CHARS}]*(?:password|secret|token|api_key)[{_NAME_CHARS}]*"
+_SECRET_NAME_KEYWORD = re.compile(r"password|secret|token|api_key", re.IGNORECASE)
 
 
 def _marker(kind: str) -> str:
@@ -79,7 +79,9 @@ def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     )
 
 
-_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE)
+# Any whole name, keyword checked afterwards: a pattern with the keyword inside the
+# name backtracks quadratically on long runs of name characters.
+_NAMED_VALUE = _named_value_pattern(rf"(?P<name>[{_NAME_CHARS}]+)")
 
 
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
@@ -98,7 +100,8 @@ class HeldValueRegistry:
 
     def __init__(self) -> None:
         """Initialise an empty registry."""
-        self._lock = threading.Lock()
+        # Reentrant: a signal handler can log while this thread holds the lock.
+        self._lock = threading.RLock()
         self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
 
@@ -201,8 +204,13 @@ def _redact_private_keys(text: str) -> str:
 def _redact_tokens(text: str) -> str:
     text = _BEARER.sub(_keep_label(TOKEN_KIND), text)
     text = _JWT.sub(_marker(TOKEN_KIND), text)
-    return _SECRET_NAMED_VALUE.sub(
-        lambda m: _replace_named_value(m, _marker(TOKEN_KIND)), text
+    return _NAMED_VALUE.sub(
+        lambda m: (
+            _replace_named_value(m, _marker(TOKEN_KIND))
+            if _SECRET_NAME_KEYWORD.search(m.group("name"))
+            else m.group(0)
+        ),
+        text,
     )
 
 
@@ -214,11 +222,28 @@ def redact(text: str) -> str:
     return _redact_tokens(text)
 
 
+_redaction_failure_reported = False  # pylint: disable=invalid-name
+
+
 def _redact_or_unparseable(text: str) -> str:
+    """Redact ``text``, or replace it with the marker, keeping a trailing newline."""
     try:
         return redact(text)
-    except Exception:  # pylint: disable=broad-except
-        return UNPARSEABLE
+    except Exception as e:  # pylint: disable=broad-except
+        _report_redaction_failure(e)
+        return UNPARSEABLE + ("\n" if text.endswith("\n") else "")
+
+
+def _report_redaction_failure(error: Exception) -> None:
+    """Say once, on the raw stderr, that the redactor failed; never the text or message."""
+    global _redaction_failure_reported  # pylint: disable=global-statement
+    if _redaction_failure_reported or sys.__stderr__ is None:
+        return
+    _redaction_failure_reported = True
+    sys.__stderr__.write(
+        f"Output redaction failed ({type(error).__name__}); "
+        f"affected output is written as {UNPARSEABLE}\n"
+    )
 
 
 class RedactingFilter(logging.Filter):
@@ -254,7 +279,8 @@ class RedactingStream(io.TextIOBase):
         super().__init__()
         self._wrapped = wrapped
         self._pending = ""
-        self._lock = threading.Lock()
+        # Reentrant: a signal handler can log while this thread is inside write().
+        self._lock = threading.RLock()
 
     @property
     def wrapped(self) -> t.TextIO:

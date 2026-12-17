@@ -1867,63 +1867,74 @@ class TestRemoveLatestHealthcheck:
 # ---------------------------------------------------------------------------
 
 
+_CURRENT_PUBLIC_ID = "valory/test_service:1.0.0"
+
+
+def patch_update_deps(service: Service, public_id: str = _CURRENT_PUBLIC_ID) -> t.Any:
+    """Return a context manager that patches all update() dependencies."""
+    mock_helper = MagicMock()
+    mock_helper.ledger_configs.return_value = {
+        "gnosis": LedgerConfig(rpc="https://rpc.gnosis.io", chain=Chain.GNOSIS),
+        "base": LedgerConfig(rpc="https://rpc.base.io", chain=Chain.BASE),
+    }
+
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch(
+            "operate.services.service.Service.get_service_public_id",
+            return_value=public_id,
+        )
+    )
+    stack.enter_context(
+        patch.object(service, "service_public_id", return_value=public_id)
+    )
+    stack.enter_context(patch.object(service, "_ensure_package_exists"))
+    stack.enter_context(patch.object(service, "store"))
+    stack.enter_context(
+        patch("operate.services.service.ServiceHelper", return_value=mock_helper)
+    )
+    stack.enter_context(
+        patch(
+            "operate.services.service.download_verified",
+            return_value=service.path / "new_pkg",
+        )
+    )
+    stack.enter_context(patch("operate.services.service.shutil.rmtree"))
+    stack.enter_context(patch("operate.services.service.shutil.move"))
+    return stack
+
+
+def update_template(service: Service, **overrides: t.Any) -> t.Dict[str, t.Any]:
+    """Return a minimal update template."""
+    tpl: t.Dict[str, t.Any] = {
+        "hash": _HASH,
+        "name": "Test",
+        "description": "desc",
+        "home_chain": "gnosis",
+        "env_variables": {},
+        "configurations": {},
+        "agent_release": service.agent_release,
+    }
+    tpl.update(overrides)
+    return tpl
+
+
 class TestServiceUpdate:
     """Tests for Service.update()."""
 
-    _CURRENT_PUBLIC_ID = "valory/test_service:1.0.0"
+    _CURRENT_PUBLIC_ID = _CURRENT_PUBLIC_ID
 
     def _patch_update_deps(
         self, service: Service, public_id: str = _CURRENT_PUBLIC_ID
     ) -> t.Any:
-        """Return a context manager that patches all update() dependencies."""
-        mock_helper = MagicMock()
-        mock_helper.ledger_configs.return_value = {
-            "gnosis": LedgerConfig(rpc="https://rpc.gnosis.io", chain=Chain.GNOSIS),
-            "base": LedgerConfig(rpc="https://rpc.base.io", chain=Chain.BASE),
-        }
-
-        from contextlib import ExitStack
-
-        stack = ExitStack()
-        stack.enter_context(
-            patch(
-                "operate.services.service.Service.get_service_public_id",
-                return_value=public_id,
-            )
-        )
-        stack.enter_context(
-            patch.object(service, "service_public_id", return_value=public_id)
-        )
-        stack.enter_context(patch.object(service, "_ensure_package_exists"))
-        stack.enter_context(patch.object(service, "store"))
-        stack.enter_context(
-            patch("operate.services.service.ServiceHelper", return_value=mock_helper)
-        )
-        stack.enter_context(
-            patch(
-                "operate.services.service.download_verified",
-                return_value=service.path / "new_pkg",
-            )
-        )
-        stack.enter_context(patch("operate.services.service.shutil.rmtree"))
-        stack.enter_context(patch("operate.services.service.shutil.move"))
-        return stack
+        return patch_update_deps(service, public_id)
 
     def _base_template(
         self, service: Service, **overrides: t.Any
     ) -> t.Dict[str, t.Any]:
-        """Return a minimal update template."""
-        tpl: t.Dict[str, t.Any] = {
-            "hash": _HASH,
-            "name": "Test",
-            "description": "desc",
-            "home_chain": "gnosis",
-            "env_variables": {},
-            "configurations": {},
-            "agent_release": service.agent_release,
-        }
-        tpl.update(overrides)
-        return tpl
+        return update_template(service, **overrides)
 
     def test_update_raises_on_different_public_id(self, tmp_path: Path) -> None:
         """update() raises ValueError when public IDs differ and allow=False."""
@@ -2808,12 +2819,9 @@ class TestUserEnvValuesHeld:
         """User env values a service gets in an update are held."""
         service = _make_service(tmp_path)
         assert not self._held()
-        updater = TestServiceUpdate()
-        with updater._patch_update_deps(service):  # pylint: disable=protected-access
+        with patch_update_deps(service):
             service.update(
-                updater._base_template(  # pylint: disable=protected-access
-                    service, env_variables=_USER_ENV
-                ),
+                update_template(service, env_variables=_USER_ENV),
                 partial_update=True,
             )
         assert self._held()
