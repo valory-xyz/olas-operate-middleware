@@ -121,6 +121,13 @@ PREFERRED_ROUTES = {
 }
 
 
+def _is_one_of(address: t.Optional[str], *candidates: t.Optional[str]) -> bool:
+    """Whether ``address`` is one of ``candidates``, ignoring letter case."""
+    if address is None:
+        return False
+    return address.lower() in {c.lower() for c in candidates if c is not None}
+
+
 @dataclass
 class ProviderRequestBundle(LocalResource):
     """ProviderRequestBundle"""
@@ -336,7 +343,7 @@ class BridgeManager:
         if not bundle:
             self.logger.info("[BRIDGE MANAGER] No last bundle.")
             create_new_bundle = True
-        elif DeepDiff(requests_params, bundle.requests_params):
+        elif DeepDiff(requests_params, bundle.requests_params, ignore_string_case=True):
             self.logger.info("[BRIDGE MANAGER] Different requests params.")
             create_new_bundle = True
         elif force_update:
@@ -424,11 +431,8 @@ class BridgeManager:
             from_address = params["from"]["address"]
 
             wallet = self.wallet_manager.load(Chain(from_chain).ledger_type)
-            wallet_address = wallet.address
-            safe_address = wallet.safes.get(Chain(from_chain))
-
-            if from_address is None or not (
-                from_address in (wallet_address, safe_address)
+            if not _is_one_of(
+                from_address, wallet.address, wallet.safes.get(Chain(from_chain))
             ):
                 raise ValueError(
                     f"Invalid input: 'from' address {from_address} does not match Master EOA nor Master Safe on chain {Chain(from_chain).name}."
@@ -437,8 +441,8 @@ class BridgeManager:
             to_chain = params["to"]["chain"]
             to_address = params["to"]["address"]
             to_wallet = self.wallet_manager.load(Chain(to_chain).ledger_type)
-            if to_address is None or not (
-                to_address in (to_wallet.address, to_wallet.safes.get(Chain(to_chain)))
+            if not _is_one_of(
+                to_address, to_wallet.address, to_wallet.safes.get(Chain(to_chain))
             ):
                 raise ValueError(
                     f"Invalid input: 'to' address {to_address} does not match Master EOA nor Master Safe on chain {Chain(to_chain).name}."
