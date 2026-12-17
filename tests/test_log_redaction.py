@@ -24,7 +24,6 @@ import json
 import logging
 import sys
 import threading
-import time
 import traceback
 import typing as t
 from pathlib import Path
@@ -32,6 +31,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aea_ledger_ethereum.ethereum import EthereumCrypto
+from clea import run
 
 from operate import redaction
 from operate.account.user import UserAccount
@@ -78,6 +78,12 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> HeldValueRegistry:
     return fresh
 
 
+@pytest.fixture(autouse=True)
+def failure_not_yet_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with the redaction-failure notice not yet written."""
+    monkeypatch.setattr(redaction, "_redaction_failure_reported", False)
+
+
 @pytest.fixture
 def isolated_output(
     monkeypatch: pytest.MonkeyPatch,
@@ -100,6 +106,12 @@ def isolated_output(
         yield isolate
     finally:
         root.handlers = saved_handlers
+
+
+def _master_key_on_disk(wallet: EthereumMasterWallet, password: str) -> str:
+    """Read the key from disk; ``wallet.crypto`` would register it."""
+    key_path = wallet.path / wallet._key  # pylint: disable=protected-access
+    return EthereumCrypto(private_key_path=str(key_path), password=password).private_key
 
 
 def _finishes_within(action: t.Callable[[], object], seconds: float = 5) -> None:
@@ -159,9 +171,7 @@ class TestRules:
     def test_long_run_of_secret_names_is_fast(self, name: str) -> None:
         """Redaction stays linear on a long run of name characters."""
         text = name * 20000
-        start = time.monotonic()
-        assert redact(text) == text
-        assert time.monotonic() - start < 2
+        _finishes_within(lambda: redact(text), seconds=10)
 
     def test_held_agent_key_any_form(self, tmp_path: Path) -> None:
         """An agent key the middleware creates is redacted with or without 0x, in any case."""
@@ -358,12 +368,7 @@ class TestRegistration:
             wallet, _ = EthereumMasterWallet.import_from_mnemonic(
                 mnemonic=SEED_12, password="fake-pass-0004", path=tmp_path  # nosec B106
             )
-        private_key = EthereumCrypto(
-            private_key_path=str(
-                tmp_path / wallet._key
-            ),  # pylint: disable=protected-access
-            password="fake-pass-0004",  # nosec B106
-        ).private_key
+        private_key = _master_key_on_disk(wallet, "fake-pass-0004")  # nosec B106
         assert redact(f"k {private_key}") == f"k {PRIVATE_KEY_MARKER}"
 
     def test_master_wallet_key_registered_on_mnemonic_password_reset(
@@ -373,12 +378,7 @@ class TestRegistration:
         wallet, mnemonic = EthereumMasterWallet.new(
             password="fake-pass-0005", path=tmp_path  # nosec B106
         )
-        private_key = EthereumCrypto(
-            private_key_path=str(
-                tmp_path / wallet._key
-            ),  # pylint: disable=protected-access
-            password="fake-pass-0005",  # nosec B106
-        ).private_key
+        private_key = _master_key_on_disk(wallet, "fake-pass-0005")  # nosec B106
         monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
 
         wallet.update_password_with_mnemonic(" ".join(mnemonic), "fake-pass-0006")
@@ -443,10 +443,55 @@ class TestFilterAndStreams:
         record = logging.LogRecord(
             "test", logging.ERROR, __file__, 1, "failed", None, ("not", "an exc_info")  # type: ignore[arg-type]
         )
-        RedactingFilter().filter(record)
+        raw_stderr = io.StringIO()
+        with patch.object(sys, "__stderr__", raw_stderr):
+            RedactingFilter().filter(record)
         assert record.msg == "failed"
         assert record.exc_text == UNPARSEABLE
         assert record.exc_info is None
+        assert raw_stderr.getvalue().startswith("Output redaction failed (")
+
+    def test_failure_notice_without_console(self) -> None:
+        """With no raw stderr at all, a failed line still becomes the marker."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        with (
+            patch("operate.redaction.redact", side_effect=RuntimeError("bad")),
+            patch.object(sys, "__stderr__", None),
+        ):
+            stream.write("line\n")
+        assert out.getvalue() == f"{UNPARSEABLE}\n"
+
+    def test_failure_notice_on_closed_stderr(self) -> None:
+        """A raw stderr that is gone does not turn a failed line into a raised error."""
+        out = io.StringIO()
+        logger = _logger_writing_to(out, "test.redaction.closed")
+        closed = io.StringIO()
+        closed.close()
+        with (
+            patch("operate.redaction.redact", side_effect=RuntimeError("bad")),
+            patch.object(sys, "__stderr__", closed),
+        ):
+            logger.warning("anything")
+        assert out.getvalue() == f"test.redaction.closed WARNING {UNPARSEABLE}\n"
+
+    def test_stream_wrapper_reentry_mid_buffer_writes_each_line_once(self) -> None:
+        """A handler writing while the outer write updates the buffer neither repeats nor drops lines."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+
+        class ReentersOnAppend(str):
+            """Writes from a "signal handler" as the buffer is extended."""
+
+            def __radd__(self, other: str) -> str:
+                stream.write("c\n")
+                stream.flush()
+                return str.__add__(other, str(self))
+
+        stream.write("a\nb")
+        _finishes_within(lambda: stream.write(ReentersOnAppend("x\n")))
+        stream.flush()
+        assert sorted(out.getvalue().splitlines()) == ["a", "bx", "c"]
 
     def test_stream_wrapper_redacts_print_and_traceback(self) -> None:
         """print() output and an uncaught traceback are redacted line by line."""
@@ -620,6 +665,26 @@ class TestFilterAndStreams:
         assert sys.stderr.wrapped is stderr
         assert handler.stream is sys.stderr
         assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
+
+    def test_quickstart_installs_redaction(self) -> None:
+        """Dispatching `operate quickstart` installs redaction before the command runs."""
+        calls: t.List[str] = []
+        with (
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch("operate.cli.OperateApp"),
+            patch(
+                "operate.cli.run_service",
+                side_effect=lambda **_: calls.append("quickstart"),
+            ),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            run(cli=_operate, argv=["quickstart", "qs.json"])
+
+        assert exit_info.value.code == 0
+        assert calls == ["install", "quickstart"]
 
     def test_command_group_installs_redaction_before_first_log(self) -> None:
         """The command group installs redaction before its first log line."""

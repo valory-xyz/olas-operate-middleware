@@ -184,11 +184,10 @@ class TestRequestSummary:
                 "/api/account", content=b"{}", headers=headers
             )
         assert response.status_code == status
-        lines = [
+        (line,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("POST ")
         ]
-        assert lines == [lines[0]]
-        assert lines[0].startswith(f"POST {UNMATCHED_ROUTE} {status} ")
+        assert line.startswith(f"POST {UNMATCHED_ROUTE} {status} ")
 
     def test_kill_path_not_logged(
         self, client: TestClient, caplog: pytest.LogCaptureFixture

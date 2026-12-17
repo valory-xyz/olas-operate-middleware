@@ -2908,8 +2908,6 @@ class TestCliCommands:
 
     def test_daemon_runs_after_group_installs_redaction(self) -> None:
         """Dispatching `operate daemon` installs redaction before the launch token is read."""
-        import operate.cli as cli_module  # pylint: disable=import-outside-toplevel
-
         calls: list = []
 
         def read_launch(_: Any) -> Any:
@@ -2928,12 +2926,11 @@ class TestCliCommands:
                 "operate.cli.install_redaction",
                 side_effect=lambda: calls.append("install"),
             ),
-            pytest.raises(SystemExit),
+            pytest.raises(SystemExit) as exit_info,
         ):
-            run(
-                cli=cli_module._operate, argv=["daemon"]
-            )  # pylint: disable=protected-access
+            run(cli=cli._operate, argv=["daemon"])  # pylint: disable=protected-access
 
+        assert exit_info.value.code == 0
         assert calls == ["install", "launch"]
 
     def test_daemon_command_with_ssl(self) -> None:

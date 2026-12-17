@@ -59,6 +59,7 @@ _KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
 _BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
+# Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
 _SECRET_NAME = (
     rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
 )
@@ -81,7 +82,6 @@ def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     )
 
 
-# Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
 _SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE)
 
 
@@ -235,10 +235,14 @@ def _report_redaction_failure(error: Exception) -> None:
     if _redaction_failure_reported or sys.__stderr__ is None:
         return
     _redaction_failure_reported = True
-    sys.__stderr__.write(
-        f"Output redaction failed ({type(error).__name__}); "
-        f"affected output is written as {UNPARSEABLE}\n"
-    )
+    try:
+        sys.__stderr__.write(
+            f"Output redaction failed ({type(error).__name__}); "
+            f"affected output is written as {UNPARSEABLE}\n"
+        )
+    except (OSError, ValueError):
+        # A last-resort notice must never break the fallback that called it.
+        pass
 
 
 class RedactingFilter(logging.Filter):
@@ -278,6 +282,7 @@ class RedactingStream(io.TextIOBase):
         self._pending = ""
         # Reentrant: a signal handler can log while this thread is inside write().
         self._lock = threading.RLock()
+        self._writing = False
 
     @property
     def wrapped(self) -> t.TextIO:
@@ -296,11 +301,19 @@ class RedactingStream(io.TextIOBase):
     def write(self, text: str) -> int:
         """Buffer ``text`` and write out every completed line, redacted."""
         with self._lock:
-            self._pending += text
-            lines, newline, rest = self._pending.rpartition("\n")
-            if newline:
-                self._pending = rest
-                self._wrapped.write(_redact_or_unparseable(lines + newline))
+            if self._writing:
+                # Re-entered from a signal handler: write through, leaving the buffer to the outer call.
+                self._wrapped.write(_redact_or_unparseable(text))
+                return len(text)
+            self._writing = True
+            try:
+                self._pending += text
+                lines, newline, rest = self._pending.rpartition("\n")
+                if newline:
+                    self._pending = rest
+                    self._wrapped.write(_redact_or_unparseable(lines + newline))
+            finally:
+                self._writing = False
         return len(text)
 
     def flush(self) -> None:
@@ -308,7 +321,7 @@ class RedactingStream(io.TextIOBase):
         if self._wrapped.closed:
             return
         with self._lock:
-            if self._pending:
+            if self._pending and not self._writing:
                 self._wrapped.write(_redact_or_unparseable(self._pending))
                 self._pending = ""
         self._wrapped.flush()

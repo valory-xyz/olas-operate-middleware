@@ -246,7 +246,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - See `docs/api.md` for comprehensive API documentation
 
 **Redaction (`operate/redaction.py`)**
-- `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler, so all output passes `redact()`
+- `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler through `redact()`; child processes writing to the inherited descriptors are not covered
 - `register_held_value(value, kind)`: call it wherever a secret first becomes known, so it is redacted wherever it appears
 - The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 

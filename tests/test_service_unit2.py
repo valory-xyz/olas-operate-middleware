@@ -1924,18 +1924,6 @@ def update_template(service: Service, **overrides: t.Any) -> t.Dict[str, t.Any]:
 class TestServiceUpdate:
     """Tests for Service.update()."""
 
-    _CURRENT_PUBLIC_ID = _CURRENT_PUBLIC_ID
-
-    def _patch_update_deps(
-        self, service: Service, public_id: str = _CURRENT_PUBLIC_ID
-    ) -> t.Any:
-        return patch_update_deps(service, public_id)
-
-    def _base_template(
-        self, service: Service, **overrides: t.Any
-    ) -> t.Dict[str, t.Any]:
-        return update_template(service, **overrides)
-
     def test_update_raises_on_different_public_id(self, tmp_path: Path) -> None:
         """update() raises ValueError when public IDs differ and allow=False."""
         service = _make_service(tmp_path)
@@ -1945,9 +1933,7 @@ class TestServiceUpdate:
                 "operate.services.service.Service.get_service_public_id",
                 return_value="different/service:1.0.0",
             ),
-            patch.object(
-                service, "service_public_id", return_value=self._CURRENT_PUBLIC_ID
-            ),
+            patch.object(service, "service_public_id", return_value=_CURRENT_PUBLIC_ID),
             patch.object(service, "_ensure_package_exists"),
             patch("operate.services.service.IPFSTool"),
             patch("operate.services.service.ServiceHelper"),
@@ -1955,7 +1941,7 @@ class TestServiceUpdate:
         ):
             with pytest.raises(ValueError, match="different public id"):
                 service.update(
-                    self._base_template(service, hash="newHash123"),
+                    update_template(service, hash="newHash123"),
                     allow_different_service_public_id=False,
                 )
 
@@ -1970,9 +1956,7 @@ class TestServiceUpdate:
                 "operate.services.service.Service.get_service_public_id",
                 return_value="different/service:1.0.0",
             ),
-            patch.object(
-                service, "service_public_id", return_value=self._CURRENT_PUBLIC_ID
-            ),
+            patch.object(service, "service_public_id", return_value=_CURRENT_PUBLIC_ID),
             patch.object(service, "_ensure_package_exists"),
             patch.object(service, "store"),
             patch(
@@ -1984,7 +1968,7 @@ class TestServiceUpdate:
             patch("operate.services.service.shutil.move"),
         ):
             service.update(
-                self._base_template(service, hash="newHash123"),
+                update_template(service, hash="newHash123"),
                 allow_different_service_public_id=True,
             )
 
@@ -1996,9 +1980,9 @@ class TestServiceUpdate:
             "repository": {**_RELEASE["repository"], "version": "v0.44.0"},
         }
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(
-                self._base_template(
+                update_template(
                     service, hash="brandNewHash456", agent_release=new_release
                 )
             )
@@ -2010,8 +1994,8 @@ class TestServiceUpdate:
         service = _make_service(tmp_path)
         original_history_len = len(service.hash_history)
 
-        with self._patch_update_deps(service):
-            service.update(self._base_template(service, hash="brandNewHash456"))
+        with patch_update_deps(service):
+            service.update(update_template(service, hash="brandNewHash456"))
 
         assert len(service.hash_history) == original_history_len + 1
         assert "brandNewHash456" in service.hash_history.values()
@@ -2021,8 +2005,8 @@ class TestServiceUpdate:
         service = _make_service(tmp_path)
         original_history_len = len(service.hash_history)
 
-        with self._patch_update_deps(service):
-            service.update(self._base_template(service, hash=_HASH))
+        with patch_update_deps(service):
+            service.update(update_template(service, hash=_HASH))
 
         assert len(service.hash_history) == original_history_len
 
@@ -2038,7 +2022,7 @@ class TestServiceUpdate:
             }
         }
 
-        template = self._base_template(
+        template = update_template(
             service,
             env_variables={
                 "NEW_VAR": {
@@ -2050,7 +2034,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=True)
 
         assert "EXISTING" in service.env_variables
@@ -2070,7 +2054,7 @@ class TestServiceUpdate:
             }
         }
 
-        template = self._base_template(
+        template = update_template(
             service,
             env_variables={
                 "ONLY_NEW": {
@@ -2082,7 +2066,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=False)
 
         assert "EXISTING" not in service.env_variables
@@ -2093,7 +2077,7 @@ class TestServiceUpdate:
         service = _make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.token = 999
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "gnosis": {
@@ -2107,7 +2091,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template)
 
         assert service.chain_configs["gnosis"].chain_data.token == 999
@@ -2116,7 +2100,7 @@ class TestServiceUpdate:
         """update() adds full chain config for chains not in existing chain_configs."""
         service = _make_service(tmp_path)
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "base": {
@@ -2130,7 +2114,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template)
 
         assert "base" in service.chain_configs
@@ -2141,13 +2125,13 @@ class TestServiceUpdate:
         old_pkg_dir = service.path / service.package_path
 
         with (
-            self._patch_update_deps(service),
+            patch_update_deps(service),
             patch(
                 "operate.services.service.download_verified",
                 return_value=service.path / "new_pkg",
             ) as download,
         ):
-            service.update(self._base_template(service))
+            service.update(update_template(service))
 
         assert download.call_args.kwargs["replaces"] == old_pkg_dir
 
@@ -2160,7 +2144,7 @@ class TestServiceUpdate:
             "gnosis"
         ].chain_data.user_params.staking_program_id
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "gnosis": {
@@ -2174,7 +2158,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=True)
 
         # staking_program_id should be updated via partial merge
@@ -2195,7 +2179,7 @@ class TestServiceUpdate:
         chain_data.multisig = _MULTISIG_ADDR
         original_user_params = chain_data.user_params.json
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "gnosis": {
@@ -2205,7 +2189,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=partial_update)
 
         chain_config = service.chain_configs["gnosis"]
@@ -2227,14 +2211,14 @@ class TestServiceUpdate:
             "gnosis"
         ].chain_data.user_params.json
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "gnosis": {"rpc": "https://proxy.autonolas.tech/pearl/gnosis-rpc"}
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=True)
 
         chain_config = service.chain_configs["gnosis"]
@@ -2253,14 +2237,14 @@ class TestServiceUpdate:
         service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
         user_params = service.chain_configs["gnosis"].chain_data.user_params.json
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "gnosis": {**user_params, "staking_program_id": "updated_staking"}
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=partial_update)
 
         chain_config = service.chain_configs["gnosis"]
@@ -2277,9 +2261,9 @@ class TestServiceUpdate:
         service = _make_service(tmp_path)
         service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
 
-        template = self._base_template(service, configurations={"gnosis": {"rpc": rpc}})
+        template = update_template(service, configurations={"gnosis": {"rpc": rpc}})
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template, partial_update=True)
 
         assert (
@@ -2290,7 +2274,7 @@ class TestServiceUpdate:
         """update() gives a new chain the template's rpc."""
         service = _make_service(tmp_path)
 
-        template = self._base_template(
+        template = update_template(
             service,
             configurations={
                 "base": {
@@ -2304,7 +2288,7 @@ class TestServiceUpdate:
             },
         )
 
-        with self._patch_update_deps(service):
+        with patch_update_deps(service):
             service.update(template)
 
         assert (
