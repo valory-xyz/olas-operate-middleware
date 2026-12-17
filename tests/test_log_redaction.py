@@ -102,7 +102,7 @@ def isolated_output(
         root.handlers = saved_handlers
 
 
-def _finishes_within(action: t.Callable[[], None], seconds: float = 5) -> None:
+def _finishes_within(action: t.Callable[[], object], seconds: float = 5) -> None:
     """Run ``action`` on a thread; a deadlock fails the test instead of hanging it."""
     worker = threading.Thread(target=action, daemon=True)
     worker.start()
