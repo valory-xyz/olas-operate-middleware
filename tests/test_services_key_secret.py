@@ -346,8 +346,10 @@ def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(
     for key_copy, (left, failed) in zip(
         _planted_key_copies(path), zip(calls[::2], calls[1::2])
     ):
-        assert str(key_copy) in left.args[0] and "left it on disk" in left.args[0]
-        assert str(key_copy) in failed.args[0] and failed.kwargs["exc_info"]
+        assert str(key_copy) in left.args[0]
+        assert "left it on disk" in left.args[0]
+        assert str(key_copy) in failed.args[0]
+        assert failed.kwargs["exc_info"]
 
 
 def test_key_copy_the_secure_delete_fails_on_is_removed(tmp_path: Path) -> None:
