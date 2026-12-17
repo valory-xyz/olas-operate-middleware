@@ -429,6 +429,46 @@ def test_key_copies_under_a_symlinked_build_folder_are_left(tmp_path: Path) -> N
     assert (elsewhere / "agent" / KEY_COPY).read_bytes() == SYMLINK_TARGET
 
 
+@pytest.mark.parametrize("linked", [0, 1, 2], ids=["keys_json", "built", "agent"])
+def test_key_copy_behind_a_junction_is_left_and_its_target_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: int
+) -> None:
+    """A key copy reached through a Windows reparse point, such as an NTFS junction, is left with its bytes; the others are removed."""
+    path = _service_folder(tmp_path, None)
+    junction = (path, path / DEPLOYMENT_DIR, path / DEPLOYMENT_DIR / "agent")[linked]
+    for key_copy in _planted_key_copies(path):
+        key_copy.write_bytes(SYMLINK_TARGET)
+    lstat = Path.lstat
+
+    def _lstat(self: Path) -> t.Any:
+        if self == junction:
+            return MagicMock(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+
+    with patch("operate.services.service.logger") as logger:
+        remove_key_copies(path)
+
+    behind = [p for p in _planted_key_copies(path) if junction in (p, *p.parents)]
+    assert all(p.read_bytes() == SYMLINK_TARGET for p in behind)
+    assert set(_key_copies(path)) == set(behind)
+    assert logger.warning.call_count == len(behind)
+    assert all(str(junction) in c.args[0] for c in logger.warning.call_args_list)
+
+
+def test_missing_key_copies_are_not_reported(tmp_path: Path) -> None:
+    """A service folder without key copies is swept without a warning or an error."""
+    path = tmp_path / f"{SERVICE_CONFIG_PREFIX}service"
+    path.mkdir()
+
+    with patch("operate.services.service.logger") as logger:
+        remove_key_copies(path)
+
+    logger.warning.assert_not_called()
+    logger.error.assert_not_called()
+
+
 @pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
 def test_key_copies_under_a_symlinked_operate_home_are_removed(
     tmp_path: Path,

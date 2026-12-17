@@ -26,6 +26,7 @@ import pickle  # nosec
 import platform
 import re
 import shutil
+import stat
 import subprocess  # nosec
 import sys
 import tempfile
@@ -464,10 +465,21 @@ def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
     )
 
 
-def _symlink_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
-    """The first symlink among ``path`` and its folders up to and including ``service_path``, if any."""
+def _is_link(path: Path) -> bool:
+    """Whether ``path`` is a symlink or, on Windows, any other reparse point, such as an NTFS directory junction."""
+    if path.is_symlink():
+        return True
+    try:
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    except OSError:
+        return False  # Nothing there; is_symlink raises on any other error.
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _link_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
+    """The first link among ``path`` and its folders up to and including ``service_path``, if any."""
     for part in (path, *path.parents):
-        if part.is_symlink():
+        if _is_link(part):
             return part
         if part == service_path:
             break
@@ -475,12 +487,12 @@ def _symlink_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
 
 
 def remove_key_copies(service_path: Path) -> None:
-    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink is left alone, so its target is never overwritten."""
+    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink or junction is left alone, so its target is never overwritten."""
     for key_copy in key_copy_paths(service_path):
-        link = _symlink_on_the_way(key_copy, service_path)
+        link = _link_on_the_way(key_copy, service_path)
         if link is not None:
             logger.warning(
-                f"Not removing the agent key copy at {key_copy}: {link} is a symlink."
+                f"Not removing the agent key copy at {key_copy}: {link} is a symlink or junction."
             )
             continue
         delete_key_file(key_copy, logger)
