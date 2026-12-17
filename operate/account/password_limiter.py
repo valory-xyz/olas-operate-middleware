@@ -17,10 +17,11 @@
 #
 # ------------------------------------------------------------------------------
 
-"""One limiter for every user-facing account password check."""
+"""One limiter for every HTTP route that checks the account password."""
 
 import asyncio
 import functools
+import logging
 import math
 import time
 import typing as t
@@ -29,6 +30,8 @@ from enum import Enum
 from operate.account.user import UserAccount
 
 _T = t.TypeVar("_T")
+
+logger = logging.getLogger(__name__)
 
 
 async def _in_pool(fn: t.Callable[[], _T]) -> _T:
@@ -104,8 +107,18 @@ class PasswordLimiter:
             self._failures += 1
             if self._failures >= self.LOCK_AFTER:
                 self._locked = True
+                logger.warning(
+                    "Password checks locked after %d wrong passwords; restart or "
+                    "reset with the seed phrase to clear.",
+                    self._failures,
+                )
             elif self._failures >= self.SLOW_AFTER:
                 self._next_allowed_at = self._clock() + self.WAIT_SECONDS
+                logger.info(
+                    "Password checks slowed after %d wrong passwords; next try in %d seconds.",
+                    self._failures,
+                    self.WAIT_SECONDS,
+                )
             self._raise_if_refused()
             return False
 

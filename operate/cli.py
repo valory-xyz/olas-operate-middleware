@@ -328,7 +328,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
     @property
     def password_limiter(self) -> PasswordLimiter:
-        """The limiter every user-facing password check goes through."""
+        """The limiter every HTTP route that checks the account password goes through."""
         return self._password_limiter
 
     @property
