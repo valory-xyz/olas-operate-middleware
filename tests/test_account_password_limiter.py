@@ -20,6 +20,7 @@
 """Tests for the account password limiter."""
 
 import asyncio
+import logging
 import threading
 import typing as t
 from unittest.mock import MagicMock
@@ -168,6 +169,24 @@ def test_lock_after_failure_locks() -> None:
     asyncio.run(_run())
 
 
+def test_wait_and_lock_are_logged_without_the_password(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Starting a wait and locking are logged with the count, never the password."""
+    limiter, clock = _limiter(_account())
+
+    with caplog.at_level(logging.INFO, logger="operate.account.password_limiter"):
+        asyncio.run(_fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER))
+
+    slowed = [r for r in caplog.records if r.levelno == logging.INFO]
+    locked = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(slowed) == PasswordLimiter.LOCK_AFTER - PasswordLimiter.SLOW_AFTER
+    assert f"after {PasswordLimiter.SLOW_AFTER} wrong" in slowed[0].getMessage()
+    assert len(locked) == 1
+    assert f"after {PasswordLimiter.LOCK_AFTER} wrong" in locked[0].getMessage()
+    assert all(WRONG_PASSWORD not in r.getMessage() for r in caplog.records)
+
+
 def test_reset_clears_the_lock() -> None:
     """Reset lifts the lock and clears the count."""
     account = _account()
@@ -242,6 +261,13 @@ def test_on_valid_runs_before_any_other_check() -> None:
     release = threading.Event()
     order: t.List[str] = []
 
+    def _is_valid(password: str) -> bool:
+        if account.is_valid.call_count == 2:
+            order.append("other")
+        return password == CORRECT_PASSWORD
+
+    account.is_valid.side_effect = _is_valid
+
     def _change() -> None:
         changing.set()
         release.wait(timeout=5)
@@ -260,7 +286,6 @@ def test_on_valid_runs_before_any_other_check() -> None:
         release.set()
         assert await change is True
         assert await other is True
-        order.append("other")
 
     asyncio.run(_run())
     assert order == ["change", "other"]
