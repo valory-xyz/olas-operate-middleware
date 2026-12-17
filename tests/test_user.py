@@ -83,6 +83,30 @@ class TestUserAccount:
         ph = argon2.PasswordHasher()
         assert ph.verify(account.password_hash, password)
 
+    def test_update_with_wrong_old_password_raises(self, tmp_path: Path) -> None:
+        """Test that update() raises ValueError when old password is wrong."""
+        password = "testpassword123"  # nosec B105
+        account = UserAccount.new(password=password, path=tmp_path / "user.json")
+
+        with pytest.raises(ValueError, match="Old password is not valid"):
+            account.update(
+                old_password="wrong_password", new_password="newpassword456"
+            )  # nosec B106
+
+    def test_update_with_correct_old_password(self, tmp_path: Path) -> None:
+        """Test that update() succeeds with correct old password."""
+        password = "testpassword123"  # nosec B105
+        new_password = "newpassword456"  # nosec B105
+        account_path = tmp_path / "user.json"
+        account = UserAccount.new(password=password, path=account_path)
+
+        account.update(old_password=password, new_password=new_password)
+
+        # New password should be valid
+        assert account.is_valid(password=new_password)
+        # Old password should no longer be valid
+        assert not account.is_valid(password=password)
+
     def test_force_update_changes_password(self, tmp_path: Path) -> None:
         """Test that force_update() changes the password without requiring the old one."""
         password = "initial_password"  # nosec B105

@@ -92,6 +92,13 @@ class UserAccount(LocalResource):
                 exc_info=True,
             )
 
+    def update(self, old_password: str, new_password: str) -> None:
+        """Update current password."""
+        if not self.is_valid(password=old_password):
+            raise ValueError("Old password is not valid")
+        self.password_hash = argon2id(password=new_password)
+        self.store()
+
     def force_update(self, new_password: str) -> None:
         """Force update current password."""
         self.password_hash = argon2id(password=new_password)
