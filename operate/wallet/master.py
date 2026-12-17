@@ -21,6 +21,7 @@
 
 import enum
 import json
+import os
 import traceback
 import typing as t
 from dataclasses import dataclass, field
@@ -263,6 +264,10 @@ class MasterWallet(LocalResource):
 
     def decrypt_mnemonic(self, password: str) -> t.Optional[t.List[str]]:
         """Retrieve the mnemonic"""
+        raise NotImplementedError()
+
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt the mnemonic file with the current password hasher's cost."""
         raise NotImplementedError()
 
     def create_safe(
@@ -1145,6 +1150,41 @@ class EthereumMasterWallet(
         self._reencrypt_mnemonic(old_password=old_password, new_password=new_password)
         self.password = new_password
 
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt the mnemonic file with the current password hasher's cost.
+
+        The new file is written aside and must decrypt to the same phrase
+        before it replaces the old one; any failure keeps the old file and is
+        only logged, so a login is never refused because of it.
+        """
+        if not self.mnemonic_path.exists():
+            return
+        upgraded_path = self.mnemonic_path.with_name(
+            f"{self.mnemonic_path.name}.upgrade.tmp"
+        )
+        try:
+            current = EncryptedData.load(self.mnemonic_path)
+            if current.uses_current_params():
+                return
+            plaintext = current.decrypt(password)
+            upgraded = EncryptedData.new(
+                path=upgraded_path, password=password, plaintext_bytes=plaintext
+            )
+            upgraded_path.write_text(
+                json.dumps(upgraded.json, indent=2), encoding="utf-8"
+            )
+            if EncryptedData.load(upgraded_path).decrypt(password) != plaintext:
+                raise ValueError("The re-encrypted mnemonic does not match.")
+            os.replace(upgraded_path, self.mnemonic_path)
+        except Exception:  # pylint: disable=broad-except
+            logger.error(
+                "Could not re-encrypt the mnemonic at %s; keeping the old file.",
+                self.mnemonic_path,
+                exc_info=True,
+            )
+        finally:
+            upgraded_path.unlink(missing_ok=True)
+
     def _reencrypt_mnemonic(self, *, old_password: str, new_password: str) -> None:
         """Re-encrypt the on-disk mnemonic blob with ``new_password``.
 
@@ -1930,6 +1970,11 @@ class MasterWalletManager:
                 return False
 
         return True
+
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt every wallet's mnemonic file with the current password hasher's cost."""
+        for wallet in self:
+            wallet.upgrade_mnemonic_encryption(password)
 
     def update_password(self, new_password: str) -> None:
         """Updates password of manager and wallets."""
