@@ -110,9 +110,9 @@ class PasswordLimiter:
             return False
 
     async def run_exclusive(self, change: t.Callable[[], None]) -> None:
-        """Run ``change`` before any other check can start; the count is left as it was."""
+        """Run ``change`` on the event loop once no check or change holds the lock, so no other request runs meanwhile; the count is left as it was."""
         async with self._lock:
-            await _in_pool(change)
+            change()
 
     async def run_then_reset(self, change: t.Callable[[], None]) -> None:
         """Run ``change`` before any other check can start, then clear the count."""

@@ -340,13 +340,17 @@ def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(
     ):
         remove_key_copies(path)
 
-    logged = [c.args[0] for c in logger.error.call_args_list]
-    assert len(logged) == 3
-    assert all(str(p) in m for p, m in zip(_planted_key_copies(path), logged))
-    assert all(c.kwargs["exc_info"] for c in logger.error.call_args_list)
+    calls = logger.error.call_args_list
+    # Per copy: the secure delete that left it, then the plain delete that failed with its cause.
+    assert len(calls) == 6
+    for key_copy, (left, failed) in zip(
+        _planted_key_copies(path), zip(calls[::2], calls[1::2])
+    ):
+        assert str(key_copy) in left.args[0] and "left it on disk" in left.args[0]
+        assert str(key_copy) in failed.args[0] and failed.kwargs["exc_info"]
 
 
-def test_key_copy_left_by_secure_delete_is_removed(tmp_path: Path) -> None:
+def test_key_copy_the_secure_delete_fails_on_is_removed(tmp_path: Path) -> None:
     """When the secure delete fails, it is logged and the copy is still removed."""
     path = _service_folder(tmp_path, None)
 
@@ -421,6 +425,23 @@ def test_key_copies_under_a_symlinked_build_folder_are_left(tmp_path: Path) -> N
     assert not (path / DEFAULT_KEYS_FILE).exists()
     assert (elsewhere / KEY_COPY).read_bytes() == SYMLINK_TARGET
     assert (elsewhere / "agent" / KEY_COPY).read_bytes() == SYMLINK_TARGET
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
+def test_key_copies_under_a_symlinked_operate_home_are_removed(
+    tmp_path: Path,
+) -> None:
+    """A symlink above the service folder, such as a linked home, does not stop the sweep."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "linked").symlink_to(real)
+    path = _service_folder(tmp_path / "linked", None)
+
+    with patch("operate.services.service.logger") as logger:
+        remove_key_copies(path)
+
+    assert not _key_copies(path)
+    logger.warning.assert_not_called()
 
 
 def test_startup_removes_key_copies_after_stopping_services() -> None:
@@ -502,3 +523,16 @@ def test_build_key_copy_is_readable_only_by_owner(tmp_path: Path) -> None:
 
     mode = stat.S_IMODE((tmp_path / KEY_COPY).stat().st_mode)
     assert mode == 0o600
+
+
+def test_build_writes_the_key_file_the_sweep_removes(tmp_path: Path) -> None:
+    """The key file is written under the name the sweep removes, whatever ledger the key names."""
+    generator = HostDeploymentGenerator.__new__(HostDeploymentGenerator)
+    generator.build_dir = tmp_path
+    generator.service_builder = MagicMock(
+        keys=[{"private_key": "keystore", "ledger": "cosmos"}], multiledger=False
+    )
+
+    generator.populate_private_keys()
+
+    assert [p.name for p in tmp_path.iterdir()] == [KEY_COPY]

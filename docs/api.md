@@ -42,7 +42,7 @@ Every route that checks the account password goes through one limiter: `POST /ap
 - 20 wrong passwords lock every password check until the middleware restarts or `PUT /api/account` with `mnemonic` succeeds
 - A correct password clears the count
 - A try during the wait, or while locked, is refused without checking the password and is not counted
-- `POST /api/wallet/recovery/complete` sets the new password while no password check can run, but leaves the count, the wait and the lock as they were
+- `POST /api/wallet/recovery/complete` waits for any password check or change under way before it sets the new password, and leaves the count, the wait and the lock as they were
 
 The count is held in memory only. A refused try, and the wrong password that starts a wait or the lock, answer:
 

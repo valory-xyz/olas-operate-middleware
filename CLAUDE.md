@@ -259,7 +259,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 
 **Account Management (`operate/account/`)**
 - `user.py`: Password-based authentication via Argon2, with `PASSWORD_HASHER` (`operate/constants.py`), which also derives the seed phrase file's key
-- `password_limiter.py`: `PasswordLimiter`, held by `OperateApp`; every HTTP route that checks the account password goes through it, and a password change, a seed phrase reset and completing wallet recovery each run under its lock; only a successful seed phrase reset clears its count (429 contract in `docs/api.md#password-attempt-limit`)
+- `password_limiter.py`: `PasswordLimiter`, held by `OperateApp`; every HTTP route that checks the account password goes through it, and a password change, a seed phrase reset and completing wallet recovery each run under its lock; a correct password or a seed phrase reset clears its count, completing wallet recovery does not (429 contract in `docs/api.md#password-attempt-limit`)
 
 ### Key Design Patterns
 

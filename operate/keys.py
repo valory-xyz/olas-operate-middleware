@@ -32,7 +32,7 @@ from web3 import Web3
 
 from operate.operate_types import LedgerType
 from operate.resource import LocalResource
-from operate.utils import secure_delete
+from operate.utils import delete_key_file
 
 
 @dataclass
@@ -97,7 +97,7 @@ class KeysManager:
             os.chmod(temp_file_name, 0o600)
             return EthereumCrypto(private_key_path=temp_file_name, password=password)
         finally:
-            secure_delete(Path(temp_file_name), self.logger)
+            delete_key_file(Path(temp_file_name), self.logger)
 
     def get(self, key: str) -> Key:
         """Get key object."""

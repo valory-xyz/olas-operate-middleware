@@ -2007,14 +2007,7 @@ class TestWriteKeySecretToStdin:
     def test_embedded_newline_key_secret_delivered_verbatim(
         self, tmp_path: Path
     ) -> None:
-        r"""Any key secret content is written as-is plus one terminator.
-
-        The agent reads stdin until EOF, docker-style, stripping exactly one
-        trailing newline — so an embedded "\n" must reach the pipe untouched
-        rather than being rejected or mangled here. Pins the writer against
-        regressing to line-based delivery, which would truncate the key secret
-        and lock the agent out of its keystore.
-        """
+        """An embedded newline reaches the pipe untouched, plus one terminator, since the agent reads stdin to EOF."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         runner._write_key_secret_to_stdin(

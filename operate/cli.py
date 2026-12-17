@@ -2743,7 +2743,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         raise_if_inconsistent_owners = data.get("require_consistent_owners", True)
 
         try:
-            # Replaces the account password, so no password check may run meanwhile.
+            # Replaces the account password, so it waits for any password check or change under way.
             await operate.password_limiter.run_exclusive(
                 functools.partial(
                     operate.wallet_recovery_manager.complete_recovery,

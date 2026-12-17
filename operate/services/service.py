@@ -128,9 +128,9 @@ from operate.services.deployment_runner import run_host_deployment, stop_host_de
 from operate.services.service_allowlist import check_env_names
 from operate.services.utils import tendermint
 from operate.utils import (
+    delete_key_file,
     iter_lines_backwards,
     secure_copy_private_key,
-    secure_delete,
     unrecoverable_delete,
 )
 from operate.utils.gnosis import get_asset_balance
@@ -143,6 +143,8 @@ ALL_PARTICIPANTS = "all_participants"
 CONSENSUS_THRESHOLD = "consensus_threshold"
 SERVICE_CONFIG_VERSION = 9
 SERVICE_CONFIG_PREFIX = "sc-"
+# The agent key file a host build writes; host deployments run on the default ledger.
+KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
 
 NON_EXISTENT_MULTISIG = None
 NON_EXISTENT_TOKEN = -1
@@ -452,9 +454,6 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         return self
 
 
-KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
-
-
 def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
     """The keys JSON, the built key file and the agent's copy of it that a host build writes in a service folder."""
     build = service_path / DEPLOYMENT_DIR
@@ -484,7 +483,7 @@ def remove_key_copies(service_path: Path) -> None:
                 f"Not removing the agent key copy at {key_copy}: {link} is a symlink."
             )
             continue
-        secure_delete(key_copy, logger)
+        delete_key_file(key_copy, logger)
 
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
@@ -867,7 +866,7 @@ class Deployment(LocalResource):
                 shutil.rmtree(build)
             raise e
         finally:
-            secure_delete(keys_file, logger)
+            delete_key_file(keys_file, logger)
 
         self.status = DeploymentStatus.BUILT
         self.store()

@@ -338,6 +338,18 @@ def test_refusal_rejects_impossible_states(
         TooManyAttempts(state=state, retry_after=retry_after)
 
 
+@pytest.mark.parametrize(
+    ("state", "retry_after"),
+    [(PasswordState.SLOWED, 1), (PasswordState.LOCKED, None)],
+)
+def test_refusal_accepts_a_wait_of_one_second_and_the_lock(
+    state: PasswordState, retry_after: t.Optional[int]
+) -> None:
+    """The shortest wait a refusal can carry is one second."""
+    refusal = TooManyAttempts(state=state, retry_after=retry_after)
+    assert (refusal.state, refusal.retry_after) == (state, retry_after)
+
+
 def test_run_then_reset_runs_before_any_other_check() -> None:
     """A check started during the work waits for it, without checking the password meanwhile."""
     account = _account()
@@ -404,31 +416,37 @@ def test_missing_account_is_a_wrong_password() -> None:
     asyncio.run(_run())
 
 
-def test_run_exclusive_runs_before_any_other_check_and_keeps_the_count() -> None:
-    """Work run exclusively holds off other checks, and leaves the lock and the count as they were."""
+def test_run_exclusive_waits_for_a_change_and_keeps_the_count() -> None:
+    """Work run exclusively waits for a change under way, and leaves the lock and the count as they were."""
     account = _account()
     limiter, clock = _limiter(account)
     changing = threading.Event()
     release = threading.Event()
+    order: t.List[str] = []
 
     def _change() -> None:
         changing.set()
         release.wait(timeout=5)
+        order.append("change")
 
     async def _run() -> None:
+        change = asyncio.ensure_future(
+            limiter.check(CORRECT_PASSWORD, on_valid=_change)
+        )
+        while not changing.is_set():
+            await asyncio.sleep(0.001)
+        exclusive = asyncio.ensure_future(
+            limiter.run_exclusive(lambda: order.append("exclusive"))
+        )
+        await asyncio.sleep(0.01)
+        assert not exclusive.done()
+        release.set()
+        await change
+        await exclusive
+
         await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER)
         await limiter.run_exclusive(lambda: None)
         assert limiter.status() == (PasswordState.LOCKED, None)
 
-        limiter.reset()
-        change = asyncio.ensure_future(limiter.run_exclusive(_change))
-        while not changing.is_set():
-            await asyncio.sleep(0.001)
-        other = asyncio.ensure_future(limiter.check(CORRECT_PASSWORD))
-        await asyncio.sleep(0.01)
-        assert not other.done()
-        release.set()
-        await change
-        assert await other is True
-
     asyncio.run(_run())
+    assert order == ["change", "exclusive"]

@@ -193,17 +193,21 @@ def unrecoverable_delete(file_path: Path, passes: int = 3) -> None:
         print(f"Error during secure deletion of '{file_path}': {e}")
 
 
-def secure_delete(path: Path, log: logging.Logger) -> None:
-    """Delete a private-key file unrecoverably, falling back to a plain delete; logs why it stays on disk."""
+def delete_key_file(path: Path, log: logging.Logger) -> None:
+    """Delete a private-key file, unrecoverably if possible, else with a plain delete; logs each step that falls short."""
     try:
         unrecoverable_delete(path)
+        if not path.exists():
+            return
+        # unrecoverable_delete reports its own failures only on stdout.
+        log.error(
+            f"Secure delete of {path} left it on disk; falling back to a plain delete."
+        )
     except (OSError, ValueError):
         log.error(
             f"Secure delete of {path} failed; falling back to a plain delete.",
             exc_info=True,
         )
-    if not path.exists():
-        return
     try:
         os.remove(path)
     except OSError:
