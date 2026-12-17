@@ -245,11 +245,25 @@ def test_account_password_is_removed_from_the_environment(
     assert "OPERATE_USER_PASSWORD" not in os.environ
 
 
+def _planted_key_copies(path: Path) -> t.Tuple[Path, Path, Path]:
+    """Where builds have left key copies in a service folder, written out here so the sweep cannot move with them."""
+    return (
+        path / DEFAULT_KEYS_FILE,
+        path / DEPLOYMENT_DIR / KEY_COPY,
+        path / DEPLOYMENT_DIR / "agent" / KEY_COPY,
+    )
+
+
+def test_sweep_and_build_agree_on_key_copy_paths(tmp_path: Path) -> None:
+    """The paths the build writes and the sweep removes are the ones builds have always used."""
+    assert key_copy_paths(tmp_path) == _planted_key_copies(tmp_path)
+
+
 def _service_folder(root: Path, status: t.Optional[DeploymentStatus]) -> Path:
     """A service folder holding every key copy, with a deployment at ``status`` (none if ``None``)."""
     path = root / f"{SERVICE_CONFIG_PREFIX}service"
     (path / DEPLOYMENT_DIR / "agent").mkdir(parents=True)
-    for key_copy in key_copy_paths(path):
+    for key_copy in _planted_key_copies(path):
         key_copy.write_text("keystore encrypted with the account password")
     if status is not None:
         Deployment(
@@ -259,7 +273,7 @@ def _service_folder(root: Path, status: t.Optional[DeploymentStatus]) -> Path:
 
 
 def _key_copies(path: Path) -> t.List[Path]:
-    return [p for p in key_copy_paths(path) if p.exists()]
+    return [p for p in _planted_key_copies(path) if p.exists()]
 
 
 RUNNING = {
@@ -316,9 +330,9 @@ def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(
     path = _service_folder(tmp_path, None)
 
     with (
-        patch("operate.services.service.unrecoverable_delete"),
+        patch("operate.utils.unrecoverable_delete"),
         patch(
-            "operate.services.service.os.remove",
+            "operate.utils.os.remove",
             side_effect=PermissionError("locked"),
         ),
         patch("operate.services.service.logger") as logger,
@@ -327,7 +341,7 @@ def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(
 
     logged = [c.args[0] for c in logger.error.call_args_list]
     assert len(logged) == 3
-    assert all(str(p) in m for p, m in zip(key_copy_paths(path), logged))
+    assert all(str(p) in m for p, m in zip(_planted_key_copies(path), logged))
     assert all(c.kwargs["exc_info"] for c in logger.error.call_args_list)
 
 
@@ -337,7 +351,7 @@ def test_key_copy_left_by_secure_delete_is_removed(tmp_path: Path) -> None:
 
     with (
         patch(
-            "operate.services.service.unrecoverable_delete",
+            "operate.utils.unrecoverable_delete",
             side_effect=ValueError("not a file"),
         ),
         patch("operate.services.service.logger") as logger,
@@ -346,6 +360,66 @@ def test_key_copy_left_by_secure_delete_is_removed(tmp_path: Path) -> None:
 
     assert not _key_copies(path)
     assert logger.error.call_count == 3
+
+
+SYMLINK_TARGET = b"a key file the sweep must not touch"
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
+def test_sweep_skips_a_symlinked_service_folder(tmp_path: Path) -> None:
+    """A service folder that is a symlink is skipped and logged; the key copies it points at keep their bytes."""
+    elsewhere = _service_folder(tmp_path / "elsewhere", None)
+    for key_copy in _planted_key_copies(elsewhere):
+        key_copy.write_bytes(SYMLINK_TARGET)
+    services = tmp_path / "services"
+    services.mkdir()
+    (services / f"{SERVICE_CONFIG_PREFIX}linked").symlink_to(elsewhere)
+
+    logger = _sweep(services)
+
+    assert all(p.read_bytes() == SYMLINK_TARGET for p in _planted_key_copies(elsewhere))
+    logger.warning.assert_called_once()
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
+@pytest.mark.parametrize("linked", [0, 1, 2], ids=["keys_json", "built", "agent"])
+def test_symlinked_key_copy_is_left_and_its_target_kept(
+    tmp_path: Path, linked: int
+) -> None:
+    """A key copy that is a symlink is not removed, its target keeps its bytes, and the others are removed."""
+    path = _service_folder(tmp_path, None)
+    target = tmp_path / "real_key_file"
+    target.write_bytes(SYMLINK_TARGET)
+    link = _planted_key_copies(path)[linked]
+    link.unlink()
+    link.symlink_to(target)
+
+    with patch("operate.services.service.logger") as logger:
+        remove_key_copies(path)
+
+    assert target.read_bytes() == SYMLINK_TARGET
+    assert link.is_symlink()
+    assert _key_copies(path) == [link]
+    logger.warning.assert_called_once()
+    assert str(link) in logger.warning.call_args.args[0]
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="symlinks need privileges")
+def test_key_copies_under_a_symlinked_build_folder_are_left(tmp_path: Path) -> None:
+    """Key copies reached through a symlinked build folder are left with their bytes."""
+    path = _service_folder(tmp_path, None)
+    elsewhere = tmp_path / "elsewhere"
+    (path / DEPLOYMENT_DIR).rename(elsewhere)
+    (path / DEPLOYMENT_DIR).symlink_to(elsewhere)
+    for key_copy in _planted_key_copies(path)[1:]:
+        key_copy.write_bytes(SYMLINK_TARGET)
+
+    with patch("operate.services.service.logger"):
+        remove_key_copies(path)
+
+    assert not (path / DEFAULT_KEYS_FILE).exists()
+    assert (elsewhere / KEY_COPY).read_bytes() == SYMLINK_TARGET
+    assert (elsewhere / "agent" / KEY_COPY).read_bytes() == SYMLINK_TARGET
 
 
 def test_startup_removes_key_copies_after_stopping_services() -> None:

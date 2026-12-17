@@ -42,7 +42,6 @@ from pathlib import Path
 import requests
 from aea.configurations.constants import (
     DEFAULT_LEDGER,
-    LEDGER,
     PRIVATE_KEY,
     PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
@@ -131,6 +130,7 @@ from operate.services.utils import tendermint
 from operate.utils import (
     iter_lines_backwards,
     secure_copy_private_key,
+    secure_delete,
     unrecoverable_delete,
 )
 from operate.utils.gnosis import get_asset_balance
@@ -436,8 +436,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         # TODO: Add multiagent support
         kp, *_ = t.cast(t.List[t.Dict[str, str]], self.service_builder.keys)
         key = kp[PRIVATE_KEY]
-        ledger = kp.get(LEDGER, DEFAULT_LEDGER)
-        keys_file = self.build_dir / PRIVATE_KEY_PATH_SCHEMA.format(ledger)
+        keys_file = self.build_dir / KEY_COPY_FILE
         keys_file.write_text(key, encoding=DEFAULT_ENCODING)
         os.chmod(keys_file, 0o600)
 
@@ -453,37 +452,39 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         return self
 
 
+KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
+
+
 def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
     """The keys JSON, the built key file and the agent's copy of it that a host build writes in a service folder."""
     build = service_path / DEPLOYMENT_DIR
-    key_file = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
     return (
         service_path / DEFAULT_KEYS_FILE,
-        build / key_file,
-        build / "agent" / key_file,
+        build / KEY_COPY_FILE,
+        build / "agent" / KEY_COPY_FILE,
     )
 
 
-def _remove_key_copy(path: Path) -> None:
-    """Delete an agent key copy unrecoverably, falling back to a plain delete; logs why one stays on disk."""
-    try:
-        unrecoverable_delete(path)
-    except (OSError, ValueError):
-        logger.error(
-            f"Secure delete of the agent key copy at {path} failed.", exc_info=True
-        )
-    if not path.exists():
-        return
-    try:
-        os.remove(path)
-    except OSError:
-        logger.error(f"Could not remove the agent key copy at {path}.", exc_info=True)
+def _symlink_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
+    """The first symlink among ``path`` and its folders up to and including ``service_path``, if any."""
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            return part
+        if part == service_path:
+            break
+    return None
 
 
 def remove_key_copies(service_path: Path) -> None:
-    """Remove the agent key copies a host build leaves in a service folder."""
+    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink is left alone, so its target is never overwritten."""
     for key_copy in key_copy_paths(service_path):
-        _remove_key_copy(key_copy)
+        link = _symlink_on_the_way(key_copy, service_path)
+        if link is not None:
+            logger.warning(
+                f"Not removing the agent key copy at {key_copy}: {link} is a symlink."
+            )
+            continue
+        secure_delete(key_copy, logger)
 
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
@@ -866,7 +867,7 @@ class Deployment(LocalResource):
                 shutil.rmtree(build)
             raise e
         finally:
-            _remove_key_copy(keys_file)
+            secure_delete(keys_file, logger)
 
         self.status = DeploymentStatus.BUILT
         self.store()

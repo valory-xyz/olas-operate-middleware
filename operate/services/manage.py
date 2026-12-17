@@ -2860,9 +2860,14 @@ class ServiceManager:
         return deployment
 
     def remove_key_copies_of_stopped_services(self) -> None:
-        """Remove the agent key copies in every service folder, loadable or not, whose deployment is not running."""
+        """Remove the agent key copies in every service folder, loadable or not, whose deployment is not running; a symlinked folder is skipped."""
         for service_config_id in self.get_all_service_ids():
             path = self.path / service_config_id
+            if path.is_symlink():
+                self.logger.warning(
+                    f"Not removing key copies from {path}: it is a symlink."
+                )
+                continue
             try:
                 running = (
                     Deployment.load(path=path).status in _RUNNING_DEPLOYMENT_STATUSES

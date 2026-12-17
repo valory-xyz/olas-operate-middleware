@@ -193,6 +193,26 @@ def unrecoverable_delete(file_path: Path, passes: int = 3) -> None:
         print(f"Error during secure deletion of '{file_path}': {e}")
 
 
+def secure_delete(path: Path, log: logging.Logger) -> None:
+    """Delete a private-key file unrecoverably, falling back to a plain delete; logs why it stays on disk."""
+    try:
+        unrecoverable_delete(path)
+    except (OSError, ValueError):
+        log.error(
+            f"Secure delete of {path} failed; falling back to a plain delete.",
+            exc_info=True,
+        )
+    if not path.exists():
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        log.error(
+            f"Could not remove {path}; private key material may remain on disk.",
+            exc_info=True,
+        )
+
+
 def iter_lines_backwards(file: t.BinaryIO, block_size: int) -> t.Iterator[bytes]:
     """Yield the lines of a binary file, last line first, one block read at a time."""
     position = file.seek(0, os.SEEK_END)
