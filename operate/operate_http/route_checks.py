@@ -105,11 +105,12 @@ async def _password_in_body(request: Request) -> None:
         data = None
     password = data.get("password") if isinstance(data, dict) else None
     operate = _operate(request)
-    account = operate.user_account
     if (
         not isinstance(password, str)
-        or account is None
-        or not await operate.password_limiter.check(account, password)
+        or operate.user_account is None
+        or not await operate.password_limiter.check(
+            lambda: operate.user_account, password
+        )
     ):
         raise RouteCheckFailed(INVALID_PASSWORD_ERROR)
 

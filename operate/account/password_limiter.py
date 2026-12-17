@@ -77,14 +77,15 @@ class PasswordLimiter:
 
     async def check(
         self,
-        account: UserAccount,
+        load_account: t.Callable[[], t.Optional[UserAccount]],
         password: str,
         on_valid: t.Optional[t.Callable[[], None]] = None,
     ) -> bool:
-        """Whether ``password`` is the account's; ``on_valid`` runs before any other check can start."""
+        """Whether ``password`` is the account's, loaded under the lock so a change just made is seen; ``on_valid`` runs before any other check can start."""
         async with self._lock:
             self._raise_if_refused()
-            valid = await _in_pool(
+            account = load_account()
+            valid = account is not None and await _in_pool(
                 functools.partial(account.is_valid, password=password)
             )
             if valid:

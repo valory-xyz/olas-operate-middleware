@@ -194,7 +194,6 @@ def test_key_secret_is_fresh_per_start(tmp_path: Path) -> None:
     assert built == started
     assert built[0] != built[1]
     assert all(c.kwargs["force"] for c in deployment.build.call_args_list)
-    # At least 256 bits, and hex, so it never starts with "-" and reads as an option.
     assert all(len(bytes.fromhex(secret)) >= 32 for secret in built)
     assert ACCOUNT_PASSWORD not in built
 
@@ -270,10 +269,13 @@ RUNNING = {
 }
 
 
-def _sweep(services_dir: Path) -> None:
+def _sweep(services_dir: Path) -> MagicMock:
+    """Run the startup sweep; the logger it used."""
     manager = ServiceManager.__new__(ServiceManager)
     manager.path = services_dir
+    manager.logger = MagicMock()
     manager.remove_key_copies_of_stopped_services()
+    return manager.logger
 
 
 @pytest.mark.parametrize("status", list(DeploymentStatus))
@@ -300,9 +302,11 @@ def test_key_copies_removed_from_a_service_that_does_not_load(
     if deployment_json is not None:
         (path / "deployment.json").write_text(deployment_json, encoding="utf-8")
 
-    _sweep(tmp_path)
+    logger = _sweep(tmp_path)
 
     assert not _key_copies(path)
+    # Only a deployment file that exists but does not load is worth a warning.
+    assert logger.warning.called is (deployment_json is not None)
 
 
 def test_key_copy_that_cannot_be_removed_is_logged_with_its_cause(

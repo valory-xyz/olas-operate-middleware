@@ -222,6 +222,9 @@ def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
     assert app.operate.password_limiter.status()[0] is PasswordState.LOCKED
 
     def _reset(mnemonic: str, new_password: str) -> None:
+        under_the_limiter_lock.append(
+            app.operate.password_limiter._lock.locked()  # pylint: disable=protected-access
+        )
         try:
             asyncio.get_running_loop()
             on_the_event_loop.append(True)
@@ -230,6 +233,7 @@ def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
         app.passwords["current"] = new_password
 
     on_the_event_loop: t.List[bool] = []
+    under_the_limiter_lock: t.List[bool] = []
 
     app.operate.update_password_with_mnemonic.side_effect = _reset
     response = client.put(
@@ -238,6 +242,7 @@ def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
 
     assert response.status_code == HTTPStatus.OK
     assert on_the_event_loop == [False]
+    assert under_the_limiter_lock == [True]
     assert client.get(STATUS_ROUTE).json() == {"state": "open", "retry_after": None}
     assert _send(client, "login", NEW).status_code == HTTPStatus.OK
 
@@ -282,12 +287,18 @@ def test_update_password_with_wrong_old_password_answers_as_before(
 def test_update_password_with_right_old_password(
     pearl: t.Tuple[_Pearl, TestClient],
 ) -> None:
-    """The right old password changes the password, checked once."""
+    """The right old password changes the password, checked once, under the limiter's lock."""
     app, client = pearl
+    limiter = app.operate.password_limiter
+    app.operate.change_password.side_effect = lambda *_: under_the_limiter_lock.append(
+        limiter._lock.locked()  # pylint: disable=protected-access
+    )
+    under_the_limiter_lock: t.List[bool] = []
 
     response = _send(client, "update_password", CORRECT_PASSWORD)
 
     assert response.status_code == HTTPStatus.OK
+    assert under_the_limiter_lock == [True]
     app.operate.change_password.assert_called_once_with(CORRECT_PASSWORD, NEW)
     assert app.account.is_valid.call_count == 1
 

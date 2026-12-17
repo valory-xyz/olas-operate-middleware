@@ -402,12 +402,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self.change_password(old_password, new_password)
 
     def change_password(self, old_password: str, new_password: str) -> None:
-        """Updates current password; the caller has checked ``old_password`` against ``user.json``.
-
-        The wallet check accepts either password so a daemon left
-        half-committed by an interrupted run can converge on retry — the
-        wallet/keys updates are idempotent.
-        """
+        """Updates current password once the caller has checked ``old_password``; the wallet accepts either password so an interrupted change can be retried."""
         if not new_password:
             raise ValueError(MSG_NEW_PASSWORD_MISSING)
 
@@ -997,7 +992,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         try:
             if old_password:
                 if not await operate.password_limiter.check(
-                    operate.user_account,
+                    lambda: operate.user_account,
                     old_password,
                     on_valid=functools.partial(
                         operate.change_password, old_password, new_password
@@ -1053,7 +1048,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Validate password."""
         data = await request.json()
         if not await operate.password_limiter.check(
-            operate.user_account, data["password"]
+            lambda: operate.user_account, data["password"]
         ):
             return INVALID_PASSWORD_ERROR
 
@@ -1212,7 +1207,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "'password' is required."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-        if not await operate.password_limiter.check(operate.user_account, password):
+        if not await operate.password_limiter.check(
+            lambda: operate.user_account, password
+        ):
             return INVALID_PASSWORD_ERROR
         return None
 

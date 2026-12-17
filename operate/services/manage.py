@@ -2867,8 +2867,15 @@ class ServiceManager:
                 running = (
                     Deployment.load(path=path).status in _RUNNING_DEPLOYMENT_STATUSES
                 )
+            except FileNotFoundError:
+                running = False  # Never built, so nothing runs from it.
             except Exception:  # pylint: disable=broad-except
-                running = False  # Nothing can run from a deployment that does not load.
+                self.logger.warning(
+                    f"Could not load the deployment of {service_config_id}; "
+                    "removing its key copies as not running.",
+                    exc_info=True,
+                )
+                running = False
             if not running:
                 remove_key_copies(path)
 
