@@ -80,7 +80,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> HeldValueRegistry:
 
 
 @pytest.fixture(autouse=True)
-def failure_not_yet_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+def _failure_not_yet_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with the redaction-failure notice not yet written."""
     monkeypatch.setattr(redaction, "_redaction_failure_reported", False)
 
@@ -122,7 +122,7 @@ def _finishes_within(action: t.Callable[[], T], seconds: float = 5) -> T:
     def run_action() -> None:
         try:
             outcome["result"] = action()
-        except BaseException as e:  # pylint: disable=broad-except
+        except Exception as e:  # pylint: disable=broad-except
             outcome["error"] = e
 
     worker = threading.Thread(target=run_action, daemon=True)
