@@ -1,0 +1,336 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Redaction of secrets from everything the middleware writes.
+
+Rules, applied in this order, each match replaced by ``[REDACTED:<kind>]``:
+held values, seed phrases, labelled private keys, tokens. Wallet addresses
+and unlabelled 64-hex values are kept. ``operate/data/redaction_vectors.json``
+holds the cases every implementation of these rules must pass.
+"""
+
+import io
+import logging
+import re
+import sys
+import threading
+import typing as t
+
+from eth_account.hdaccount.mnemonic import VALID_WORD_COUNTS, get_wordlist
+
+PRIVATE_KEY_KIND = "private_key"
+PASSWORD_KIND = "password"  # nosec B105
+TOKEN_KIND = "token"  # nosec B105
+KEY_SECRET_KIND = "key_secret"  # nosec B105
+ENV_KIND_PREFIX = "env:"
+SEED_PHRASE_KIND = "seed_phrase"
+UNPARSEABLE = "[REDACTED:unparseable]"
+
+#: User env values shorter than this are redacted only after their own name.
+MIN_ENV_VALUE_LENGTH = 8
+
+_BIP39_WORDS = frozenset(get_wordlist("english"))
+_SEED_PHRASE_LENGTHS = frozenset(VALID_WORD_COUNTS)
+
+_NAME_CHARS = r"A-Za-z0-9_.\-"
+_HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
+_ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
+_WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
+_GAP = re.compile(r"\s+")
+_LABELLED_KEY = re.compile(
+    r"(?P<label>"
+    rf"(?<![{_NAME_CHARS}])private_?key[\"']?\s*[:=]\s*[\"']?"
+    rf"|(?<![{_NAME_CHARS}])key\s*=\s*[\"']?"
+    r"|[\"']key[\"']\s*:\s*[\"']?"
+    rf"){_HEX64}",
+    re.IGNORECASE,
+)
+_KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
+_BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+_Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
+_SECRET_NAME = rf"[{_NAME_CHARS}]*(?:password|secret|token|api_key)[{_NAME_CHARS}]*"
+
+
+def _marker(kind: str) -> str:
+    return f"[REDACTED:{kind}]"
+
+
+def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
+    """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
+    return re.compile(
+        rf"(?P<label>(?<![{_NAME_CHARS}])(?P<q1>[\"']?){name}(?P=q1)\s*[:=]\s*)"
+        r"(?:(?P<q2>[\"'])(?P<quoted>[^\"'\n]*)(?P=q2)"
+        r"|(?P<bare>[^\s\"',;&(){}\[\]]+))",
+        flags,
+    )
+
+
+_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE)
+
+
+def _replace_named_value(match: t.Match[str], replacement: str) -> str:
+    """Replace the value of a named-value match, keeping its name and quotes."""
+    value = match.group("quoted")
+    if value is None:
+        value = match.group("bare")
+    if not value or value.startswith("[REDACTED:") or _ADDRESS.fullmatch(value):
+        return match.group(0)
+    quote = match.group("q2") or ""
+    return f"{match.group('label')}{quote}{replacement}{quote}"
+
+
+class HeldValueRegistry:
+    """Secret values the process holds, each redacted wherever it appears."""
+
+    def __init__(self) -> None:
+        """Initialise an empty registry."""
+        self._lock = threading.Lock()
+        self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
+        self._ordered: t.List[_Rule] = []
+
+    def register(self, value: str, kind: str, name: t.Optional[str] = None) -> None:
+        """Hold ``value`` for the life of the process; empty or non-text values are ignored.
+
+        :param value: the secret.
+        :param kind: ``private_key``, ``password``, ``token``, ``key_secret`` or ``env:<NAME>``.
+        :param name: the env variable's name; defaults to the one in ``kind``.
+        """
+        if not isinstance(value, str) or not value:
+            return
+        if kind.startswith(ENV_KIND_PREFIX) and name is None:
+            name = kind[len(ENV_KIND_PREFIX) :]
+        with self._lock:
+            if (kind, value) in self._rules:
+                return
+            self._rules[(kind, value)] = self._rules_for(value, kind, name)
+            ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
+            self._ordered = [rule for _, rules in ordered for rule in rules]
+
+    @staticmethod
+    def _rules_for(value: str, kind: str, name: t.Optional[str]) -> t.List[_Rule]:
+        marker = _marker(kind)
+        if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
+            digits = value[2:] if value[:2].lower() == "0x" else value
+            pattern = re.compile(
+                rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
+            )
+            return [(pattern, lambda _: marker)]
+        rules: t.List[_Rule] = []
+        is_env = kind.startswith(ENV_KIND_PREFIX)
+        if not is_env or len(value) >= MIN_ENV_VALUE_LENGTH:
+            rules.append((re.compile(re.escape(value)), lambda _: marker))
+        elif name:
+            after_name = _named_value_pattern(re.escape(name))
+            rules.append(
+                (
+                    after_name,
+                    lambda m: (
+                        _replace_named_value(m, marker)
+                        if (m.group("quoted") or m.group("bare")) == value
+                        else m.group(0)
+                    ),
+                )
+            )
+        return rules
+
+    def redact(self, text: str) -> str:
+        """Replace every held value in ``text`` with its marker."""
+        with self._lock:
+            rules = self._ordered
+        for pattern, replacement in rules:
+            text = pattern.sub(replacement, text)
+        return text
+
+
+_REGISTRY = HeldValueRegistry()
+
+
+def register_held_value(value: str, kind: str, name: t.Optional[str] = None) -> None:
+    """Hold ``value`` in the process-wide registry; see ``HeldValueRegistry.register``."""
+    _REGISTRY.register(value, kind, name)
+
+
+def _redact_seed_phrases(text: str) -> str:
+    """Replace runs of exactly 12, 15, 18, 21 or 24 whitespace-separated BIP-39 words."""
+    spans: t.List[t.Tuple[int, int]] = []
+    run: t.List[t.Match[str]] = []
+
+    def close_run() -> None:
+        if len(run) in _SEED_PHRASE_LENGTHS:
+            spans.append((run[0].start(), run[-1].end()))
+        run.clear()
+
+    for word in _WORD.finditer(text):
+        if word.group(0).lower() not in _BIP39_WORDS:
+            close_run()
+            continue
+        if run and not _GAP.fullmatch(text, run[-1].end(), word.start()):
+            close_run()
+        run.append(word)
+    close_run()
+
+    for start, end in reversed(spans):
+        text = f"{text[:start]}{_marker(SEED_PHRASE_KIND)}{text[end:]}"
+    return text
+
+
+def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
+    marker = _marker(kind)
+    return lambda m: f"{m.group('label')}{marker}"
+
+
+def _redact_private_keys(text: str) -> str:
+    key_file = _KEY_FILE.fullmatch(text)
+    if key_file:
+        return f"{key_file.group('lead')}{_marker(PRIVATE_KEY_KIND)}{key_file.group('trail')}"
+    return _LABELLED_KEY.sub(_keep_label(PRIVATE_KEY_KIND), text)
+
+
+def _redact_tokens(text: str) -> str:
+    text = _BEARER.sub(_keep_label(TOKEN_KIND), text)
+    text = _JWT.sub(_marker(TOKEN_KIND), text)
+    return _SECRET_NAMED_VALUE.sub(
+        lambda m: _replace_named_value(m, _marker(TOKEN_KIND)), text
+    )
+
+
+def redact(text: str) -> str:
+    """Apply every redaction rule to ``text``, in order."""
+    text = _REGISTRY.redact(text)
+    text = _redact_seed_phrases(text)
+    text = _redact_private_keys(text)
+    return _redact_tokens(text)
+
+
+def _redact_or_unparseable(text: str) -> str:
+    try:
+        return redact(text)
+    except Exception:  # pylint: disable=broad-except
+        return UNPARSEABLE
+
+
+class RedactingFilter(logging.Filter):
+    """Redacts a record's message, traceback and stack before any handler formats it."""
+
+    _formatter = logging.Formatter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Rewrite ``record`` in place; never drops it."""
+        try:
+            record.msg = redact(record.getMessage())
+            record.args = None
+            if record.exc_info:
+                record.exc_text = self._formatter.formatException(record.exc_info)
+                record.exc_info = None
+            if record.exc_text:
+                record.exc_text = redact(record.exc_text)
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info)
+        except Exception:  # pylint: disable=broad-except
+            record.msg = UNPARSEABLE
+            record.args = None
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return True
+
+
+class RedactingStream(io.TextIOBase):
+    """A text stream that redacts each complete line before passing it on.
+
+    Text is held until a newline or ``flush()``, so a secret split across
+    several ``write`` calls is still matched whole.
+    """
+
+    def __init__(self, wrapped: t.TextIO) -> None:
+        """Wrap ``wrapped``."""
+        super().__init__()
+        self._wrapped = wrapped
+        self._pending = ""
+        self._lock = threading.Lock()
+
+    @property
+    def wrapped(self) -> t.TextIO:
+        """The stream written to."""
+        return self._wrapped
+
+    @property
+    def encoding(self) -> str:  # type: ignore[override]
+        """The wrapped stream's encoding."""
+        return self._wrapped.encoding
+
+    def writable(self) -> bool:
+        """Always writable."""
+        return True
+
+    def write(self, text: str) -> int:
+        """Buffer ``text`` and write out every completed line, redacted."""
+        with self._lock:
+            self._pending += text
+            lines, newline, rest = self._pending.rpartition("\n")
+            if newline:
+                self._pending = rest
+                self._wrapped.write(_redact_or_unparseable(lines + newline))
+        return len(text)
+
+    def flush(self) -> None:
+        """Write out any partial line, redacted, and flush the wrapped stream."""
+        if self._wrapped.closed:
+            return
+        with self._lock:
+            if self._pending:
+                self._wrapped.write(_redact_or_unparseable(self._pending))
+                self._pending = ""
+        self._wrapped.flush()
+
+    def fileno(self) -> int:
+        """The wrapped stream's descriptor; child processes writing to it are not redacted."""
+        return self._wrapped.fileno()
+
+    def isatty(self) -> bool:
+        """Whether the wrapped stream is a terminal."""
+        return self._wrapped.isatty()
+
+
+def install_redaction() -> None:
+    """Redact everything this process writes to stdout and stderr; safe to call twice.
+
+    Wraps ``sys.stdout`` and ``sys.stderr``, points root handlers that write to
+    the unwrapped streams at the wrapped ones, and adds ``RedactingFilter`` to
+    every root handler.
+    """
+    wrapped_by_original: t.Dict[int, RedactingStream] = {}
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            continue
+        if not isinstance(stream, RedactingStream):
+            wrapper = RedactingStream(stream)
+            setattr(sys, name, wrapper)
+            stream = wrapper
+        wrapped_by_original[id(stream.wrapped)] = stream
+
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler):
+            wrapper = wrapped_by_original.get(id(handler.stream))
+            if wrapper is not None:
+                handler.setStream(wrapper)
+        if not any(isinstance(f, RedactingFilter) for f in handler.filters):
+            handler.addFilter(RedactingFilter())

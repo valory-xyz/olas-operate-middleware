@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "held": [
+    {
+      "kind": "private_key",
+      "value": "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "env:GENAI_API_KEY",
+      "value": "fake-genai-key-0001"
+    },
+    {
+      "kind": "env:USE_X402",
+      "value": "true"
+    },
+    {
+      "kind": "token",
+      "value": "fake-launch-token-0001"
+    }
+  ],
+  "cases": [
+    {
+      "name": "held private key with 0x",
+      "input": "signer 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected": "signer [REDACTED:private_key]"
+    },
+    {
+      "name": "held private key without 0x, upper case",
+      "input": "signer 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "expected": "signer [REDACTED:private_key]"
+    },
+    {
+      "name": "held user env value anywhere",
+      "input": "calling model with fake-genai-key-0001",
+      "expected": "calling model with [REDACTED:env:GENAI_API_KEY]"
+    },
+    {
+      "name": "held user env value after its name, JSON",
+      "input": "{\"GENAI_API_KEY\": \"fake-genai-key-0001\"}",
+      "expected": "{\"GENAI_API_KEY\": \"[REDACTED:env:GENAI_API_KEY]\"}"
+    },
+    {
+      "name": "short user env value after its name",
+      "input": "USE_X402=true",
+      "expected": "USE_X402=[REDACTED:env:USE_X402]"
+    },
+    {
+      "name": "short user env value after its name, JSON",
+      "input": "{\"USE_X402\": \"true\"}",
+      "expected": "{\"USE_X402\": \"[REDACTED:env:USE_X402]\"}"
+    },
+    {
+      "name": "short user env value elsewhere kept",
+      "input": "healthy: true",
+      "expected": "healthy: true"
+    },
+    {
+      "name": "held token",
+      "input": "launch fake-launch-token-0001 read",
+      "expected": "launch [REDACTED:token] read"
+    },
+    {
+      "name": "seed phrase of 12 words",
+      "input": "recovered legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "recovered [REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase of 15 words",
+      "input": "words: abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address.",
+      "expected": "words: [REDACTED:seed_phrase]."
+    },
+    {
+      "name": "seed phrase of 24 words",
+      "input": "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase across lines",
+      "input": "legal winner\nthank year wave sausage worth useful legal winner thank yellow",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "11 BIP-39 words kept",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank",
+      "expected": "legal winner thank year wave sausage worth useful legal winner thank"
+    },
+    {
+      "name": "13 BIP-39 words kept",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank yellow zoo",
+      "expected": "legal winner thank year wave sausage worth useful legal winner thank yellow zoo"
+    },
+    {
+      "name": "12 words with one not on the list kept",
+      "input": "legal winner thank year wave sausages worth useful legal winner thank yellow",
+      "expected": "legal winner thank year wave sausages worth useful legal winner thank yellow"
+    },
+    {
+      "name": "ordinary English text kept",
+      "input": "The agent could not reach the RPC, retrying in five seconds",
+      "expected": "The agent could not reach the RPC, retrying in five seconds"
+    },
+    {
+      "name": "labelled private_key",
+      "input": "private_key=0x1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "expected": "private_key=[REDACTED:private_key]"
+    },
+    {
+      "name": "labelled privateKey in JSON",
+      "input": "{\"privateKey\": \"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\"}",
+      "expected": "{\"privateKey\": \"[REDACTED:private_key]\"}"
+    },
+    {
+      "name": "labelled key=",
+      "input": "key=3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
+      "expected": "key=[REDACTED:private_key]"
+    },
+    {
+      "name": "labelled \"key\":",
+      "input": "{\"key\": \"0x4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c\"}",
+      "expected": "{\"key\": \"[REDACTED:private_key]\"}"
+    },
+    {
+      "name": "whole key file content",
+      "input": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n",
+      "expected": "[REDACTED:private_key]\n"
+    },
+    {
+      "name": "transaction hash kept",
+      "input": "tx sent: 0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "expected": "tx sent: 0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+    },
+    {
+      "name": "wallet address kept",
+      "input": "Master Safe 0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb funded",
+      "expected": "Master Safe 0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb funded"
+    },
+    {
+      "name": "address under a token name kept",
+      "input": "staking_token=0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb",
+      "expected": "staking_token=0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb"
+    },
+    {
+      "name": "bearer token",
+      "input": "Authorization: Bearer fake.bearer-value_01",
+      "expected": "Authorization: Bearer [REDACTED:token]"
+    },
+    {
+      "name": "JWT",
+      "input": "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU issued",
+      "expected": "session [REDACTED:token] issued"
+    },
+    {
+      "name": "api_key name=value",
+      "input": "api_key=fakeapikey01",
+      "expected": "api_key=[REDACTED:token]"
+    },
+    {
+      "name": "password name: value",
+      "input": "password: fake-pass",
+      "expected": "password: [REDACTED:token]"
+    },
+    {
+      "name": "secret in JSON",
+      "input": "{\"client_secret\": \"fake-secret\"}",
+      "expected": "{\"client_secret\": \"[REDACTED:token]\"}"
+    },
+    {
+      "name": "token name any case in python repr",
+      "input": "{'Access_Token': 'fake-access'}",
+      "expected": "{'Access_Token': '[REDACTED:token]'}"
+    },
+    {
+      "name": "already redacted value kept",
+      "input": "password=[REDACTED:password]",
+      "expected": "password=[REDACTED:password]"
+    }
+  ]
+}
