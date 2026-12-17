@@ -25,6 +25,7 @@ import typing as t
 
 from aea.helpers.logging import setup_logger
 
+from operate.constants import AGENT_RELEASE_ENV_VAR
 from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
 from operate.services.agent_assets import get_agent_runner_path
 from operate.services.deployment_runner import (
@@ -54,12 +55,11 @@ def _result(
 
 def _service_env(service: Service) -> t.Dict[str, str]:
     """Return the environment the agent is started with, as far as its checks need it."""
+    inherited = {**os.environ}
+    inherited.pop(AGENT_RELEASE_ENV_VAR, None)
     env = {
-        **os.environ,
-        **{
-            name: str(attributes.get("value", ""))
-            for name, attributes in service.env_variables.items()
-        },
+        **inherited,
+        **service.env_variables_as_environment(),
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf8",
     }
