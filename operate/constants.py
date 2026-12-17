@@ -124,8 +124,12 @@ MECH_ACTIVITY_CHECKER_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/a
 SERVICE_REGISTRY_TOKEN_UTILITY_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/open-autonomy/refs/tags/v0.18.4/packages/valory/contracts/service_registry_token_utility/build/ServiceRegistryTokenUtility.json"  # nosec
 MECH_AGENT_FACTORY_JSON_URL = "https://raw.githubusercontent.com/valory-xyz/autonolas-marketplace/main/abis/0.8.25/AgentFactory.json"
 NO_STAKING_PROGRAM_ID = "no_staking"
-# GitHub owners whose agent releases are accepted in a service template.
-AGENT_RELEASE_PUBLISHERS = frozenset({"valory-xyz"})
+# The (owner, repository) pairs, lowercase, whose releases the create and update API accept.
+TRUSTED_AGENT_REPOS: frozenset[tuple[str, str]] = frozenset(
+    {("valory-xyz", "trader"), ("valory-xyz", "optimus"), ("valory-xyz", "connect")}
+)
+# A file at the PyInstaller bundle root that only Pearl RC builds carry.
+RC_BUILD_MARKER = "pearl_rc_build"
 # A release's repository name and tag are single path segments of plain characters.
 AGENT_RELEASE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 

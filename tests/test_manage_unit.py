@@ -2931,6 +2931,7 @@ class TestUpdate:
             service_template=mock_template,
             allow_different_service_public_id=True,
             partial_update=False,
+            check_env=False,
         )
         assert result == mock_service
 

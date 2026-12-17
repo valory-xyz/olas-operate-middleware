@@ -58,7 +58,6 @@ from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
     AGENT_RELEASE_PART,
-    AGENT_RELEASE_PUBLISHERS,
     AGENT_RUNNER_PREFIX,
     DEPLOYMENT_DIR,
     FEED_PAGE_LIMIT_DEFAULT,
@@ -77,6 +76,7 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.exceptions import (
+    AgentReleaseLookupError,
     BackupOwnerError,
     BackupOwnerInvalidError,
     EnvVariableNotAllowedError,
@@ -131,6 +131,7 @@ from operate.quickstart.reset_staking import reset_staking
 from operate.quickstart.run_service import run_service
 from operate.quickstart.stop_service import stop_service
 from operate.quickstart.terminate_on_chain_service import terminate_service
+from operate.services.agent_assets import AgentRelease, check_agent_release
 from operate.services.deployment_runner import (
     PortInUseError,
     stop_deployment_manager,
@@ -140,7 +141,6 @@ from operate.services.funding_manager import FundingInProgressError, FundingMana
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import Service
-from operate.services.service_allowlist import ServiceAllowlist
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
@@ -587,6 +587,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         }
 
 
+def _repository(agent_release: t.Any) -> t.Any:
+    """The `repository` an `agent_release` names, or `None`."""
+    return agent_release.get("repository") if isinstance(agent_release, dict) else None
+
+
 def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-statements
     home: t.Optional[Path] = None,
     *,
@@ -603,7 +608,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     if HEALTH_CHECKER_OFF:
         logger.warning("Healthchecker is off!!!")
-    service_allowlist = ServiceAllowlist.load()
     operate = OperateApp(home=home)
 
     funding_job: t.Optional[asyncio.Task] = None
@@ -1777,7 +1781,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     def _agent_release_error(
         template: t.Any, required: bool
     ) -> t.Optional[JSONResponse]:
-        """Return an error response unless the template's agent release has a known publisher."""
+        """Return an error response unless the template's agent release is well formed."""
         if not isinstance(template, dict):
             return JSONResponse(
                 content={"error": "Service template must be a JSON object."},
@@ -1794,13 +1798,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         owner, name, version = (
             repository.get(key) for key in ("owner", "name", "version")
         )
-        if not (
-            isinstance(owner, str)
-            and owner.lower() in AGENT_RELEASE_PUBLISHERS
-            and all(
-                isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
-                for part in (name, version)
-            )
+        if not all(
+            isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
+            for part in (owner, name, version)
         ):
             return JSONResponse(
                 content={
@@ -1839,19 +1839,16 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 )
         return None
 
-    def _allowlist_error(
-        check: t.Callable[[], None], service_config_id: t.Optional[str] = None
-    ) -> t.Optional[JSONResponse]:
-        """Return a 400 response when an allowlist check refuses the request."""
-        try:
-            check()
-        except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
-            logger.warning(f"Service request refused ({service_config_id=}): {e}")
-            return JSONResponse(
-                content={"error": str(e), **e.to_error_fields()},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        return None
+    def _refusal(
+        e: t.Union[ServicePackageNotAllowedError, EnvVariableNotAllowedError],
+        service_config_id: t.Optional[str] = None,
+    ) -> JSONResponse:
+        """Return the 400 response for a service package or env variable the API refuses."""
+        logger.warning(f"Service request refused ({service_config_id=}): {e}")
+        return JSONResponse(
+            content={"error": str(e), **e.to_error_fields()},
+            status_code=HTTPStatus.BAD_REQUEST,
+        )
 
     def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
         """Return the 502 response for a service package that failed to download or verify."""
@@ -1866,6 +1863,28 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             status_code=HTTPStatus.BAD_GATEWAY,
         )
 
+    def _release_check_error(
+        service_hash: t.Any,
+        agent_release: t.Any,
+        service_config_id: t.Optional[str] = None,
+    ) -> t.Optional[JSONResponse]:
+        """Return an error response unless the hash is a service of a trusted, accepted agent release."""
+        error = _agent_release_error({"agent_release": agent_release}, required=True)
+        if error is not None:
+            return error
+        try:
+            check_agent_release(service_hash, AgentRelease.from_json(agent_release))
+        except KeyError as e:
+            return _refusal(
+                ServicePackageNotAllowedError(f"'agent_release' is missing {e}."),
+                service_config_id,
+            )
+        except ServicePackageNotAllowedError as e:
+            return _refusal(e, service_config_id)
+        except AgentReleaseLookupError as e:
+            return _package_download_error(e)
+        return None
+
     @app.post("/api/v2/service", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
@@ -1873,13 +1892,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         error = (
             _agent_release_error(template, required=True)
             or _service_rpc_error(template)
-            or _allowlist_error(lambda: service_allowlist.check_create(template))
+            or _release_check_error(template.get("hash"), template["agent_release"])
         )
         if error is not None:
             return error
         manager = operate.service_manager()
         try:
-            output = manager.create(service_template=template)
+            output = manager.create(service_template=template, check_env=True)
+        except EnvVariableNotAllowedError as e:
+            return _refusal(e)
         except ServicePackageDownloadError as e:
             return _package_download_error(e)
 
@@ -1988,20 +2009,22 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         template = await request.json()
         partial_update = request.method != "PUT"
-        error = (
-            _agent_release_error(template, required=False)
-            or _service_rpc_error(template)
-            or _allowlist_error(
-                lambda: service_allowlist.check_update(
-                    template,
-                    manager.load(service_config_id=service_config_id),
-                    partial=partial_update,
-                ),
-                service_config_id=service_config_id,
-            )
+        error = _agent_release_error(template, required=False) or _service_rpc_error(
+            template
         )
         if error is not None:
             return error
+        service = manager.load(service_config_id=service_config_id)
+        resulting_hash = template.get("hash", service.hash)
+        resulting_release = template.get("agent_release", service.agent_release)
+        if resulting_hash != service.hash or _repository(
+            resulting_release
+        ) != _repository(service.agent_release):
+            error = _release_check_error(
+                resulting_hash, resulting_release, service_config_id
+            )
+            if error is not None:
+                return error
         allow_different_service_public_id = template.get(
             "allow_different_service_public_id", False
         )
@@ -2016,7 +2039,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 service_template=template,
                 allow_different_service_public_id=allow_different_service_public_id,
                 partial_update=partial_update,
+                check_env=True,
             )
+        except EnvVariableNotAllowedError as e:
+            return _refusal(e, service_config_id)
         except ServicePackageDownloadError as e:
             return _package_download_error(e)
 
