@@ -246,19 +246,19 @@ class TestAskOrGetFromEnv:
 
     def test_unattended_password_leaves_the_environment(self) -> None:
         """A password read from the environment is removed from it and still answers a second read."""
-        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS": " pw "}):
-            first = ask_or_get_from_env("Enter: ", True, "MY_PASS")
-            assert "MY_PASS" not in os.environ
-            second = ask_or_get_from_env("Confirm: ", True, "MY_PASS")
+        with patch.dict(os.environ, {"ATTENDED": "false", "QS_HIDDEN_INPUT": " pw "}):
+            first = ask_or_get_from_env("Enter: ", True, "QS_HIDDEN_INPUT")
+            assert "QS_HIDDEN_INPUT" not in os.environ
+            second = ask_or_get_from_env("Confirm: ", True, "QS_HIDDEN_INPUT")
         assert first == second == "pw"
 
     def test_unattended_password_set_again_replaces_the_one_read(self) -> None:
         """A password set again in the environment is the one read next."""
-        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS": "old"}):
-            ask_or_get_from_env("Enter: ", True, "MY_PASS")
-            os.environ["MY_PASS"] = "new"
-            assert ask_or_get_from_env("Enter: ", True, "MY_PASS") == "new"
-            assert "MY_PASS" not in os.environ
+        with patch.dict(os.environ, {"ATTENDED": "false", "QS_HIDDEN_INPUT": "old"}):
+            ask_or_get_from_env("Enter: ", True, "QS_HIDDEN_INPUT")
+            os.environ["QS_HIDDEN_INPUT"] = "new"
+            assert ask_or_get_from_env("Enter: ", True, "QS_HIDDEN_INPUT") == "new"
+            assert "QS_HIDDEN_INPUT" not in os.environ
 
 
 class TestCheckRpc:

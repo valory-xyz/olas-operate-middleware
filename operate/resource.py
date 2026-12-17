@@ -166,5 +166,5 @@ class LocalResource:
     def store_confirmed(self) -> None:
         """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
         self.store()
-        if type(self).load(self.path).json != self.json:
+        if type(self).load(t.cast(Path, self.path)).json != self.json:
             raise OSError(f"{self.path} was not written.")
