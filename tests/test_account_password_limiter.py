@@ -117,7 +117,10 @@ def test_try_during_wait_is_refused_and_not_counted() -> None:
         assert account.is_valid.call_count == hashes
 
         # Had the refused try counted, these would reach LOCK_AFTER and lock.
-        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER - PasswordLimiter.SLOW_AFTER - 1,
+        await _fail_after_each_wait(
+            limiter,
+            clock,
+            PasswordLimiter.LOCK_AFTER - PasswordLimiter.SLOW_AFTER - 1,
         )
         assert limiter.status()[0] is PasswordState.SLOWED
         await _fail_after_each_wait(limiter, clock, 1)
@@ -132,8 +135,7 @@ def test_correct_password_resets_count() -> None:
     limiter, clock = _limiter(account)
 
     async def _run() -> None:
-        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER - 1
-        )
+        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER - 1)
         clock.now += PasswordLimiter.WAIT_SECONDS
         assert await limiter.check(CORRECT_PASSWORD) is True
         assert limiter.status() == (PasswordState.OPEN, None)
@@ -150,8 +152,7 @@ def test_lock_after_failure_locks() -> None:
     limiter, clock = _limiter(account)
 
     async def _run() -> None:
-        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER - 1
-        )
+        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER - 1)
         clock.now += PasswordLimiter.WAIT_SECONDS
         refusal = await _fail(limiter)
         assert refusal is not None
@@ -382,9 +383,7 @@ def test_account_is_loaded_after_the_lock_is_taken() -> None:
         )
         while not changing.is_set():
             await asyncio.sleep(0.001)
-        other = asyncio.ensure_future(
-            limiter.check(CORRECT_PASSWORD)
-        )
+        other = asyncio.ensure_future(limiter.check(CORRECT_PASSWORD))
         await asyncio.sleep(0.01)
         release.set()
         assert await change is True

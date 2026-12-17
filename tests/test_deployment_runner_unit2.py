@@ -2004,7 +2004,9 @@ class TestWriteKeySecretToStdin:
         process.stdin.write.assert_called_once_with(b"key-secret\n")
         mock_debug.assert_called_once()
 
-    def test_embedded_newline_key_secret_delivered_verbatim(self, tmp_path: Path) -> None:
+    def test_embedded_newline_key_secret_delivered_verbatim(
+        self, tmp_path: Path
+    ) -> None:
         r"""Any key secret content is written as-is plus one terminator.
 
         The agent reads stdin until EOF, docker-style, stripping exactly one

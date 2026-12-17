@@ -439,7 +439,6 @@ def test_password_change_hashes_the_old_password_once(tmp_path: Path) -> None:
     assert operate.user_account.is_valid(NEW)
 
 
-
 def test_login_queued_behind_a_password_change_sees_the_new_password(
     tmp_path: Path,
 ) -> None:
@@ -459,7 +458,9 @@ def test_login_queued_behind_a_password_change_sees_the_new_password(
         stack, app, _, _ = _open_app(operate)
         with stack:
             with launch_client(app) as client, ThreadPoolExecutor(2) as pool:
-                changed = pool.submit(_send, client, "update_password", CORRECT_PASSWORD)
+                changed = pool.submit(
+                    _send, client, "update_password", CORRECT_PASSWORD
+                )
                 assert changing.wait(timeout=10)
                 old_login = pool.submit(_send, client, "login", CORRECT_PASSWORD)
                 time.sleep(0.1)

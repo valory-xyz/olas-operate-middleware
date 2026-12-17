@@ -50,7 +50,9 @@ class TooManyAttempts(Exception):
     def __init__(self, state: PasswordState, retry_after: t.Optional[int]) -> None:
         """Initialize the exception; a wait has a retry time, the lock has none."""
         slowed = (
-            state is PasswordState.SLOWED and retry_after is not None and retry_after >= 1
+            state is PasswordState.SLOWED
+            and retry_after is not None
+            and retry_after >= 1
         )
         locked = state is PasswordState.LOCKED and retry_after is None
         if not (slowed or locked):
