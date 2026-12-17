@@ -844,11 +844,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         return False
 
     def _resolve_agent_start_args(self, key_secret: str) -> t.Tuple[List[str], bool]:
-        """Return agent argv and whether the key secret is piped via stdin.
-
-        The boolean comes from the branch taken here, never re-derived from the
-        argv content, so a key secret equal to the flag cannot flip the mode.
-        """
+        """Return agent argv and whether the key secret goes on stdin, decided by branch so a secret equal to the flag cannot flip it."""
         binary = self._agent_runner_bin
         if self._is_aea:
             # aea's CLI only accepts the key secret as an argument
@@ -861,12 +857,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
     def _write_key_secret_to_stdin(
         self, process: subprocess.Popen, key_secret: str
     ) -> None:
-        """Deliver the key secret on the child's stdin, docker-style.
-
-        The agent reads stdin until EOF and strips exactly one trailing
-        newline, so any key secret content survives (including embedded
-        newlines) and closing the pipe below is what terminates the read.
-        """
+        """Deliver the key secret on the child's stdin and close it, since the agent reads to EOF."""
         if process.stdin is None:
             return
         try:
@@ -888,12 +879,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
     def _deliver_key_secret_or_kill(
         self, process: subprocess.Popen, key_secret: str
     ) -> None:
-        """Write the key secret to the child's stdin; reap the child on failure.
-
-        Delivery failure raises before the caller records a PID file, so the
-        child must be killed here or it would outlive the failed start attempt
-        and collide with the retry's process.
-        """
+        """Write the key secret to the child's stdin; kill the child on failure, as no PID file records it yet."""
         try:
             self._write_key_secret_to_stdin(process=process, key_secret=key_secret)
         except Exception:

@@ -1708,10 +1708,10 @@ class TestResolveAgentStartArgs:
         assert args == ["/fake/agent_runner", "--password", "pw"]
         assert use_stdin is False
 
-    def test_is_aea_false_with_stdin_support_omits_password(
+    def test_is_aea_false_with_stdin_support_omits_key_secret(
         self, tmp_path: Path
     ) -> None:
-        """A stdin-capable binary gets --password-stdin and no password on argv."""
+        """A stdin-capable binary gets --password-stdin and no key secret on argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         with patch.object(
             runner, "_agent_runner_supports_password_stdin", return_value=True
@@ -1723,8 +1723,8 @@ class TestResolveAgentStartArgs:
         assert use_stdin is True
         assert "pw" not in args  # nosec B105
 
-    def test_password_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
-        """A password value equal to the flag string never enables stdin mode."""
+    def test_key_secret_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
+        """A key secret equal to the flag string never enables stdin mode."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         with patch.object(
             runner, "_agent_runner_supports_password_stdin", return_value=False
@@ -2007,7 +2007,7 @@ class TestWriteKeySecretToStdin:
     def test_embedded_newline_key_secret_delivered_verbatim(
         self, tmp_path: Path
     ) -> None:
-        """An embedded newline reaches the pipe untouched, plus one terminator, since the agent reads stdin to EOF."""
+        """An embedded newline reaches the pipe untouched, followed by one newline, and the pipe is closed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         runner._write_key_secret_to_stdin(
