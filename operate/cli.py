@@ -140,7 +140,7 @@ from operate.services.fund_recovery_manager import FundRecoveryManager
 from operate.services.funding_manager import FundingInProgressError, FundingManager
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
-from operate.services.service import Service
+from operate.services.service import Service, changes_package_source
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
@@ -585,11 +585,6 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             "version": (__version__),
             "home": str(self._path),
         }
-
-
-def _repository(agent_release: t.Any) -> t.Any:
-    """The `repository` an `agent_release` names, or `None`."""
-    return agent_release.get("repository") if isinstance(agent_release, dict) else None
 
 
 def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-statements
@@ -2015,13 +2010,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         if error is not None:
             return error
         service = manager.load(service_config_id=service_config_id)
-        resulting_hash = template.get("hash", service.hash)
-        resulting_release = template.get("agent_release", service.agent_release)
-        if resulting_hash != service.hash or _repository(
-            resulting_release
-        ) != _repository(service.agent_release):
+        if changes_package_source(service, template):
             error = _release_check_error(
-                resulting_hash, resulting_release, service_config_id
+                template.get("hash", service.hash),
+                template.get("agent_release", service.agent_release),
+                service_config_id,
             )
             if error is not None:
                 return error

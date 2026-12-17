@@ -79,17 +79,17 @@ Every package download is verified: its CID is recomputed with the registry's ha
 
 ## Accepted service packages
 
-The create and update API accept a service package only from a trusted agent release. A create, or an update whose resulting hash or `agent_release` (owner, name or version) differs from the stored one, is checked before any download:
-- `agent_release` names a repository in `TRUSTED_AGENT_REPOS` (`operate/constants.py`: `valory-xyz/trader`, `valory-xyz/optimus`, `valory-xyz/connect`, compared case-insensitively),
+The create and update API accept a service package only from a trusted agent release. A create, or an update whose resulting hash or `agent_release` (owner, name or version; `is_aea` alone does not count) differs from the stored one, is checked before any download:
+- `agent_release` names a repository in `TRUSTED_AGENT_REPOS` (`operate/constants.py`), compared case-insensitively,
 - GitHub shows its release (`releases/tags/<version>`, unauthenticated, never from a cache): published, not a draft and, outside Pearl RC builds, not a prerelease,
 - the hash is the value of a `service/…` entry in the `dev` section of `packages/packages.json` at that tag.
 
 A refusal is a `400` `SERVICE_PACKAGE_NOT_ALLOWED`; a lookup GitHub does not answer (network error, timeout, 5xx, rate limit, unreadable `packages.json`) is the download-failure `502`. An update keeping both the hash and the release makes no GitHub request, so settings edits and the start-time env sync work while GitHub is unreachable, and nothing already stored is checked again: a service whose release is later deleted or marked prerelease keeps starting and accepting such updates. Adding an agent repository is a middleware release.
 
-A Pearl RC build accepts prereleases only when the file `RC_BUILD_MARKER` (`pearl_rc_build`) is at the root of its PyInstaller bundle, which Pearl's release workflows add only for `-rc<N>` tags. Nothing at runtime turns it on; a source run (development, Quickstart, tests) refuses prereleases.
+A Pearl RC build accepts prereleases only when the file named by `RC_BUILD_MARKER` (`operate/constants.py`) is at the root of its PyInstaller bundle, which Pearl's release workflows add only for `-rc<N>` tags. Nothing at runtime turns it on; a source run (development, Quickstart, tests) refuses prereleases.
 
 The env rule, per variable the API is sent, applied after the package has been downloaded and verified and before anything is stored or replaced; for an unchanged hash, to the stored package without downloading it:
-- the name is an explicit `${NAME…}` placeholder in the package's `service.yaml` override documents (placeholders with no name do not count),
+- the name is that of a value in the package's `service.yaml` override documents that is exactly one named `${NAME…}` placeholder (placeholders with no name, or inside other text, do not count),
 - the name is not one that changes the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_env.py`, matched case-insensitively),
 - the value is a string of at most 16 KiB (UTF-8). Provision types and fixed values are not compared.
 

@@ -77,7 +77,7 @@ def _string_values(node: t.Any) -> t.Iterator[str]:
 
 
 def declared_env_names(package_path: Path) -> frozenset[str]:
-    """The explicit ${NAME…} placeholder names in the package's service.yaml."""
+    """The names of whole-value ${NAME…} placeholders in the override documents of the package's service.yaml."""
     with (package_path / DEFAULT_SERVICE_CONFIG_FILE).open("r", encoding="utf-8") as fp:
         _, *overrides = yaml_load_all(fp)
     names = set()

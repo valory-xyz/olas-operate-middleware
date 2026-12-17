@@ -218,8 +218,21 @@ def download_verified(
     return Path(target)
 
 
+def _repository(agent_release: t.Any) -> t.Any:
+    """The `repository` an `agent_release` names, or `None`."""
+    return agent_release.get("repository") if isinstance(agent_release, dict) else None
+
+
+def changes_package_source(service: "Service", service_template: t.Any) -> bool:
+    """Whether an update moves `service` to another package hash or agent release (`is_aea` aside)."""
+    resulting_release = service_template.get("agent_release", service.agent_release)
+    return service_template.get("hash", service.hash) != service.hash or _repository(
+        resulting_release
+    ) != _repository(service.agent_release)
+
+
 def _env_check(service_template: ServiceTemplate) -> t.Callable[[Path], None]:
-    """A package check refusing the template's env variables that the package does not declare."""
+    """A `download_verified` check refusing the template's env variables that the package does not declare."""
 
     def check(package_path: Path) -> None:
         check_env_variables(

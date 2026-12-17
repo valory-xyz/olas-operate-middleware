@@ -2265,7 +2265,7 @@ The service package must be a service of a trusted, published agent release name
 
 **Response (Service package download failed - 502):**
 
-Returned when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
+Returned when the agent release or its `packages/packages.json` cannot be read from GitHub (network error, timeout, 5xx, rate limit, unreadable `packages.json`), when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
 
 ```json
 {
@@ -2301,7 +2301,7 @@ If the body includes `agent_release`, it must name a release by a plain owner, r
 
 The resulting hash and release are the body's `hash` and `agent_release`, or the stored ones when absent:
 
-- When either differs from the stored one (for the release: owner, name or version; `is_aea` alone does not count), the resulting hash must be a service of the resulting release, checked as for `POST /api/v2/service`. Otherwise GitHub is not asked.
+- When either differs from the stored one, the resulting hash must be a service of the resulting release, checked as described in [Accepted service packages](services-and-deployment.md#accepted-service-packages). Otherwise GitHub is not asked.
 - Sent `env_variables` pass the [env rule](services-and-deployment.md#accepted-service-packages) against the package the service ends on. A `PUT` checks its full set and may drop variables; a `PATCH` checks the variables it sends.
 
 Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED` (with `variable`), in the shapes shown for `POST /api/v2/service`, and leave the service unchanged. A failed release lookup, or a package that cannot be downloaded or does not match its CID, returns the `502` shown for `POST /api/v2/service`.

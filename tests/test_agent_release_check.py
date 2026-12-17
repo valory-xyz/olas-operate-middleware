@@ -194,11 +194,15 @@ def test_create_refuses_draft_release(draft: t.Any) -> None:
             check_agent_release(TRADER_HASH, TRADER)
 
 
-def test_prerelease_refused_without_marker(bundle: Path) -> None:
-    """A bundle without the RC marker refuses a prerelease."""
+@pytest.mark.parametrize("prerelease", [True, None, "absent"])
+def test_prerelease_refused_without_marker(bundle: Path, prerelease: t.Any) -> None:
+    """A bundle without the RC marker refuses a prerelease, or a release not marked either way."""
+    release = {**FULL_RELEASE, "prerelease": prerelease}
+    if prerelease == "absent":
+        del release["prerelease"]
     with patch(
         "operate.services.agent_assets.requests.get",
-        side_effect=_github(release={**FULL_RELEASE, "prerelease": True}),
+        side_effect=_github(release=release),
     ):
         with pytest.raises(ServicePackageNotAllowedError, match="prerelease"):
             check_agent_release(TRADER_HASH, TRADER)
@@ -632,6 +636,32 @@ class TestApi:
             )
 
         assert response.status_code == 200
+
+    @pytest.mark.parametrize("method", ["put", "patch"])
+    def test_update_package_download_failure_is_502(
+        self, client: t.Any, method: str
+    ) -> None:
+        """A package that fails to download on update answers the download-failure 502."""
+        client.manager.update.side_effect = ServicePackageDownloadError("ipfs down")
+        response = getattr(client, method)("/api/v2/service/sc-1", json={})
+
+        assert response.status_code == 502
+        assert response.json()["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
+
+    def test_hash_change_refuses_malformed_stored_release(self, client: t.Any) -> None:
+        """A hash change on a service whose stored agent_release is malformed is refused before any lookup."""
+        client.manager.load.return_value.agent_release = {"repository": "trader"}
+        with patch("operate.services.agent_assets.requests.get") as get:
+            response = client.patch(
+                "/api/v2/service/sc-1", json={"hash": POLYSTRAT_HASH}
+            )
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "error": "'agent_release' must name a supported agent release."
+        }
+        get.assert_not_called()
+        client.manager.update.assert_not_called()
 
     def test_revoked_release_existing_service_keeps_working(
         self, client: t.Any
