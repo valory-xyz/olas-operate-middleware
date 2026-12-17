@@ -72,6 +72,7 @@ from operate.constants import (
     MSG_INVALID_PASSWORD,
     MSG_NEW_PASSWORD_MISSING,
     OPERATE,
+    OPERATE_USER_PASSWORD_ENV_VAR,
     SERVICES_DIR,
     USER_JSON,
     VERSION_FILE,
@@ -293,7 +294,9 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._backup_operate_if_new_version()
 
         # Taken out of the environment so no agent or other child process inherits it.
-        self._password: t.Optional[str] = os.environ.pop("OPERATE_USER_PASSWORD", None)
+        self._password: t.Optional[str] = os.environ.pop(
+            OPERATE_USER_PASSWORD_ENV_VAR, None
+        )
         self._password_limiter = PasswordLimiter(load_account=lambda: self.user_account)
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,

@@ -200,6 +200,10 @@ class TestAskYesOrNo:
 class TestAskOrGetFromEnv:
     """Tests for ask_or_get_from_env."""
 
+    @pytest.fixture(autouse=True)
+    def _no_password_read_yet(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("operate.quickstart.utils._PASSWORDS_FROM_ENV", {})
+
     def test_attended_with_pass(self) -> None:
         """Attended mode with is_pass uses getpass."""
         with patch.dict(os.environ, {"ATTENDED": "true"}):
@@ -250,11 +254,11 @@ class TestAskOrGetFromEnv:
 
     def test_unattended_password_set_again_replaces_the_one_read(self) -> None:
         """A password set again in the environment is the one read next."""
-        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS2": "old"}):
-            ask_or_get_from_env("Enter: ", True, "MY_PASS2")
-            os.environ["MY_PASS2"] = "new"
-            assert ask_or_get_from_env("Enter: ", True, "MY_PASS2") == "new"
-            assert "MY_PASS2" not in os.environ
+        with patch.dict(os.environ, {"ATTENDED": "false", "MY_PASS": "old"}):
+            ask_or_get_from_env("Enter: ", True, "MY_PASS")
+            os.environ["MY_PASS"] = "new"
+            assert ask_or_get_from_env("Enter: ", True, "MY_PASS") == "new"
+            assert "MY_PASS" not in os.environ
 
 
 class TestCheckRpc:

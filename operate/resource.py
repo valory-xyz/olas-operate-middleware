@@ -162,3 +162,9 @@ class LocalResource:
                 safe_file_operation(newer.rename, older)
 
         safe_file_operation(shutil.copy2, path, bak0)
+
+    def store_confirmed(self) -> None:
+        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
+        self.store()
+        if type(self).load(self.path).json != self.json:
+            raise OSError(f"{self.path} was not written.")

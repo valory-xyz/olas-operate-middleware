@@ -94,6 +94,15 @@ def inject_runtime_ca_bundle(env: Dict[str, str]) -> Dict[str, str]:
 _AGENT_RUNNER_HELP_CACHE: Dict[str, subprocess.CompletedProcess] = {}
 
 
+def without_account_password(env: t.Mapping[str, str]) -> Dict[str, str]:
+    """A copy of ``env`` without any variable that can carry the account password."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name not in constants.ACCOUNT_PASSWORD_ENV_VARS
+    }
+
+
 def agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProcess:
     """Run ``<binary> --help``, with stderr merged into stdout; cached per binary."""
     try:
@@ -107,6 +116,7 @@ def agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProces
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        env=without_account_password(os.environ),
         timeout=timeout,
         check=False,
         creationflags=no_window_creationflags(),
@@ -261,10 +271,9 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
     @classmethod
     def _child_env(cls, env: Dict[str, str]) -> Dict[str, str]:
         """``env`` over this process's environment, without the account password, for an agent or tendermint process."""
-        merged = {**os.environ, **env}
-        for name in constants.ACCOUNT_PASSWORD_ENV_VARS:
-            merged.pop(name, None)
-        return cls._inject_runtime_ca_bundle(merged)
+        return cls._inject_runtime_ca_bundle(
+            without_account_password({**os.environ, **env})
+        )
 
     def __init__(self, work_directory: Path, is_aea: bool) -> None:
         """Initialize the deployment runner."""

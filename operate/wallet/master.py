@@ -1173,10 +1173,7 @@ class EthereumMasterWallet(
                 )
                 if upgraded.decrypt(password) != plaintext:
                     raise ValueError("The re-encrypted mnemonic does not match.")
-                upgraded.store()
-                # store() can skip a write it cannot replace, so read back what is on disk.
-                if not EncryptedData.load(self.mnemonic_path).uses_current_params():
-                    raise OSError("The re-encrypted mnemonic was not written.")
+                upgraded.store_confirmed()
             except Exception:  # pylint: disable=broad-except
                 logger.error(
                     "Could not finish re-encrypting the mnemonic at %s.",

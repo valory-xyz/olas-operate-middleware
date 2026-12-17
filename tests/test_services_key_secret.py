@@ -34,19 +34,21 @@ from aea_ledger_ethereum.ethereum import EthereumCrypto
 from autonomy.constants import DEFAULT_KEYS_FILE
 
 from operate.cli import OperateApp
-from operate.constants import DEPLOYMENT_DIR, OPERATE
+from operate.constants import ACCOUNT_PASSWORD_ENV_VARS, DEPLOYMENT_DIR, OPERATE
 from operate.operate_types import DeployedNodes, DeploymentStatus
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
     HostPythonHostDeploymentRunner,
     PASSWORD_STDIN_ARG,
     PyInstallerHostDeploymentRunnerMac,
+    agent_runner_help,
 )
 from operate.services.manage import ServiceManager
 from operate.services.service import (
     Deployment,
     HostDeploymentGenerator,
     SERVICE_CONFIG_PREFIX,
+    agent_environment,
     key_copy_paths,
     remove_key_copies,
 )
@@ -57,6 +59,12 @@ ACCOUNT_PASSWORD = "account-password-1"  # nosec B105
 NEW_ACCOUNT_PASSWORD = "account-password-2"  # nosec B105
 KEY_SECRET = "per-start-key-secret"  # nosec B105
 KEY_COPY = "ethereum_private_key.txt"
+# Written out here so a variable dropped from the shared list fails these tests.
+ACCOUNT_PASSWORD_VARIABLES = (
+    "OPERATE_USER_PASSWORD",
+    "OPERATE_PASSWORD",
+    "OLD_OPERATE_PASSWORD",
+)
 
 
 @pytest.fixture(name="operate")
@@ -264,8 +272,8 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
     work_dir = tmp_path / "service" / DEPLOYMENT_DIR
     _write_key_copy(operate, work_dir, KEY_SECRET)
     (work_dir / "tendermint.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("OPERATE_PASSWORD", ACCOUNT_PASSWORD)
-    monkeypatch.setenv("OPERATE_USER_PASSWORD", ACCOUNT_PASSWORD)
+    for name in ACCOUNT_PASSWORD_ENV_VARS:
+        monkeypatch.setenv(name, ACCOUNT_PASSWORD)
     runner = runner_class(work_dir, is_aea=False)
     envs: t.List[t.Dict[str, str]] = []
 
@@ -292,7 +300,27 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
 
     assert len(envs) == 2
     for env in envs:
-        assert not {"OPERATE_PASSWORD", "OPERATE_USER_PASSWORD"} & env.keys()
+        assert not set(ACCOUNT_PASSWORD_VARIABLES) & env.keys()
+        assert ACCOUNT_PASSWORD not in env.values()
+
+
+def test_agent_help_and_checks_never_inherit_account_password_variables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The agent's --help probe and the environment its build and prestart check use carry no account password variable."""
+    for name in ACCOUNT_PASSWORD_ENV_VARS:
+        monkeypatch.setenv(name, ACCOUNT_PASSWORD)
+    service = MagicMock()
+    service.env_variables_as_environment.return_value = {"SERVICE_VAR": "1"}
+
+    with patch(
+        "operate.services.deployment_runner.subprocess.run",
+        return_value=MagicMock(returncode=1),
+    ) as run:
+        agent_runner_help(str(tmp_path / "missing_runner"), timeout=1)
+
+    for env in (run.call_args.kwargs["env"], agent_environment(service, os.environ)):
+        assert not set(ACCOUNT_PASSWORD_VARIABLES) & env.keys()
         assert ACCOUNT_PASSWORD not in env.values()
 
 

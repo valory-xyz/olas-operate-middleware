@@ -37,7 +37,6 @@ WALLETS_DIR = "wallets"
 WALLET_RECOVERY_DIR = "wallet_recovery"
 FUNDING_RUNS_DIR = "funding_runs"
 DEPLOYMENT_DIR = "deployment"
-# The build folder's subfolder the agent runs in.
 DEPLOYMENT_AGENT_DIR = "agent"
 # The agent key file a host build writes; host deployments run on the default ledger.
 KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
@@ -53,11 +52,14 @@ ACHIEVEMENTS_NOTIFICATIONS_JSON = "achievements_notifications.json"
 PEARL_STORE_JSON = "pearl_store.json"
 VERSION_FILE = "operate.version"
 SETTINGS_JSON = "settings.json"
-# Environment variables that can carry the account password; no child process gets them.
+OPERATE_USER_PASSWORD_ENV_VAR = "OPERATE_USER_PASSWORD"
+OPERATE_PASSWORD_ENV_VAR = "OPERATE_PASSWORD"
+OLD_OPERATE_PASSWORD_ENV_VAR = "OLD_OPERATE_PASSWORD"
+# Dropped from the environment of the agent, its checks and tendermint.
 ACCOUNT_PASSWORD_ENV_VARS = (
-    "OPERATE_PASSWORD",
-    "OPERATE_USER_PASSWORD",
-    "OLD_OPERATE_PASSWORD",
+    OPERATE_USER_PASSWORD_ENV_VAR,
+    OPERATE_PASSWORD_ENV_VAR,
+    OLD_OPERATE_PASSWORD_ENV_VAR,
 )
 FUNDING_REQUIREMENTS_JSON = "funding_requirements.json"
 DEFAULT_TOPUP_THRESHOLD = 0.5

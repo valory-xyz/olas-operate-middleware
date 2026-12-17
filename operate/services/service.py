@@ -125,7 +125,11 @@ from operate.operate_types import (
 )
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.services.deployment_runner import run_host_deployment, stop_host_deployment
+from operate.services.deployment_runner import (
+    run_host_deployment,
+    stop_host_deployment,
+    without_account_password,
+)
 from operate.services.service_allowlist import check_env_names
 from operate.services.utils import tendermint
 from operate.utils import (
@@ -526,8 +530,8 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
 def agent_environment(
     service: "Service", base: t.Mapping[str, str]
 ) -> t.Dict[str, str]:
-    """The environment the agent runs with: base without an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
-    env = {**base}
+    """The environment the agent runs with: base without the account password or an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
+    env = without_account_password(base)
     env.pop(AGENT_RELEASE_ENV_VAR, None)
     env.update(service.env_variables_as_environment())
     return env

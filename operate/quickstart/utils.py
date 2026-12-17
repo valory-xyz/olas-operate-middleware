@@ -315,8 +315,7 @@ def ask_yes_or_no(question: str) -> bool:
             return False
 
 
-# Passwords already taken out of the environment, so a second read (a confirmation
-# or a retry) still finds them while no child process can inherit them.
+# Popped from the environment so no child inherits them; kept for a confirmation or retry read.
 _PASSWORDS_FROM_ENV: Dict[str, str] = {}
 
 
