@@ -140,7 +140,7 @@ def _params(password_hash: str) -> argon2.Parameters:
 
 
 def test_hasher_is_argon2id_within_the_memory_cap() -> None:
-    """The shared hasher is argon2id, costs more than the library default, and stays within 128 MiB."""
+    """The shared hasher is argon2id, costs more than the library default, and stays within the memory cap."""
     default = argon2.PasswordHasher()
     assert PASSWORD_HASHER.type is argon2.Type.ID
     assert PASSWORD_HASHER.memory_cost <= MAX_HASH_MEMORY_KIB
@@ -195,6 +195,27 @@ def test_rehash_that_cannot_be_stored_still_accepts_the_password(
 
     with (
         patch.object(UserAccount, "store", side_effect=OSError("disk full")),
+        patch("operate.account.user.logger") as logger,
+    ):
+        assert account.is_valid(password=password)
+
+    logger.error.assert_called_once()
+    assert UserAccount.load(account_path).password_hash == old_hash
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["argon2_defaults", "sha256"])
+def test_rehash_whose_replace_is_skipped_is_logged(
+    tmp_path: Path, legacy: bool
+) -> None:
+    """A re-hash the file store skips without raising is logged, and the old hash stays on disk."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    old_hash = LEGACY_SHA256_HASH if legacy else argon2.PasswordHasher().hash(password)
+    UserAccount(password_hash=old_hash, path=account_path).store()
+    account = UserAccount.load(account_path)
+
+    with (
+        patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
         patch("operate.account.user.logger") as logger,
     ):
         assert account.is_valid(password=password)

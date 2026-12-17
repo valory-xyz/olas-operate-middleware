@@ -81,10 +81,12 @@ class UserAccount(LocalResource):
             return False
 
     def _rehash(self, password: str) -> None:
-        """Store the hash at the current cost; the old hash still verifies, so a failed write is only logged."""
-        self.password_hash = argon2id(password=password)
+        """Store the hash with the current parameters; the old hash still verifies, so a failed write is only logged."""
         try:
-            self.store()
+            self.force_update(password)
+            # store() can skip a write it cannot replace, so read back what is on disk.
+            if UserAccount.load(self.path).password_hash != self.password_hash:
+                raise OSError("The re-hashed password was not written.")
         except OSError:
             logger.error(
                 "Could not store the re-hashed password at %s.",
