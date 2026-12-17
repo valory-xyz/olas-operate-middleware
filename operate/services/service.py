@@ -42,9 +42,7 @@ from pathlib import Path
 
 import requests
 from aea.configurations.constants import (
-    DEFAULT_LEDGER,
     PRIVATE_KEY,
-    PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
 )
 from aea.helpers.base import IPFS_HASH_REGEX
@@ -80,12 +78,14 @@ from operate.constants import (
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
     AGENT_RELEASE_ENV_VAR,
     CONFIG_JSON,
+    DEPLOYMENT_AGENT_DIR,
     DEPLOYMENT_DIR,
     DEPLOYMENT_JSON,
     FEED_JSONL,
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_READ_BLOCK_SIZE,
     HEALTHCHECK_JSON,
+    KEY_COPY_FILE,
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
@@ -144,8 +144,6 @@ ALL_PARTICIPANTS = "all_participants"
 CONSENSUS_THRESHOLD = "consensus_threshold"
 SERVICE_CONFIG_VERSION = 9
 SERVICE_CONFIG_PREFIX = "sc-"
-# The agent key file a host build writes; host deployments run on the default ledger.
-KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
 
 NON_EXISTENT_MULTISIG = None
 NON_EXISTENT_TOKEN = -1
@@ -425,7 +423,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
     ) -> "HostDeploymentGenerator":
         """Generate agent and tendermint configurations"""
         self.build_dir.mkdir(exist_ok=True, parents=True)
-        (self.build_dir / "agent").mkdir(exist_ok=True, parents=True)
+        (self.build_dir / DEPLOYMENT_AGENT_DIR).mkdir(exist_ok=True, parents=True)
         agent = self.service_builder.generate_agent(agent_n=0)
         agent = {key: f"{value}" for key, value in agent.items()}
         (self.build_dir / "agent.json").write_text(
@@ -461,7 +459,7 @@ def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
     return (
         service_path / DEFAULT_KEYS_FILE,
         build / KEY_COPY_FILE,
-        build / "agent" / KEY_COPY_FILE,
+        build / DEPLOYMENT_AGENT_DIR / KEY_COPY_FILE,
     )
 
 
@@ -633,7 +631,7 @@ class Deployment(LocalResource):
 
     def copy_previous_agent_run_logs(self) -> None:
         """Retain the finished agent run's log without discarding the earlier ones."""
-        source_path = self.path / DEPLOYMENT_DIR / "agent" / "log.txt"
+        source_path = self.path / DEPLOYMENT_DIR / DEPLOYMENT_AGENT_DIR / "log.txt"
         # An empty log is not evidence, and rotating it in would age real
         # evidence out -- the failure this retention exists to prevent.
         if not source_path.exists() or source_path.stat().st_size == 0:

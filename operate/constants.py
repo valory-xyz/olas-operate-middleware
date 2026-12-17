@@ -23,6 +23,7 @@ import re
 from pathlib import Path
 
 import argon2
+from aea.configurations.constants import DEFAULT_LEDGER, PRIVATE_KEY_PATH_SCHEMA
 from web3 import Web3
 
 from operate.serialization import BigInt
@@ -36,6 +37,10 @@ WALLETS_DIR = "wallets"
 WALLET_RECOVERY_DIR = "wallet_recovery"
 FUNDING_RUNS_DIR = "funding_runs"
 DEPLOYMENT_DIR = "deployment"
+# The build folder's subfolder the agent runs in.
+DEPLOYMENT_AGENT_DIR = "agent"
+# The agent key file a host build writes; host deployments run on the default ledger.
+KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
 DEPLOYMENT_JSON = "deployment.json"
 CONFIG_JSON = "config.json"
 USER_JSON = "user.json"

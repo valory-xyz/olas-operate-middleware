@@ -402,12 +402,14 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 _ = self._prepare_agent_env()  # env not used in this method
 
                 # Add keys
-                # Remove existing ethereum_private_key.txt if present (may be included in agent.zip)
+                # Remove the existing key file if present (may be included in agent.zip)
                 private_key_in_agent = (
-                    working_dir / "agent" / "ethereum_private_key.txt"
+                    working_dir
+                    / constants.DEPLOYMENT_AGENT_DIR
+                    / constants.KEY_COPY_FILE
                 )
 
-                agent_alias_name = "agent"
+                agent_alias_name = constants.DEPLOYMENT_AGENT_DIR
                 agent_dir_full_path = Path(working_dir) / agent_alias_name
 
                 if not self._is_aea:  # pragma: no cover
@@ -416,7 +418,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     # copy key here
                     # Add keys securely
                     secure_copy_private_key(
-                        src=working_dir / "ethereum_private_key.txt",
+                        src=working_dir / constants.KEY_COPY_FILE,
                         dst=private_key_in_agent,
                     )
                     # return cause dont need to perform all other actions in setup with aea commands
@@ -443,7 +445,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
 
                 # Add keys securely
                 secure_copy_private_key(
-                    src=working_dir / "ethereum_private_key.txt",
+                    src=working_dir / constants.KEY_COPY_FILE,
                     dst=private_key_in_agent,
                 )
 
@@ -453,7 +455,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     "--password",
                     key_secret,
                     "ethereum",
-                    cwd=working_dir / "agent",
+                    cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
                 )
                 self._run_aea_command(
                     "-s",
@@ -462,7 +464,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     key_secret,
                     "ethereum",
                     "--connection",
-                    cwd=working_dir / "agent",
+                    cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
                 )
 
                 self._run_aea_command(
@@ -470,7 +472,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     "issue-certificates",
                     "--password",
                     key_secret,
-                    cwd=working_dir / "agent",
+                    cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
                 )
 
                 # Success - break out of retry loop
@@ -539,7 +541,10 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         # Remove existing ethereum keys if present (tolerant to errors)
         try:
             self._run_aea_command(
-                "-s", "remove-key", "ethereum", cwd=working_dir / "agent"
+                "-s",
+                "remove-key",
+                "ethereum",
+                cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
             )
         except RuntimeError:
             self.logger.debug("Failed to remove ethereum key (may not exist)")
@@ -550,7 +555,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 "remove-key",
                 "ethereum",
                 "--connection",
-                cwd=working_dir / "agent",
+                cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
             )
         except RuntimeError:
             self.logger.debug(
@@ -998,7 +1003,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
         )
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=args,
-            cwd=working_dir / "agent",
+            cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
             stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
@@ -1147,7 +1152,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         )
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
-            cwd=working_dir / "agent",
+            cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
             stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
@@ -1208,7 +1213,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         )
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
-            cwd=str(working_dir / "agent"),
+            cwd=str(working_dir / constants.DEPLOYMENT_AGENT_DIR),
             env=env,
             stdin=subprocess.PIPE if key_secret_on_stdin else None,
             stdout=self._agent_log_file,
@@ -1334,7 +1339,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
                 "--timeout",
                 "600",
             ],
-            cwd=self._work_directory / "agent",
+            cwd=self._work_directory / constants.DEPLOYMENT_AGENT_DIR,
         )
 
 
