@@ -2331,6 +2331,12 @@ class TestUpdateUserParamsFromTemplate:
 class TestConsumeEnvVariables:
     """Tests for Service.consume_env_variables()."""
 
+    @pytest.fixture(autouse=True)
+    def _restore_environ(self) -> t.Iterator[None]:
+        """Undo every variable consume_env_variables() sets, the release tag included."""
+        with patch.dict(os.environ):
+            yield
+
     def test_sets_env_variables_from_service(self, tmp_path: Path) -> None:
         """consume_env_variables() sets each env_variable into os.environ."""
         service = _make_service(tmp_path)
