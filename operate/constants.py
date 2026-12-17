@@ -22,6 +22,7 @@
 import re
 from pathlib import Path
 
+import argon2
 from web3 import Web3
 
 from operate.serialization import BigInt
@@ -134,6 +135,16 @@ IPFS_CHECK_URL = "https://gateway.autonolas.tech/ipfs/bafybeigcllaxn4ycjjvika3zd
 MSG_NEW_PASSWORD_MISSING = "'new_password' is required."  # nosec
 MSG_INVALID_PASSWORD = "Password is not valid."  # nosec
 MSG_INVALID_MNEMONIC = "Seed phrase is not valid."  # nosec
+# The ``error`` code of a password try the limiter refuses; clients match it exactly.
+MSG_TOO_MANY_ATTEMPTS = "too_many_attempts"
+
+# Shared by the account hash and the seed phrase file, so neither is cheaper to guess.
+PASSWORD_HASHER = argon2.PasswordHasher(
+    time_cost=3,
+    memory_cost=128 * 1024,  # KiB
+    parallelism=4,
+    type=argon2.Type.ID,
+)
 
 MSG_SAFE_CREATION_FAILED = "Failed to create Safe."
 MSG_SAFE_CREATED_TRANSFER_COMPLETED = "Safe created and funded successfully."

@@ -19,51 +19,48 @@
 
 """Tests for the password limiter in front of every user-facing password route."""
 
+import asyncio
 import inspect
 import typing as t
 from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from starlette.testclient import TestClient
 
 from operate import cli
 from operate.account.password_limiter import PasswordLimiter, PasswordState
+from operate.account.user import UserAccount
 from operate.cli import OperateApp
 from operate.constants import OPERATE
 from operate.operate_http import route_checks
 
-from tests.constants import launch_client
+from tests.constants import (
+    CORRECT_PASSWORD,
+    FakeClock,
+    WRONG_PASSWORD,
+    launch_client,
+)
 from tests.test_cli_unit import _make_mock_operate, _open_app
 
-CORRECT = "correct-password"  # nosec B105
-WRONG = "wrong-password"  # nosec B105
 NEW = "new-password-123"  # nosec B105
 STATUS_ROUTE = "/api/account/password_limiter"
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Pearl:
-    """A middleware app whose account password is ``CORRECT``, with a fake clock."""
+    """A middleware app whose account password is ``CORRECT_PASSWORD``, with a fake clock."""
 
     def __init__(self) -> None:
-        self.clock = _Clock()
-        self.passwords = {"current": CORRECT}
+        self.clock = FakeClock()
+        self.passwords = {"current": CORRECT_PASSWORD}
         self.account = MagicMock()
         self.account.is_valid.side_effect = (
             lambda password: password == self.passwords["current"]
         )
         self.operate = _make_mock_operate()
         self.operate.user_account = self.account
-        self.operate.password = CORRECT
+        self.operate.password = CORRECT_PASSWORD
         self.operate.password_limiter = PasswordLimiter(clock=self.clock)
 
 
@@ -106,7 +103,7 @@ def _fail_after_each_wait(
     response = None
     for _ in range(times):
         pearl.clock.now += PasswordLimiter.WAIT_SECONDS
-        response = _send(client, route, WRONG)
+        response = _send(client, route, WRONG_PASSWORD)
     return response
 
 
@@ -121,23 +118,24 @@ def fixture_pearl() -> t.Iterator[t.Tuple[_Pearl, TestClient]]:
 
 
 def test_count_is_shared_across_routes(pearl: t.Tuple[_Pearl, TestClient]) -> None:
-    """Four wrong passwords at login and one at withdraw start the 5 s wait."""
+    """Wrong passwords one short of SLOW_AFTER at login and one at withdraw start the wait."""
     app, client = pearl
     for _ in range(PasswordLimiter.SLOW_AFTER - 1):
-        response = _send(client, "login", WRONG)
+        response = _send(client, "login", WRONG_PASSWORD)
         assert response.status_code == HTTPStatus.UNAUTHORIZED
         assert response.json() == {"error": "Password is not valid."}
 
-    response = _send(client, "withdraw", WRONG)
+    response = _send(client, "withdraw", WRONG_PASSWORD)
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    wait = PasswordLimiter.WAIT_SECONDS
     assert response.json() == {
         "error": "too_many_attempts",
         "state": "slowed",
-        "retry_after": 5,
+        "retry_after": wait,
     }
-    assert response.headers["Retry-After"] == "5"
-    assert app.operate.password_limiter.status() == (PasswordState.SLOWED, 5)
+    assert response.headers["Retry-After"] == str(wait)
+    assert app.operate.password_limiter.status() == (PasswordState.SLOWED, wait)
 
 
 def test_try_during_wait_is_refused_and_not_counted(
@@ -146,44 +144,48 @@ def test_try_during_wait_is_refused_and_not_counted(
     """A try inside the wait answers 429 slowed, without checking the password."""
     app, client = pearl
     for _ in range(PasswordLimiter.SLOW_AFTER):
-        _send(client, "login", WRONG)
+        _send(client, "login", WRONG_PASSWORD)
     checks = app.account.is_valid.call_count
 
     app.clock.now += 2
-    response = _send(client, "mnemonic", CORRECT)
+    response = _send(client, "mnemonic", CORRECT_PASSWORD)
 
+    remaining = PasswordLimiter.WAIT_SECONDS - 2
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert response.json() == {
         "error": "too_many_attempts",
         "state": "slowed",
-        "retry_after": 3,
+        "retry_after": remaining,
     }
-    assert response.headers["Retry-After"] == "3"
+    assert response.headers["Retry-After"] == str(remaining)
     assert app.account.is_valid.call_count == checks
 
 
 def test_correct_password_resets_count(pearl: t.Tuple[_Pearl, TestClient]) -> None:
-    """The right password after 19 failures logs in and clears the count."""
+    """The right password one failure short of the lock logs in and clears the count."""
     app, client = pearl
     _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER - 1)
 
     app.clock.now += PasswordLimiter.WAIT_SECONDS
-    assert _send(client, "login", CORRECT).status_code == HTTPStatus.OK
+    assert _send(client, "login", CORRECT_PASSWORD).status_code == HTTPStatus.OK
 
     for _ in range(PasswordLimiter.SLOW_AFTER - 1):
-        assert _send(client, "login", WRONG).status_code == HTTPStatus.UNAUTHORIZED
+        assert (
+            _send(client, "login", WRONG_PASSWORD).status_code
+            == HTTPStatus.UNAUTHORIZED
+        )
 
 
-@pytest.mark.parametrize("route", list(_password_requests(CORRECT)))
-def test_twentieth_failure_locks_every_route(
+@pytest.mark.parametrize("route", list(_password_requests(CORRECT_PASSWORD)))
+def test_lock_after_failure_locks_every_route(
     pearl: t.Tuple[_Pearl, TestClient], route: str
 ) -> None:
-    """The 20th wrong password answers 429 locked; then every password route refuses, even the right password."""
+    """The LOCK_AFTER-th wrong password answers 429 locked; then every password route refuses, even the right password."""
     app, client = pearl
     _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER - 1)
 
     app.clock.now += PasswordLimiter.WAIT_SECONDS
-    response = _send(client, "login", WRONG)
+    response = _send(client, "login", WRONG_PASSWORD)
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert response.json() == {
         "error": "too_many_attempts",
@@ -193,34 +195,41 @@ def test_twentieth_failure_locks_every_route(
     assert "Retry-After" not in response.headers
 
     app.clock.now += 3600
-    response = _send(client, route, CORRECT)
+    response = _send(client, route, CORRECT_PASSWORD)
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert response.json()["state"] == "locked"
 
 
-@pytest.mark.parametrize("route", list(_password_requests(CORRECT)))
+@pytest.mark.parametrize("route", list(_password_requests(CORRECT_PASSWORD)))
 def test_each_password_route_counts_wrong_passwords(
     pearl: t.Tuple[_Pearl, TestClient], route: str
 ) -> None:
     """Every password route adds its wrong passwords to the shared count."""
     app, client = pearl
     for _ in range(PasswordLimiter.SLOW_AFTER - 1):
-        _send(client, "login", WRONG)
+        _send(client, "login", WRONG_PASSWORD)
 
-    response = _send(client, route, WRONG)
+    response = _send(client, route, WRONG_PASSWORD)
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert app.operate.password_limiter.status()[0] is PasswordState.SLOWED
 
 
 def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
-    """A successful seed phrase reset while locked opens checks, and the new password logs in."""
+    """A seed phrase reset while locked runs off the event loop, opens checks, and the new password logs in."""
     app, client = pearl
     _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER)
     assert app.operate.password_limiter.status()[0] is PasswordState.LOCKED
 
     def _reset(mnemonic: str, new_password: str) -> None:
+        try:
+            asyncio.get_running_loop()
+            on_the_event_loop.append(True)
+        except RuntimeError:
+            on_the_event_loop.append(False)
         app.passwords["current"] = new_password
+
+    on_the_event_loop: t.List[bool] = []
 
     app.operate.update_password_with_mnemonic.side_effect = _reset
     response = client.put(
@@ -228,6 +237,7 @@ def test_mnemonic_reset_clears_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
     )
 
     assert response.status_code == HTTPStatus.OK
+    assert on_the_event_loop == [False]
     assert client.get(STATUS_ROUTE).json() == {"state": "open", "retry_after": None}
     assert _send(client, "login", NEW).status_code == HTTPStatus.OK
 
@@ -252,25 +262,34 @@ def test_update_password_with_wrong_old_password_answers_as_before(
     """A wrong old password is counted once and answers the same 400 as before, without changing anything."""
     app, client = pearl
 
-    response = _send(client, "update_password", WRONG)
+    response = _send(client, "update_password", WRONG_PASSWORD)
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
     assert response.json() == {
         "error": "Failed to update password: Password is not valid."
     }
-    app.operate.update_password.assert_not_called()
+    app.operate.change_password.assert_not_called()
+    # Counted once: the wait starts exactly at the SLOW_AFTER-th wrong password.
+    for _ in range(PasswordLimiter.SLOW_AFTER - 2):
+        assert _send(client, "login", WRONG_PASSWORD).status_code == (
+            HTTPStatus.UNAUTHORIZED
+        )
+    assert _send(client, "login", WRONG_PASSWORD).status_code == (
+        HTTPStatus.TOO_MANY_REQUESTS
+    )
 
 
 def test_update_password_with_right_old_password(
     pearl: t.Tuple[_Pearl, TestClient],
 ) -> None:
-    """The right old password updates the password."""
+    """The right old password changes the password, checked once."""
     app, client = pearl
 
-    response = _send(client, "update_password", CORRECT)
+    response = _send(client, "update_password", CORRECT_PASSWORD)
 
     assert response.status_code == HTTPStatus.OK
-    app.operate.update_password.assert_called_once_with(CORRECT, NEW)
+    app.operate.change_password.assert_called_once_with(CORRECT_PASSWORD, NEW)
+    assert app.account.is_valid.call_count == 1
 
 
 def test_login_upgrades_mnemonic_encryption(
@@ -280,11 +299,11 @@ def test_login_upgrades_mnemonic_encryption(
     app, client = pearl
     upgrade = app.operate.wallet_manager.upgrade_mnemonic_encryption
 
-    _send(client, "login", WRONG)
+    _send(client, "login", WRONG_PASSWORD)
     upgrade.assert_not_called()
 
-    assert _send(client, "login", CORRECT).status_code == HTTPStatus.OK
-    upgrade.assert_called_once_with(CORRECT)
+    assert _send(client, "login", CORRECT_PASSWORD).status_code == HTTPStatus.OK
+    upgrade.assert_called_once_with(CORRECT_PASSWORD)
 
 
 def test_limiter_status_needs_no_login(pearl: t.Tuple[_Pearl, TestClient]) -> None:
@@ -294,12 +313,15 @@ def test_limiter_status_needs_no_login(pearl: t.Tuple[_Pearl, TestClient]) -> No
     assert client.get(STATUS_ROUTE).json() == {"state": "open", "retry_after": None}
 
     for _ in range(PasswordLimiter.SLOW_AFTER):
-        _send(client, "login", WRONG)
+        _send(client, "login", WRONG_PASSWORD)
     app.clock.now += 1
 
     response = client.get(STATUS_ROUTE)
     assert response.status_code == HTTPStatus.OK
-    assert response.json() == {"state": "slowed", "retry_after": 4}
+    assert response.json() == {
+        "state": "slowed",
+        "retry_after": PasswordLimiter.WAIT_SECONDS - 1,
+    }
 
 
 def test_limiter_status_requires_launch_token() -> None:
@@ -331,14 +353,31 @@ def test_routes_never_check_the_password_directly(
 
 
 def test_internal_checks_do_not_count(tmp_path: Path) -> None:
-    """The middleware's own re-checks of the password do not add to the count."""
+    """The middleware's own checks of the password do not add to the count."""
     operate = OperateApp(home=tmp_path / OPERATE)
-    operate.create_user_account(password=CORRECT)
+    operate.create_user_account(password=CORRECT_PASSWORD)
 
-    for _ in range(PasswordLimiter.LOCK_AFTER):
+    for _ in range(PasswordLimiter.SLOW_AFTER):
         with pytest.raises(ValueError, match="Password is not valid"):
-            operate.update_password(WRONG, NEW)
-        with pytest.raises(ValueError, match="Old password is not valid"):
-            operate.user_account.update(WRONG, NEW)
+            operate.update_password(WRONG_PASSWORD, NEW)
 
     assert operate.password_limiter.status() == (PasswordState.OPEN, None)
+
+
+def test_password_change_hashes_the_old_password_once(tmp_path: Path) -> None:
+    """A password change through the route verifies the old password once, and the new one then logs in."""
+    operate = OperateApp(home=tmp_path / OPERATE)
+    operate.create_user_account(password=CORRECT_PASSWORD)
+    is_valid = UserAccount.is_valid
+
+    with patch.object(
+        UserAccount, "is_valid", autospec=True, side_effect=is_valid
+    ) as verified:
+        stack, app, _, _ = _open_app(operate)
+        with stack:
+            with launch_client(app) as client:
+                response = _send(client, "update_password", CORRECT_PASSWORD)
+
+    assert response.status_code == HTTPStatus.OK
+    assert verified.call_count == 1
+    assert operate.user_account.is_valid(NEW)

@@ -30,7 +30,7 @@ from starlette.responses import JSONResponse
 
 from operate.account.password_limiter import PasswordLimiter, TooManyAttempts
 from operate.account.user import UserAccount
-from operate.constants import MSG_INVALID_PASSWORD
+from operate.constants import MSG_INVALID_PASSWORD, MSG_TOO_MANY_ATTEMPTS
 from operate.operate_http.exceptions import RouteCheckFailed
 
 
@@ -178,7 +178,7 @@ def add_too_many_attempts_handler(app: FastAPI) -> None:
         refusal = t.cast(TooManyAttempts, exc)
         return JSONResponse(
             content={
-                "error": "too_many_attempts",
+                "error": MSG_TOO_MANY_ATTEMPTS,
                 "state": refusal.state.value,
                 "retry_after": refusal.retry_after,
             },

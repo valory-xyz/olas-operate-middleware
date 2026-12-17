@@ -706,7 +706,7 @@ class TestAccountRoutes:
         """Cover line 626: ValueError during password update → BAD_REQUEST."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password.side_effect = ValueError("invalid")
+        m.change_password.side_effect = ValueError("invalid")
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -723,7 +723,7 @@ class TestAccountRoutes:
         """Cover lines 636-638: generic exception → INTERNAL_SERVER_ERROR."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password.side_effect = RuntimeError("unexpected")
+        m.change_password.side_effect = RuntimeError("unexpected")
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -3355,7 +3355,7 @@ class TestExtraCoverageLines:
         """Cover line 614: successful password update → OK."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password = MagicMock()  # no side_effect → succeeds
+        m.change_password = MagicMock()  # no side_effect → succeeds
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as c:

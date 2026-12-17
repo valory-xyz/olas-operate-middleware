@@ -21,6 +21,7 @@
 
 import asyncio
 import atexit
+import functools
 import multiprocessing
 import os
 import shutil
@@ -395,18 +396,20 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         )
 
     def update_password(self, old_password: str, new_password: str) -> None:
-        """Updates current password.
-
-        Authentication is anchored in ``user.json``. The wallet check accepts
-        either password so a daemon left half-committed by an interrupted run
-        can converge on retry — the wallet/keys updates are idempotent.
-        """
-
-        if not new_password:
-            raise ValueError(MSG_NEW_PASSWORD_MISSING)
-
+        """Updates current password."""
         if not self.user_account.is_valid(old_password):
             raise ValueError(MSG_INVALID_PASSWORD)
+        self.change_password(old_password, new_password)
+
+    def change_password(self, old_password: str, new_password: str) -> None:
+        """Updates current password; the caller has checked ``old_password`` against ``user.json``.
+
+        The wallet check accepts either password so a daemon left
+        half-committed by an interrupted run can converge on retry — the
+        wallet/keys updates are idempotent.
+        """
+        if not new_password:
+            raise ValueError(MSG_NEW_PASSWORD_MISSING)
 
         if not (
             self.wallet_manager.is_password_valid(old_password)
@@ -427,7 +430,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
                 "Some agent keys cannot be decrypted with the current or the "
                 f"new password: {', '.join(broken)}"
             )
-        self.user_account.update(old_password, new_password)
+        self.user_account.force_update(new_password)
 
     def update_password_with_mnemonic(self, mnemonic: str, new_password: str) -> None:
         """Updates current password using the mnemonic.
@@ -994,18 +997,22 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         try:
             if old_password:
                 if not await operate.password_limiter.check(
-                    operate.user_account, old_password
+                    operate.user_account,
+                    old_password,
+                    on_valid=functools.partial(
+                        operate.change_password, old_password, new_password
+                    ),
                 ):
                     raise ValueError(MSG_INVALID_PASSWORD)
-                await run_in_executor(
-                    operate.update_password, old_password, new_password
-                )
                 return JSONResponse(
                     content={"error": None, "message": "Password updated successfully."}
                 )
             if mnemonic:
-                operate.update_password_with_mnemonic(mnemonic, new_password)
-                operate.password_limiter.reset()
+                await operate.password_limiter.run_then_reset(
+                    functools.partial(
+                        operate.update_password_with_mnemonic, mnemonic, new_password
+                    )
+                )
                 return JSONResponse(
                     content={
                         "error": None,

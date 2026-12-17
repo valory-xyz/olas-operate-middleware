@@ -38,11 +38,11 @@ from cryptography.fernet import Fernet
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
 from web3 import Web3
 
-from operate.account.user import PASSWORD_HASHER
 from operate.constants import (
     ACHIEVEMENTS_NOTIFICATIONS_JSON,
     FERNET_KEY_LENGTH,
     NO_STAKING_PROGRAM_ID,
+    PASSWORD_HASHER,
     PEARL_STORE_JSON,
     ZERO_ADDRESS,
 )
@@ -606,7 +606,7 @@ class EncryptedData(LocalResource):
         memory_cost = ph.memory_cost
         parallelism = ph.parallelism
         hash_len = FERNET_KEY_LENGTH
-        argon2_type = argon2.Type.ID
+        argon2_type = ph.type
         key = argon2.low_level.hash_secret_raw(
             secret=password.encode(),
             salt=salt,

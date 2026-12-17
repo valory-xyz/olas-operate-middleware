@@ -32,26 +32,17 @@ from operate.account.password_limiter import (
     TooManyAttempts,
 )
 
-CORRECT = "correct-password"  # nosec B105
-WRONG = "wrong-password"  # nosec B105
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
+from tests.constants import CORRECT_PASSWORD, FakeClock, WRONG_PASSWORD
 
 
 def _account() -> MagicMock:
     account = MagicMock()
-    account.is_valid.side_effect = lambda password: password == CORRECT
+    account.is_valid.side_effect = lambda password: password == CORRECT_PASSWORD
     return account
 
 
-def _limiter() -> t.Tuple[PasswordLimiter, _Clock]:
-    clock = _Clock()
+def _limiter() -> t.Tuple[PasswordLimiter, FakeClock]:
+    clock = FakeClock()
     return PasswordLimiter(clock=clock), clock
 
 
@@ -60,14 +51,14 @@ async def _fail(
 ) -> t.Optional[TooManyAttempts]:
     """Send one wrong password; the refusal it got, if any."""
     try:
-        assert await limiter.check(account, WRONG) is False
+        assert await limiter.check(account, WRONG_PASSWORD) is False
         return None
     except TooManyAttempts as e:
         return e
 
 
 async def _fail_after_each_wait(
-    limiter: PasswordLimiter, clock: _Clock, account: MagicMock, times: int
+    limiter: PasswordLimiter, clock: FakeClock, account: MagicMock, times: int
 ) -> None:
     for _ in range(times):
         clock.now += PasswordLimiter.WAIT_SECONDS
@@ -75,20 +66,20 @@ async def _fail_after_each_wait(
 
 
 def test_wrong_passwords_below_the_limit_are_answered_false() -> None:
-    """The first four wrong passwords are counted and answered False, with no wait."""
+    """Wrong passwords short of SLOW_AFTER are counted and answered False, with no wait."""
     limiter, _ = _limiter()
     account = _account()
 
     async def _run() -> None:
         for _ in range(PasswordLimiter.SLOW_AFTER - 1):
-            assert await limiter.check(account, WRONG) is False
+            assert await limiter.check(account, WRONG_PASSWORD) is False
         assert limiter.status() == (PasswordState.OPEN, None)
 
     asyncio.run(_run())
 
 
-def test_fifth_failure_starts_the_wait() -> None:
-    """The fifth wrong password is answered with a slowed refusal and a 5 s wait."""
+def test_slow_after_failure_starts_the_wait() -> None:
+    """The SLOW_AFTER-th wrong password is answered with a slowed refusal and a WAIT_SECONDS wait."""
     limiter, clock = _limiter()
     account = _account()
 
@@ -97,11 +88,12 @@ def test_fifth_failure_starts_the_wait() -> None:
             await _fail(limiter, account)
         refusal = await _fail(limiter, account)
         assert refusal is not None
-        assert (refusal.state, refusal.retry_after) == (PasswordState.SLOWED, 5)
-        assert limiter.status() == (PasswordState.SLOWED, 5)
-        clock.now += 2.5
-        assert limiter.status() == (PasswordState.SLOWED, 3)
-        clock.now += 2.5
+        wait = PasswordLimiter.WAIT_SECONDS
+        assert (refusal.state, refusal.retry_after) == (PasswordState.SLOWED, wait)
+        assert limiter.status() == (PasswordState.SLOWED, wait)
+        clock.now += wait - 0.5
+        assert limiter.status() == (PasswordState.SLOWED, 1)
+        clock.now += 0.5
         assert limiter.status() == (PasswordState.OPEN, None)
 
     asyncio.run(_run())
@@ -119,9 +111,9 @@ def test_try_during_wait_is_refused_and_not_counted() -> None:
 
         clock.now += 1
         with pytest.raises(TooManyAttempts) as refusal:
-            await limiter.check(account, CORRECT)
+            await limiter.check(account, CORRECT_PASSWORD)
         assert refusal.value.state is PasswordState.SLOWED
-        assert refusal.value.retry_after == 4
+        assert refusal.value.retry_after == PasswordLimiter.WAIT_SECONDS - 1
         assert account.is_valid.call_count == hashes
 
         # Had the refused try counted, these would reach LOCK_AFTER and lock.
@@ -139,7 +131,7 @@ def test_try_during_wait_is_refused_and_not_counted() -> None:
 
 
 def test_correct_password_resets_count() -> None:
-    """A correct password after 19 failures is accepted and clears the count."""
+    """A correct password one failure short of the lock is accepted and clears the count."""
     limiter, clock = _limiter()
     account = _account()
 
@@ -148,17 +140,17 @@ def test_correct_password_resets_count() -> None:
             limiter, clock, account, PasswordLimiter.LOCK_AFTER - 1
         )
         clock.now += PasswordLimiter.WAIT_SECONDS
-        assert await limiter.check(account, CORRECT) is True
+        assert await limiter.check(account, CORRECT_PASSWORD) is True
         assert limiter.status() == (PasswordState.OPEN, None)
-        # Count back to 0: four more wrong ones neither wait nor lock.
+        # Count back to 0: SLOW_AFTER - 1 more wrong ones neither wait nor lock.
         for _ in range(PasswordLimiter.SLOW_AFTER - 1):
-            assert await limiter.check(account, WRONG) is False
+            assert await limiter.check(account, WRONG_PASSWORD) is False
 
     asyncio.run(_run())
 
 
-def test_twentieth_failure_locks() -> None:
-    """The twentieth wrong password locks: refused with no retry time, even with the right password."""
+def test_lock_after_failure_locks() -> None:
+    """The LOCK_AFTER-th wrong password locks: refused with no retry time, even with the right password."""
     limiter, clock = _limiter()
     account = _account()
 
@@ -174,7 +166,7 @@ def test_twentieth_failure_locks() -> None:
         clock.now += 3600
         hashes = account.is_valid.call_count
         with pytest.raises(TooManyAttempts) as locked:
-            await limiter.check(account, CORRECT)
+            await limiter.check(account, CORRECT_PASSWORD)
         assert locked.value.state is PasswordState.LOCKED
         assert account.is_valid.call_count == hashes
 
@@ -191,13 +183,13 @@ def test_reset_clears_the_lock() -> None:
         assert limiter.status()[0] is PasswordState.LOCKED
         limiter.reset()
         assert limiter.status() == (PasswordState.OPEN, None)
-        assert await limiter.check(account, CORRECT) is True
+        assert await limiter.check(account, CORRECT_PASSWORD) is True
 
     asyncio.run(_run())
 
 
 def test_parallel_burst_cannot_overshoot() -> None:
-    """30 parallel wrong tries count exactly 5; repeated bursts never count more than 20."""
+    """A parallel burst counts exactly SLOW_AFTER; repeated bursts never count more than LOCK_AFTER."""
     limiter, clock = _limiter()
     account = _account()
 
@@ -227,7 +219,7 @@ def test_password_check_runs_in_executor() -> None:
     def _slow_is_valid(password: str) -> bool:
         hashing.set()
         release.wait(timeout=5)
-        return password == CORRECT
+        return password == CORRECT_PASSWORD
 
     account = MagicMock()
     account.is_valid.side_effect = _slow_is_valid
@@ -238,10 +230,92 @@ def test_password_check_runs_in_executor() -> None:
         return "served"
 
     async def _run() -> None:
-        check = asyncio.ensure_future(limiter.check(account, CORRECT))
+        check = asyncio.ensure_future(limiter.check(account, CORRECT_PASSWORD))
         assert await asyncio.wait_for(_other_route(), timeout=2) == "served"
         assert not check.done()
         release.set()
         assert await check is True
 
     asyncio.run(_run())
+
+
+def test_on_valid_runs_before_any_other_check() -> None:
+    """Work run on a right password finishes before a check started meanwhile is answered."""
+    limiter, _ = _limiter()
+    account = _account()
+    changing = threading.Event()
+    release = threading.Event()
+    order: t.List[str] = []
+
+    def _change() -> None:
+        changing.set()
+        release.wait(timeout=5)
+        order.append("change")
+
+    async def _run() -> None:
+        change = asyncio.ensure_future(
+            limiter.check(account, CORRECT_PASSWORD, on_valid=_change)
+        )
+        while not changing.is_set():
+            await asyncio.sleep(0.001)
+        other = asyncio.ensure_future(limiter.check(account, CORRECT_PASSWORD))
+        await asyncio.sleep(0.01)
+        assert not other.done()
+        assert account.is_valid.call_count == 1
+        release.set()
+        assert await change is True
+        assert await other is True
+        order.append("other")
+
+    asyncio.run(_run())
+    assert order == ["change", "other"]
+
+
+def test_on_valid_does_not_run_for_a_wrong_password() -> None:
+    """A wrong password runs no work and is counted."""
+    limiter, _ = _limiter()
+    on_valid = MagicMock()
+
+    async def _run() -> None:
+        assert (
+            await limiter.check(_account(), WRONG_PASSWORD, on_valid=on_valid) is False
+        )
+
+    asyncio.run(_run())
+    on_valid.assert_not_called()
+
+
+def test_run_then_reset_clears_the_lock_only_on_success() -> None:
+    """The work runs in the pool even while locked; the count is cleared only if it succeeds."""
+    limiter, clock = _limiter()
+    account = _account()
+
+    def _fails() -> None:
+        raise ValueError("wrong seed phrase")
+
+    async def _run() -> None:
+        await _fail_after_each_wait(limiter, clock, account, PasswordLimiter.LOCK_AFTER)
+        with pytest.raises(ValueError, match="wrong seed phrase"):
+            await limiter.run_then_reset(_fails)
+        assert limiter.status() == (PasswordState.LOCKED, None)
+        await limiter.run_then_reset(lambda: None)
+        assert limiter.status() == (PasswordState.OPEN, None)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("state", "retry_after"),
+    [
+        (PasswordState.OPEN, None),
+        (PasswordState.OPEN, 5),
+        (PasswordState.SLOWED, None),
+        (PasswordState.LOCKED, 5),
+    ],
+)
+def test_refusal_rejects_impossible_states(
+    state: PasswordState, retry_after: t.Optional[int]
+) -> None:
+    """A refusal is either slowed with a retry time or locked without one."""
+    with pytest.raises(ValueError, match="Not a refusal"):
+        TooManyAttempts(state=state, retry_after=retry_after)

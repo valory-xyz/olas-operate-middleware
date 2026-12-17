@@ -20,20 +20,16 @@
 """User account implementation."""
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import argon2
 
+from operate.constants import PASSWORD_HASHER
 from operate.resource import LocalResource
 
-# Shared by the account hash and the seed phrase file, so neither is cheaper to guess.
-PASSWORD_HASHER = argon2.PasswordHasher(
-    time_cost=3,
-    memory_cost=128 * 1024,  # KiB
-    parallelism=4,
-    type=argon2.Type.ID,
-)
+logger = logging.getLogger(__name__)
 
 
 def argon2id(password: str) -> str:
@@ -69,8 +65,7 @@ class UserAccount(LocalResource):
             valid = PASSWORD_HASHER.verify(self.password_hash, password)
 
             if valid and PASSWORD_HASHER.check_needs_rehash(self.password_hash):
-                self.password_hash = argon2id(password)
-                self.store()
+                self._rehash(password)
 
             return valid
         except argon2.exceptions.VerificationError:
@@ -80,11 +75,22 @@ class UserAccount(LocalResource):
             sha256 = hashlib.sha256()
             sha256.update(password.encode())
             if sha256.hexdigest() == self.password_hash:
-                self.password_hash = argon2id(password=password)
-                self.store()
+                self._rehash(password)
                 return True
 
             return False
+
+    def _rehash(self, password: str) -> None:
+        """Store the hash at the current cost; the old hash still verifies, so a failed write is only logged."""
+        self.password_hash = argon2id(password=password)
+        try:
+            self.store()
+        except OSError:
+            logger.error(
+                "Could not store the re-hashed password at %s.",
+                self.path,
+                exc_info=True,
+            )
 
     def update(self, old_password: str, new_password: str) -> None:
         """Update current password."""
