@@ -22,7 +22,6 @@
 import asyncio
 import inspect
 import threading
-import time
 import typing as t
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
@@ -439,12 +438,29 @@ def test_password_change_hashes_the_old_password_once(tmp_path: Path) -> None:
     assert operate.user_account.is_valid(NEW)
 
 
+class _ObservedLock(asyncio.Lock):
+    """An asyncio lock that records when a caller has to wait for it."""
+
+    def __init__(self) -> None:
+        """Initialize the lock with no waiter seen."""
+        super().__init__()
+        self.waited = threading.Event()
+
+    async def acquire(self) -> t.Literal[True]:
+        """Acquire the lock, first recording whether it was held."""
+        if self.locked():
+            self.waited.set()
+        return await super().acquire()
+
+
 def test_login_queued_behind_a_password_change_sees_the_new_password(
     tmp_path: Path,
 ) -> None:
     """A login sent while a password change runs is checked against the account the change stored."""
     operate = OperateApp(home=tmp_path / OPERATE)
     operate.create_user_account(password=CORRECT_PASSWORD)
+    lock = _ObservedLock()
+    operate.password_limiter._lock = lock  # pylint: disable=protected-access
     changing = threading.Event()
     release = threading.Event()
     change = operate._change_password  # pylint: disable=protected-access
@@ -463,7 +479,7 @@ def test_login_queued_behind_a_password_change_sees_the_new_password(
                 )
                 assert changing.wait(timeout=10)
                 old_login = pool.submit(_send, client, "login", CORRECT_PASSWORD)
-                time.sleep(0.1)
+                assert lock.waited.wait(timeout=10)
                 assert not old_login.done()
                 release.set()
                 assert changed.result(timeout=10).status_code == HTTPStatus.OK
