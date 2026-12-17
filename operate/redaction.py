@@ -307,15 +307,14 @@ def install_redaction() -> None:
         if stream is None:
             continue
         if not isinstance(stream, RedactingStream):
-            wrapper = RedactingStream(stream)
-            setattr(sys, name, wrapper)
-            stream = wrapper
+            stream = RedactingStream(stream)
+            setattr(sys, name, stream)
         wrapped_by_original[id(stream.wrapped)] = stream
 
     for handler in logging.getLogger().handlers:
         if isinstance(handler, logging.StreamHandler):
-            wrapper = wrapped_by_original.get(id(handler.stream))
-            if wrapper is not None:
-                handler.setStream(wrapper)
+            rewired = wrapped_by_original.get(id(handler.stream))
+            if rewired is not None:
+                handler.setStream(rewired)
         if not any(isinstance(f, RedactingFilter) for f in handler.filters):
             handler.addFilter(RedactingFilter())

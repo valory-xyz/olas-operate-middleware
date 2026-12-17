@@ -2911,15 +2911,16 @@ class TestCliCommands:
         fn = self._get_callback("_daemon")
         calls: list = []
 
+        def read_launch(_: Any) -> Any:
+            calls.append("launch")
+            return TEST_LAUNCH_CONFIG
+
         with (
             patch("operate.cli.create_app"),
             patch("operate.cli.Server"),
             patch("operate.cli.Config"),
             patch("operate.cli.AppSingleInstance"),
-            patch(
-                "operate.cli.read_launch_config",
-                side_effect=lambda _: calls.append("launch") or TEST_LAUNCH_CONFIG,
-            ),
+            patch("operate.cli.read_launch_config", side_effect=read_launch),
             patch("operate.cli.detach_stdin"),
             patch(
                 "operate.cli.install_redaction",

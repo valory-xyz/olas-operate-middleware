@@ -69,7 +69,7 @@ ADDRESS = "0x" + "Ab" * 20
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU"
 SEED_PHRASE_MARKER = "[REDACTED:seed_phrase]"
 PRIVATE_KEY_MARKER = "[REDACTED:private_key]"
-TOKEN_MARKER = "[REDACTED:token]"
+TOKEN_MARKER = "[REDACTED:token]"  # nosec B105
 VECTORS_PATH = Path(operate.__file__).parent / "data" / "redaction_vectors.json"
 
 
@@ -103,6 +103,11 @@ def isolated_output(
         yield isolate
     finally:
         root.handlers = saved_handlers
+
+
+def _record(calls: t.List[str], name: str, result: t.Any = None) -> t.Any:
+    calls.append(name)
+    return result
 
 
 def _logger_writing_to(stream: io.StringIO, name: str) -> logging.Logger:
@@ -173,7 +178,7 @@ class TestRules:
             assert redact(text) == text
 
     @pytest.mark.parametrize(
-        "text,expected",
+        ("text", "expected"),
         [
             ("Bearer fake.bearer-01", f"Bearer {TOKEN_MARKER}"),
             (f"jwt {JWT}", f"jwt {TOKEN_MARKER}"),
@@ -197,7 +202,9 @@ class TestRules:
         register_held_value("fake-pass-0001-extra", "env:API_KEY")
         assert redact("v fake-pass-0001-extra") == "v [REDACTED:env:API_KEY]"
 
-    @pytest.mark.parametrize("value,anywhere", [("seven77", False), ("eight888", True)])
+    @pytest.mark.parametrize(
+        ("value", "anywhere"), [("seven77", False), ("eight888", True)]
+    )
     def test_env_value_length_floor(self, value: str, anywhere: bool) -> None:
         """User env values of 8+ characters are redacted anywhere, shorter ones only after their name."""
         register_held_value(value, "env:MODE")
@@ -248,7 +255,8 @@ class TestRules:
             if redact(case["input"]) != case["expected"]
         ]
 
-        assert vectors["cases"] and not failures
+        assert vectors["cases"]
+        assert not failures
 
 
 class TestRegistration:
@@ -264,7 +272,7 @@ class TestRegistration:
 
     def test_password_registered_on_login(self, test_operate: t.Any) -> None:
         """The account password set after login is redacted."""
-        test_operate.password = "fake-login-pass-01"
+        test_operate.password = "fake-login-pass-01"  # nosec B105
         assert redact("pw fake-login-pass-01") == "pw [REDACTED:password]"
 
     def test_password_from_environment_registered(
@@ -277,7 +285,9 @@ class TestRegistration:
 
     def test_master_wallet_key_registered_when_loaded(self, tmp_path: Path) -> None:
         """The Pearl Signer key is redacted once the wallet loads it."""
-        wallet, _ = EthereumMasterWallet.new(password="fake-pass-0002", path=tmp_path)
+        wallet, _ = EthereumMasterWallet.new(
+            password="fake-pass-0002", path=tmp_path  # nosec B106
+        )
         private_key = wallet.crypto.private_key
         digits = private_key[2:] if private_key.startswith("0x") else private_key
         assert redact(f"k {digits} 0x{digits}") == (
@@ -290,7 +300,7 @@ class TestRegistration:
     ) -> None:
         """A stored agent key is redacted once it is decrypted."""
         keys_manager = KeysManager(
-            path=tmp_path, logger=MagicMock(), password="fake-pass-0003"
+            path=tmp_path, logger=MagicMock(), password="fake-pass-0003"  # nosec B106
         )
         address = keys_manager.create()
         monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
@@ -352,6 +362,16 @@ class TestFilterAndStreams:
             f"test.redaction.unparseable_exc ERROR {UNPARSEABLE}\nTraceback"
         )
         assert "KeyError: 'missing'" in out.getvalue()
+
+    def test_unrenderable_traceback_replaced(self) -> None:
+        """A traceback that cannot be rendered is replaced, and the message kept."""
+        record = logging.LogRecord(
+            "test", logging.ERROR, __file__, 1, "failed", None, ("not", "an exc_info")  # type: ignore[arg-type]
+        )
+        RedactingFilter().filter(record)
+        assert record.msg == "failed"
+        assert record.exc_text == UNPARSEABLE
+        assert record.exc_info is None
 
     def test_stream_wrapper_redacts_print_and_traceback(self) -> None:
         """print() output and an uncaught traceback are redacted line by line."""
@@ -472,7 +492,7 @@ class TestFilterAndStreams:
             ),
             patch(
                 "operate.cli.OperateApp",
-                side_effect=lambda: calls.append("app") or MagicMock(),
+                side_effect=lambda: _record(calls, "app", MagicMock()),
             ),
             patch("operate.cli.run_service"),
         ):
@@ -541,7 +561,8 @@ class TestRequestSummary:
         (line,) = self._lines(caplog)
         assert line.startswith("POST /items/{item_id} 200 ")
         assert line.endswith("ms")
-        assert "sc-1234" not in line and "fake-body-0001" not in caplog.text
+        assert "sc-1234" not in line
+        assert "fake-body-0001" not in caplog.text
 
     def test_no_line_for_successful_get(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
@@ -551,7 +572,7 @@ class TestRequestSummary:
             client.get("/items/sc-1234")
         assert not self._lines(caplog)
 
-    @pytest.mark.parametrize("item_id,status", [("missing", 404), ("broken", 500)])
+    @pytest.mark.parametrize(("item_id", "status"), [("missing", 404), ("broken", 500)])
     def test_request_line_failed_read(
         self,
         client: TestClient,
@@ -613,7 +634,8 @@ class TestRequestSummary:
         kill_routes = [
             r.path for r in app.routes if getattr(r, "name", "") == "_kill_server"  # type: ignore[attr-defined]
         ]
-        assert kill_routes and set(kill_routes) <= set(summary.kwargs["hidden_paths"])
+        assert kill_routes
+        assert set(kill_routes) <= set(summary.kwargs["hidden_paths"])
 
     def test_kill_path_not_logged(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
@@ -648,7 +670,8 @@ class TestRequestSummary:
         )
         with caplog.at_level(logging.INFO), TestClient(app):
             pass
-        assert started and not self._lines(caplog)
+        assert started
+        assert not self._lines(caplog)
 
     def test_wallet_safe_body_not_logged(
         self,
