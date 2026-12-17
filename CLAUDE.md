@@ -247,7 +247,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 
 **Redaction (`operate/redaction.py`)**
 - `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler, so all output passes `redact()`
-- `register_held_value(value, kind)`: call it where a secret becomes known (keys when created, derived or decrypted; passwords in `UserAccount`; launch token; user env values) so it is redacted wherever it appears
+- `register_held_value(value, kind)`: call it wherever a secret first becomes known, so it is redacted wherever it appears
 - The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 
 **Bridge Management (`operate/bridge/`)**

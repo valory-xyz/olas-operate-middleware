@@ -59,7 +59,9 @@ _KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
 _BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
-_SECRET_NAME_KEYWORD = re.compile(r"password|secret|token|api_key", re.IGNORECASE)
+_SECRET_NAME = (
+    rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
+)
 
 
 def _marker(kind: str) -> str:
@@ -79,9 +81,8 @@ def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     )
 
 
-# Any whole name, keyword checked afterwards: a pattern with the keyword inside the
-# name backtracks quadratically on long runs of name characters.
-_NAMED_VALUE = _named_value_pattern(rf"(?P<name>[{_NAME_CHARS}]+)")
+# Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
+_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE)
 
 
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
@@ -204,13 +205,8 @@ def _redact_private_keys(text: str) -> str:
 def _redact_tokens(text: str) -> str:
     text = _BEARER.sub(_keep_label(TOKEN_KIND), text)
     text = _JWT.sub(_marker(TOKEN_KIND), text)
-    return _NAMED_VALUE.sub(
-        lambda m: (
-            _replace_named_value(m, _marker(TOKEN_KIND))
-            if _SECRET_NAME_KEYWORD.search(m.group("name"))
-            else m.group(0)
-        ),
-        text,
+    return _SECRET_NAMED_VALUE.sub(
+        lambda m: _replace_named_value(m, _marker(TOKEN_KIND)), text
     )
 
 
@@ -226,7 +222,6 @@ _redaction_failure_reported = False  # pylint: disable=invalid-name
 
 
 def _redact_or_unparseable(text: str) -> str:
-    """Redact ``text``, or replace it with the marker, keeping a trailing newline."""
     try:
         return redact(text)
     except Exception as e:  # pylint: disable=broad-except
@@ -255,7 +250,8 @@ class RedactingFilter(logging.Filter):
         """Rewrite ``record`` in place, each part on its own so one failure keeps the rest; never drops it."""
         try:
             record.msg = redact(record.getMessage())
-        except Exception:  # pylint: disable=broad-except
+        except Exception as e:  # pylint: disable=broad-except
+            _report_redaction_failure(e)
             record.msg = UNPARSEABLE
         record.args = None
         try:
@@ -263,7 +259,8 @@ class RedactingFilter(logging.Filter):
                 record.exc_text = self._formatter.formatException(record.exc_info)
             if record.exc_text:
                 record.exc_text = redact(record.exc_text)
-        except Exception:  # pylint: disable=broad-except
+        except Exception as e:  # pylint: disable=broad-except
+            _report_redaction_failure(e)
             record.exc_text = UNPARSEABLE
         record.exc_info = None
         if record.stack_info:

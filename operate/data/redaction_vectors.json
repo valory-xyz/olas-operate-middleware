@@ -192,6 +192,26 @@
       "name": "seed phrase in capitals",
       "input": "restored LEGAL WINNER THANK YEAR WAVE SAUSAGE WORTH USEFUL LEGAL WINNER THANK YELLOW",
       "expected": "restored [REDACTED:seed_phrase]"
+    },
+    {
+      "name": "secret name inside a URL query",
+      "input": "GET https://rpc.example/x?api_key=fakeabcd123 failed",
+      "expected": "GET https://rpc.example/x?api_key=[REDACTED:token] failed"
+    },
+    {
+      "name": "secret name inside a URL value",
+      "input": "url=https://h.example/p?token=fakeabc123",
+      "expected": "url=https://h.example/p?token=[REDACTED:token]"
+    },
+    {
+      "name": "secret name inside a quoted URL value",
+      "input": "{\"url\": \"https://h.example?token=fakeabc123\"}",
+      "expected": "{\"url\": \"https://h.example?token=[REDACTED:token]\"}"
+    },
+    {
+      "name": "secret name after another name",
+      "input": "key: password=fake-pass",
+      "expected": "key: password=[REDACTED:token]"
     }
   ]
 }

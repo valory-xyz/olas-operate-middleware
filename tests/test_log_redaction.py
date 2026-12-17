@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import sys
+import threading
 import time
 import traceback
 import typing as t
@@ -99,6 +100,14 @@ def isolated_output(
         yield isolate
     finally:
         root.handlers = saved_handlers
+
+
+def _finishes_within(action: t.Callable[[], None], seconds: float = 5) -> None:
+    """Run ``action`` on a thread; a deadlock fails the test instead of hanging it."""
+    worker = threading.Thread(target=action, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), "blocked: the lock is not reentrant"
 
 
 def _logger_writing_to(stream: io.StringIO, name: str) -> logging.Logger:
@@ -513,8 +522,46 @@ class TestFilterAndStreams:
         with patch(
             "operate.redaction.redact", side_effect=handler_logs_during_redaction
         ):
-            stream.write("outer\n")
+            _finishes_within(lambda: stream.write("outer\n"))
         assert sorted(out.getvalue().splitlines()) == ["from handler", "outer"]
+
+    def test_registry_reentrant_redact(self, registry: HeldValueRegistry) -> None:
+        """Redacting while the same thread holds the registry lock does not block."""
+        registry.register("fake-held-0007", "password")
+
+        def redact_inside_register() -> None:
+            with registry._lock:  # pylint: disable=protected-access
+                assert registry.redact("fake-held-0007") == "[REDACTED:password]"
+
+        _finishes_within(redact_inside_register)
+
+    def test_stream_wrapper_unredactable_partial_line(self) -> None:
+        """A flushed partial line the redactor fails on gets no line break added."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        with (
+            patch("operate.redaction.redact", side_effect=RuntimeError("bad")),
+            patch.object(redaction, "_redaction_failure_reported", True),
+        ):
+            stream.write("partial")
+            stream.flush()
+        assert out.getvalue() == UNPARSEABLE
+
+    def test_filter_failure_reported(self) -> None:
+        """A record the redactor fails on is reported once on the raw stderr."""
+        raw_stderr = io.StringIO()
+        out = io.StringIO()
+        logger = _logger_writing_to(out, "test.redaction.report")
+        with (
+            patch("operate.redaction.redact", side_effect=RuntimeError("bad text")),
+            patch.object(redaction, "_redaction_failure_reported", False),
+            patch.object(sys, "__stderr__", raw_stderr),
+        ):
+            logger.warning("anything")
+        assert out.getvalue() == f"test.redaction.report WARNING {UNPARSEABLE}\n"
+        assert raw_stderr.getvalue().startswith(
+            "Output redaction failed (RuntimeError)"
+        )
 
     def test_stream_wrapper_delegates_stream_properties(self) -> None:
         """Encoding, descriptor and terminal checks come from the wrapped stream."""
@@ -574,8 +621,8 @@ class TestFilterAndStreams:
         assert handler.stream is sys.stderr
         assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
 
-    def test_quickstart_installs_redaction(self) -> None:
-        """The command group installs redaction before its first log line, for every command."""
+    def test_command_group_installs_redaction_before_first_log(self) -> None:
+        """The command group installs redaction before its first log line."""
         calls: t.List[str] = []
         with (
             patch(
