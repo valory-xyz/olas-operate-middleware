@@ -33,7 +33,7 @@ from operate.services.deployment_runner import (
     inject_runtime_ca_bundle,
     no_window_creationflags,
 )
-from operate.services.service import Service
+from operate.services.service import Service, agent_environment
 
 PRESTART_CHECK_COMMAND = "prestart-check"
 PRESTART_CHECK_TIMEOUT = 120  # seconds, the one-file binary's unpack included
@@ -55,11 +55,7 @@ def _result(
 def _service_env(service: Service) -> t.Dict[str, str]:
     """Return the environment the agent is started with, as far as its checks need it."""
     env = {
-        **os.environ,
-        **{
-            name: str(attributes.get("value", ""))
-            for name, attributes in service.env_variables.items()
-        },
+        **agent_environment(service, os.environ),
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf8",
     }

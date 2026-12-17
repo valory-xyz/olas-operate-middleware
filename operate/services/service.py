@@ -78,6 +78,7 @@ from operate.constants import (
     AGENT_LOG_RETAINED_RUNS,
     AGENT_LOG_RETENTION_MAX_BYTES,
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
+    AGENT_RELEASE_ENV_VAR,
     CONFIG_JSON,
     DEPLOYMENT_DIR,
     DEPLOYMENT_JSON,
@@ -149,6 +150,7 @@ NON_EXISTENT_TOKEN = -1
 AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_ai": 80}
 
 logger = setup_logger("operate.services.service")
+_MAX_LOGGED_RELEASE_VALUE_LEN = 64
 
 
 def _has_files_outside_cid(path: Path) -> bool:
@@ -448,6 +450,45 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         else:
             self._populate_keys()
         return self
+
+
+def agent_release_version(service: "Service") -> t.Optional[str]:
+    """The release tag in the service's agent_release, or None when it has none; an unusable one is logged."""
+    agent_release = service.agent_release
+    repository = (
+        agent_release.get("repository") if isinstance(agent_release, dict) else None
+    )
+    if repository is None:
+        return None
+    if not isinstance(repository, dict):
+        _warn_unusable_release(service, "repository", repository)
+        return None
+    version = repository.get("version")
+    if version is None:
+        return None
+    if isinstance(version, str) and version:
+        return version
+    _warn_unusable_release(service, "repository.version", version)
+    return None
+
+
+def agent_environment(
+    service: "Service", base: t.Mapping[str, str]
+) -> t.Dict[str, str]:
+    """The environment the agent runs with: base without an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
+    env = {**base}
+    env.pop(AGENT_RELEASE_ENV_VAR, None)
+    env.update(service.env_variables_as_environment())
+    return env
+
+
+def _warn_unusable_release(service: "Service", field: str, value: t.Any) -> None:
+    """Log a stored agent_release field that cannot give a release tag."""
+    logger.warning(
+        f"Service {service.service_config_id}: agent_release.{field} "
+        f"{repr(value)[:_MAX_LOGGED_RELEASE_VALUE_LEN]} ({type(value).__name__}) "
+        f"is not a usable release tag; {AGENT_RELEASE_ENV_VAR} will not be set."
+    )
 
 
 @dataclass
@@ -820,27 +861,32 @@ class Deployment(LocalResource):
 
         if use_docker or use_kubernetes:
             original_env = os.environ.copy()
-            ssl_key_path, ssl_cert_path = create_ssl_certificate(
-                ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
-            )
-            service.update_env_variables_values(
-                {
-                    "STORE_PATH": "/data",
-                    "SSL_KEY_PATH": (
-                        Path("/data") / "ssl" / ssl_key_path.name
-                    ).as_posix(),
-                    "SSL_CERT_PATH": (
-                        Path("/data") / "ssl" / ssl_cert_path.name
-                    ).as_posix(),
-                }
-            )
-            service.consume_env_variables()
-            if use_docker:
-                self._build_docker(keys_manager=keys_manager, force=force, chain=chain)
-            if use_kubernetes:
-                self._build_kubernetes(keys_manager=keys_manager, force=force)
-            os.environ.clear()
-            os.environ.update(original_env)
+            try:
+                ssl_key_path, ssl_cert_path = create_ssl_certificate(
+                    ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
+                )
+                service.update_env_variables_values(
+                    {
+                        "STORE_PATH": "/data",
+                        "SSL_KEY_PATH": (
+                            Path("/data") / "ssl" / ssl_key_path.name
+                        ).as_posix(),
+                        "SSL_CERT_PATH": (
+                            Path("/data") / "ssl" / ssl_cert_path.name
+                        ).as_posix(),
+                    }
+                )
+                os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+                service.consume_env_variables()
+                if use_docker:
+                    self._build_docker(
+                        keys_manager=keys_manager, force=force, chain=chain
+                    )
+                if use_kubernetes:
+                    self._build_kubernetes(keys_manager=keys_manager, force=force)
+            finally:
+                os.environ.clear()
+                os.environ.update(original_env)
         else:
             ssl_key_path, ssl_cert_path = create_ssl_certificate(
                 ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
@@ -855,7 +901,7 @@ class Deployment(LocalResource):
             if not self._clear_host_build(force=force):
                 return
             self._build_host_in_child_process(
-                env={**os.environ, **service.env_variables_as_environment()},
+                env=agent_environment(service, os.environ),
                 keys=[
                     keys_manager.get(address).json
                     for address in service.agent_addresses
@@ -1565,11 +1611,17 @@ class Service(LocalResource):
         self.store()
 
     def env_variables_as_environment(self) -> t.Dict[str, str]:
-        """The service's env variables as process environment entries."""
-        return {
+        """The service's env variables as process environment entries; only its release tag may set AGENT_RELEASE_VERSION."""
+        environment = {
             env_var: str(attributes.get("value", ""))
             for env_var, attributes in self.env_variables.items()
         }
+        version = agent_release_version(self)
+        if version is None:
+            environment.pop(AGENT_RELEASE_ENV_VAR, None)
+        else:
+            environment[AGENT_RELEASE_ENV_VAR] = version
+        return environment
 
     def consume_env_variables(self) -> None:
         """Consume (apply) environment variables.
