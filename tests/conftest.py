@@ -38,6 +38,7 @@ from pathlib import Path
 from platform import system
 from types import SimpleNamespace
 from typing import Generator
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -889,3 +890,47 @@ def test_env(tmp_path: Path, password: str, test_operate: OperateApp) -> Operate
         backup_owner=backup_owner,
         backup_owner2=backup_owner2,
     )
+
+
+@pytest.fixture
+def mock_ipfs_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> t.Callable[[str, t.Union[str, Path]], str]:
+    """Mock IPFS download to avoid network calls."""
+
+    # The fake package hashes to whatever CID was asked for.
+    requested: t.Dict[str, str] = {}
+
+    def fake_download(hash_id: str, target_dir: t.Union[str, Path]) -> str:
+        """Create fake service package structure."""
+        requested["hash"] = hash_id
+        package_dir = Path(target_dir) / "service_package"
+        package_dir.mkdir(parents=True, exist_ok=True)
+
+        aea_config = package_dir / "aea-config.yaml"
+        aea_config.write_text(
+            "agent_name: test_agent\n"
+            "author: valory\n"
+            "version: 0.1.0\n"
+            "description: Test service\n"
+            "license: Apache-2.0\n"
+        )
+
+        service_config = package_dir / "service.yaml"
+        service_config.write_text(
+            "name: test_service\n"
+            "author: valory\n"
+            "version: 0.1.0\n"
+            "number_of_agents: 4\n"
+        )
+
+        return str(package_dir)
+
+    mock_ipfs_tool = MagicMock()
+    mock_ipfs_tool.return_value.download = fake_download
+    monkeypatch.setattr("operate.services.service.IPFSTool", mock_ipfs_tool)
+    monkeypatch.setattr(
+        "operate.services.service.IPFSHashOnly.get", lambda _path: requested["hash"]
+    )
+
+    return fake_download

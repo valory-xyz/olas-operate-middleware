@@ -2121,6 +2121,8 @@ Create a new service.
 
 `agent_release` must name a supported agent release (published by `valory-xyz`), and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
+The service package must be in the service allowlist ([`operate/data/service_allowlist.json`](../operate/data/service_allowlist.json)), with `agent_release` equal to its entry, and every `env_variables` entry must pass the [env rule](services-and-deployment.md#service-allowlist); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`.
+
 **Request Body:**
 
 ```json
@@ -2263,7 +2265,7 @@ Create a new service.
 
 **Response (Service package download failed - 502):**
 
-Returned when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error). No service is created.
+Returned when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
 
 ```json
 {
@@ -2272,11 +2274,38 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 }
 ```
 
+**Response (Not in the service allowlist - 400):**
+
+```json
+{
+  "error": "The service package <hash> and its agent release must be a listed pair.",
+  "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
+}
+```
+
+**Response (Env variable refused - 400):**
+
+```json
+{
+  "error": "Environment variable 'NAME' is not declared by the package.",
+  "error_code": "ENV_VARIABLE_NOT_ALLOWED",
+  "variable": "NAME"
+}
+```
+
 ### `PUT /api/v2/service/{service_config_id}` <br /> `PATCH /api/v2/service/{service_config_id}`
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
 If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`). Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
+
+Against the service allowlist, the resulting hash is the body's `hash`, or the stored one when absent:
+
+- A changed hash must be listed, and the agent release (sent, or else stored) must equal its entry's.
+- A sent `agent_release` must equal the resulting hash's entry, or the stored release when that hash is not listed.
+- Sent `env_variables` pass the [env rule](services-and-deployment.md#service-allowlist) against the resulting hash's entry, or against the stored service's own variables when that hash is not listed. A `PUT` checks its full set and may drop variables. A `PATCH` checks the variables it sends and, when it changes the hash or `home_chain`, also the stored variables it keeps: each one the resulting entry declares `fixed` must hold its value for the resulting home chain. Kept variables the entry does not declare `fixed` are left for a later `PUT` to drop.
+
+Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED` (with `variable`), in the shapes shown for `POST /api/v2/service`, and leave the service unchanged. A package that cannot be downloaded or does not match its CID returns the `502` shown for `POST /api/v2/service`.
 
 **Request Body:**
 

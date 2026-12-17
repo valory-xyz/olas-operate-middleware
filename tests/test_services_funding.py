@@ -53,9 +53,12 @@ from operate.operate_types import (
     DeploymentStatus,
     LedgerType,
     OnChainState,
+    ServiceEnvProvisionType,
+    ServiceTemplate,
 )
 from operate.serialization import BigInt
 from operate.services.service import Deployment
+from operate.services.service_allowlist import AllowlistEntry, ServiceAllowlist
 from operate.utils import subtract_dicts
 from operate.utils.gnosis import get_asset_balance
 from operate.wallet.master import InsufficientFundsException
@@ -85,6 +88,34 @@ for _chain in set(CHAINS) - {Chain.SOLANA}:
             if _chain in token
         },
     }
+
+
+def _listed_env(attrs: t.Mapping[str, t.Any]) -> t.Dict[str, str]:
+    """The allowlist spec of one template env variable."""
+    provision_type = ServiceEnvProvisionType(attrs["provision_type"])
+    if provision_type == ServiceEnvProvisionType.FIXED:
+        return {"provision_type": "fixed", "value": attrs["value"]}
+    return {"provision_type": provision_type.value}
+
+
+def _allowlist_for(*templates: ServiceTemplate) -> ServiceAllowlist:
+    """An allowlist listing exactly these templates, for tests that create them through the API."""
+    return ServiceAllowlist(
+        [
+            t.cast(
+                AllowlistEntry,
+                {
+                    "hash": template["hash"],
+                    "agent_release": template["agent_release"],
+                    "env_variables": {
+                        name: _listed_env(attrs)
+                        for name, attrs in template["env_variables"].items()
+                    },
+                },
+            )
+            for template in templates
+        ]
+    )
 
 
 @pytest.mark.integration
@@ -842,7 +873,12 @@ class TestFunding(OnFork):
             "agent_funding_in_progress": False,
         }
 
-        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        # The API accepts only listed packages; list this test's template.
+        with patch(
+            "operate.cli.ServiceAllowlist.load",
+            return_value=_allowlist_for(service_template),
+        ):
+            app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
         client = launch_client(app)
         response = client.post(
             url="/api/account/login",

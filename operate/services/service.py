@@ -20,18 +20,23 @@
 """Service as HTTP resource."""
 
 import json
+import multiprocessing
 import os
+import pickle  # nosec
 import platform
+import re
 import shutil
 import subprocess  # nosec
 import sys
 import tempfile
 import time
+import traceback
 import typing as t
 import uuid
 from copy import copy
 from dataclasses import dataclass
 from json import JSONDecodeError
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import requests
@@ -42,6 +47,8 @@ from aea.configurations.constants import (
     PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
 )
+from aea.helpers.base import IPFS_HASH_REGEX
+from aea.helpers.ipfs.base import IPFSHashOnly
 from aea.helpers.logging import setup_logger
 from aea.helpers.yaml_utils import yaml_dump, yaml_load, yaml_load_all
 from aea_cli_ipfs.exceptions import DownloadError
@@ -82,7 +89,12 @@ from operate.constants import (
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
-from operate.exceptions import ServicePackageDownloadError
+from operate.exceptions import (
+    PackageCidMismatchError,
+    PackageFilesOutsideCidError,
+    PackageOutsideTargetDirError,
+    ServicePackageDownloadError,
+)
 from operate.keys import KeysManager
 from operate.ledger import (
     get_default_ledger_api,
@@ -114,6 +126,7 @@ from operate.operate_types import (
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.deployment_runner import run_host_deployment, stop_host_deployment
+from operate.services.service_allowlist import check_env_names
 from operate.services.utils import tendermint
 from operate.utils import (
     iter_lines_backwards,
@@ -137,6 +150,62 @@ NON_EXISTENT_TOKEN = -1
 AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_ai": 80}
 
 logger = setup_logger("operate.services.service")
+
+
+def _has_files_outside_cid(path: Path) -> bool:
+    """Whether `path` holds files the package CID does not cover (`__pycache__`, `*.pyc`)."""
+    return any(
+        p.name == "__pycache__" or p.name.endswith(".pyc") for p in path.rglob("*")
+    )
+
+
+def direct_child_path(directory: Path, path: t.Union[str, Path]) -> t.Optional[str]:
+    """`path` (relative to `directory`, or absolute) as an absolute path when it is a direct child of `directory`, else `None`."""
+    root = os.path.join(os.path.abspath(directory), "")
+    child = os.path.abspath(os.path.join(root, path))
+    if child.startswith(root) and os.path.dirname(child) == os.path.dirname(root):
+        return child
+    return None
+
+
+def download_verified(
+    hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
+) -> Path:
+    """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces` (a package directory in `target_dir`)."""
+    if not re.fullmatch(IPFS_HASH_REGEX, hash_id):
+        raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_dir) as temp_dir:
+        try:
+            package_temp_path = Path(
+                IPFSTool().download(hash_id=hash_id, target_dir=temp_dir)
+            )
+        except (IPFSError, DownloadError) as e:
+            raise ServicePackageDownloadError(
+                f"Failed to download package {hash_id}: {e}"
+            ) from e
+        cid = IPFSHashOnly.get(str(package_temp_path))
+        if cid != hash_id:
+            raise PackageCidMismatchError(
+                f"Downloaded package hashes to {cid}, not {hash_id}."
+            )
+        if _has_files_outside_cid(package_temp_path):
+            raise PackageFilesOutsideCidError(
+                f"Downloaded package {hash_id} holds files its CID does not cover."
+            )
+        target = direct_child_path(target_dir, package_temp_path.name)
+        if target is None:
+            raise PackageOutsideTargetDirError(
+                f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
+            )
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        shutil.move(package_temp_path, target)
+    if replaces is not None:
+        old = direct_child_path(target_dir, replaces)
+        if old is not None and old != target and os.path.isdir(old):
+            shutil.rmtree(old)
+    return Path(target)
 
 
 def mkdirs(build_dir: Path) -> None:
@@ -392,14 +461,13 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
     return version if isinstance(version, str) and version else None
 
 
-def _consume_deployment_env(service: "Service") -> None:
-    """Apply the service's env variables and its release tag to os.environ."""
-    service.consume_env_variables()
+def _apply_release_version(env: t.MutableMapping[str, str], service: "Service") -> None:
+    """Set the service's release tag in env, or remove the variable when it has none."""
     version = agent_release_version(service)
     if version is None:
-        os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+        env.pop(AGENT_RELEASE_ENV_VAR, None)
     else:
-        os.environ[AGENT_RELEASE_ENV_VAR] = version
+        env[AGENT_RELEASE_ENV_VAR] = version
 
 
 @dataclass
@@ -660,17 +728,11 @@ class Deployment(LocalResource):
         self.status = DeploymentStatus.BUILT
         self.store()
 
-    def _build_host(  # pragma: no cover
-        self,
-        keys_manager: KeysManager,
-        force: bool = True,
-        chain: t.Optional[str] = None,
-        with_tm: bool = True,
-    ) -> None:
-        """Build host depployment."""
+    def _clear_host_build(self, force: bool) -> bool:
+        """Stop and remove an existing host build when `force` is set; whether a build should follow."""
         build = self.path / DEPLOYMENT_DIR
         if build.exists() and not force:
-            return
+            return False
 
         if build.exists() and force:
             stop_host_deployment(build_dir=build)
@@ -691,7 +753,16 @@ class Deployment(LocalResource):
                 )
                 time.sleep(3)
                 shutil.rmtree(build)
+        return True
 
+    def _build_host(  # pragma: no cover
+        self,
+        keys: t.List[t.Dict],
+        chain: t.Optional[str] = None,
+        with_tm: bool = True,
+    ) -> None:
+        """Build host deployment."""
+        build = self.path / DEPLOYMENT_DIR
         service = Service.load(path=self.path)
         if service.helper.config.number_of_agents > 1:
             raise RuntimeError(
@@ -705,13 +776,7 @@ class Deployment(LocalResource):
         chain_data = chain_config.chain_data
 
         keys_file = self.path / DEFAULT_KEYS_FILE
-        keys_file.write_text(
-            json.dumps(
-                [keys_manager.get(address).json for address in service.agent_addresses],
-                indent=4,
-            ),
-            encoding="utf-8",
-        )
+        keys_file.write_text(json.dumps(keys, indent=4), encoding="utf-8")
         try:
             builder = ServiceBuilder.from_dir(
                 path=service.package_absolute_path,
@@ -770,11 +835,12 @@ class Deployment(LocalResource):
         :return: Deployment object
         """
         # TODO: Maybe remove usage of chain and use home_chain always?
-        original_env = os.environ.copy()
-        try:
-            service = Service.load(path=self.path)
+        service = Service.load(path=self.path)
+        check_env_names(service.env_variables)
 
-            if use_docker or use_kubernetes:
+        if use_docker or use_kubernetes:
+            original_env = os.environ.copy()
+            try:
                 ssl_key_path, ssl_cert_path = create_ssl_certificate(
                     ssl_dir=service.path / PERSISTENT_DATA_DIR / "ssl"
                 )
@@ -789,34 +855,108 @@ class Deployment(LocalResource):
                         ).as_posix(),
                     }
                 )
-                _consume_deployment_env(service)
+                service.consume_env_variables()
+                _apply_release_version(os.environ, service)
                 if use_docker:
                     self._build_docker(
                         keys_manager=keys_manager, force=force, chain=chain
                     )
                 if use_kubernetes:
                     self._build_kubernetes(keys_manager=keys_manager, force=force)
-            else:
-                ssl_key_path, ssl_cert_path = create_ssl_certificate(
-                    ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
-                )
-                service.update_env_variables_values(
-                    {
-                        "SSL_KEY_PATH": str(ssl_key_path),
-                        "SSL_CERT_PATH": str(ssl_cert_path),
-                    }
-                )
-                _consume_deployment_env(service)
-                is_aea = service.agent_release["is_aea"]
-                self._build_host(
-                    keys_manager=keys_manager,
-                    force=force,
-                    chain=chain,
-                    with_tm=is_aea,
-                )
+            finally:
+                os.environ.clear()
+                os.environ.update(original_env)
+        else:
+            ssl_key_path, ssl_cert_path = create_ssl_certificate(
+                ssl_dir=service.path / DEPLOYMENT_DIR / "ssl"
+            )
+            service.update_env_variables_values(
+                {
+                    "SSL_KEY_PATH": str(ssl_key_path),
+                    "SSL_CERT_PATH": str(ssl_cert_path),
+                }
+            )
+            # Stopped here, not in the child, so the deployment manager's state stays in this process.
+            if not self._clear_host_build(force=force):
+                return
+            env = {**os.environ, **service.env_variables_as_environment()}
+            _apply_release_version(env, service)
+            self._build_host_in_child_process(
+                env=env,
+                keys=[
+                    keys_manager.get(address).json
+                    for address in service.agent_addresses
+                ],
+                chain=chain,
+                with_tm=service.agent_release["is_aea"],
+            )
+
+    def _build_host_in_child_process(
+        self,
+        env: t.Dict[str, str],
+        keys: t.List[t.Dict],
+        chain: t.Optional[str],
+        with_tm: bool,
+    ) -> None:
+        """Run `_build_host` in a child process with `env`, so this process's environment is left as is."""
+        receiver, sender = multiprocessing.Pipe(duplex=False)
+        process = multiprocessing.Process(
+            target=self._run_host_build,
+            args=(sender, env, keys, chain, with_tm),
+        )
+        process.start()
+        sender.close()
+        reported = False
+        error: t.Optional[BaseException] = None
+        child_traceback: t.Optional[str] = None
+        try:
+            error, child_traceback = receiver.recv()
+            reported = True
+        except EOFError:
+            pass
         finally:
+            receiver.close()
+            process.join()
+        if error is not None:
+            logger.error(
+                f"Host build of service {self.path.name} failed in the child process:\n{child_traceback}"
+            )
+            raise error
+        # A child that reported success may still exit non-zero (aea + PyInstaller exit hooks on Linux), so the code counts only when nothing was reported.
+        if not reported:
+            message = f"Host build of service {self.path.name} exited with code {process.exitcode} without reporting a result."
+            logger.error(message)
+            raise RuntimeError(message)
+        if process.exitcode != 0:
+            logger.warning(
+                f"Host build of service {self.path.name} reported success but exited with code {process.exitcode}."
+            )
+        self.status = Deployment.load(path=self.path).status
+
+    def _run_host_build(  # pragma: no cover
+        self,
+        sender: Connection,
+        env: t.Dict[str, str],
+        keys: t.List[t.Dict],
+        chain: t.Optional[str],
+        with_tm: bool,
+    ) -> None:
+        """Child-process entry point of a host build; sends back `(error, traceback)`, both `None` on success, with an unpicklable error replaced by `RuntimeError("<type>: <message>")`."""
+        error: t.Optional[BaseException] = None
+        child_traceback: t.Optional[str] = None
+        try:
             os.environ.clear()
-            os.environ.update(original_env)
+            os.environ.update(env)
+            self._build_host(keys=keys, chain=chain, with_tm=with_tm)
+        except Exception as e:  # pylint: disable=broad-except
+            error = e
+            child_traceback = traceback.format_exc()
+        try:
+            pickle.loads(pickle.dumps(error))  # nosec
+        except Exception:  # pylint: disable=broad-except
+            error = RuntimeError(f"{type(error).__name__}: {error}")
+        sender.send((error, child_traceback))
+        sender.close()
 
     def start(
         self,
@@ -1003,21 +1143,9 @@ class Service(LocalResource):
             not package_absolute_path.exists()
             or not (package_absolute_path / DEFAULT_SERVICE_CONFIG_FILE).exists()
         ):
-            with tempfile.TemporaryDirectory(dir=self.path) as temp_dir:
-                package_temp_path = Path(
-                    IPFSTool().download(
-                        hash_id=self.hash,
-                        target_dir=temp_dir,
-                    )
-                )
-                target_path = self.path / package_temp_path.name
-
-                if target_path.exists():
-                    shutil.rmtree(target_path)
-
-                shutil.move(package_temp_path, target_path)
-                self.package_path = Path(target_path.name)
-                self.store()
+            target_path = download_verified(hash_id=self.hash, target_dir=self.path)
+            self.package_path = Path(target_path.name)
+            self.store()
 
     @staticmethod
     def new(
@@ -1052,15 +1180,9 @@ class Service(LocalResource):
         service_template: ServiceTemplate,
     ) -> "Service":
         """Download the service package into `path` and build the service."""
-        try:
-            package_absolute_path = Path(
-                IPFSTool().download(
-                    hash_id=service_template["hash"],
-                    target_dir=path,
-                )
-            )
-        except (IPFSError, DownloadError) as e:
-            raise ServicePackageDownloadError(str(e)) from e
+        package_absolute_path = download_verified(
+            hash_id=service_template["hash"], target_dir=path
+        )
 
         chain_configs = {}
         for chain_str, config in service_template["configurations"].items():
@@ -1126,12 +1248,7 @@ class Service(LocalResource):
         :return: The public ID of the service in the format "author/name:version".
         """
         with tempfile.TemporaryDirectory(dir=temp_dir) as path:
-            package_path = Path(
-                IPFSTool().download(
-                    hash_id=hash,
-                    target_dir=path,
-                )
-            )
+            package_path = download_verified(hash_id=hash, target_dir=Path(path))
 
             with (package_path / DEFAULT_SERVICE_CONFIG_FILE).open(
                 "r", encoding="utf-8"
@@ -1399,15 +1516,12 @@ class Service(LocalResource):
         self.description = service_template.get("description", self.description)
         self.name = service_template.get("name", self.name)
 
-        package_absolute_path = self.path / self.package_path
-        if package_absolute_path.exists():
-            shutil.rmtree(package_absolute_path)
-
-        package_absolute_path = Path(
-            IPFSTool().download(
-                hash_id=self.hash,
-                target_dir=self.path,
-            )
+        package_absolute_path = download_verified(
+            hash_id=self.hash,
+            target_dir=self.path,
+            replaces=(
+                (self.path / self.package_path) if self.package_path.name else None
+            ),
         )
         self.package_path = Path(package_absolute_path.name)
 
@@ -1477,13 +1591,19 @@ class Service(LocalResource):
 
         self.store()
 
+    def env_variables_as_environment(self) -> t.Dict[str, str]:
+        """The service's env variables as process environment entries."""
+        return {
+            env_var: str(attributes.get("value", ""))
+            for env_var, attributes in self.env_variables.items()
+        }
+
     def consume_env_variables(self) -> None:
         """Consume (apply) environment variables.
 
         Note that this method modifies os.environ. Consider if you need a backup of os.environ before using this method.
         """
-        for env_var, attributes in self.env_variables.items():
-            os.environ[env_var] = str(attributes.get("value", ""))
+        os.environ.update(self.env_variables_as_environment())
 
     def update_env_variables_values(
         self, env_var_to_value: t.Dict[str, t.Any], except_if_undefined: bool = False

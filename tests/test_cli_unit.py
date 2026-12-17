@@ -148,6 +148,7 @@ def _open_app(
     *,
     health_checker_off: bool = False,
     env: "Optional[dict]" = None,
+    service_allowlist: "Optional[Any]" = None,
 ) -> tuple:
     """
     Return an ExitStack with all patches applied, plus the FastAPI app.
@@ -162,6 +163,13 @@ def _open_app(
     """
     stack = ExitStack()
     stack.enter_context(patch("operate.cli.OperateApp", return_value=mock_operate))
+    # Accept every service unless a test supplies an allowlist to check against.
+    stack.enter_context(
+        patch(
+            "operate.cli.ServiceAllowlist.load",
+            return_value=service_allowlist or MagicMock(),
+        )
+    )
     mock_hc_cls = stack.enter_context(patch("operate.cli.HealthChecker"))
     mock_hc_cls.NUMBER_OF_FAILS_DEFAULT = 60
     # The deployment routes serialise whatever get_liveness returns, so the
