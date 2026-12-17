@@ -2007,7 +2007,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = True
         m.service_manager.return_value.load.return_value.json = {}
         m.service_manager.return_value.deploy_service_locally.side_effect = (
-            lambda **_: deployment.start(password=_TEST_PW_TESTPASS123, is_aea=True)
+            lambda **_: deployment.start(key_secret=_TEST_PW_TESTPASS123, is_aea=True)
         )
         holder = _spawn_listener(tmp_path, port)
         stack, app, _, _ = _open_app(m)

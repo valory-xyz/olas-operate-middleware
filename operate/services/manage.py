@@ -23,6 +23,7 @@ import enum
 import json
 import logging
 import os
+import secrets
 import threading
 import traceback
 import typing as t
@@ -117,6 +118,7 @@ from operate.wallet.master import InsufficientFundsException, MasterWalletManage
 NUM_LOCAL_AGENT_INSTANCES = 1
 
 RPC_SYNC_TIMEOUT = 15
+KEY_SECRET_BYTES = 32  # 256 bits
 _T = t.TypeVar("_T")
 
 # Fallback gas limit for the mega-batch MultiSend. The full staking-update
@@ -2832,6 +2834,8 @@ class ServiceManager:
         :return: Deployment instance
         """
         service = self.load(service_config_id=service_config_id)
+        # A fresh secret per start, so the agent never holds the account password.
+        key_secret = secrets.token_urlsafe(KEY_SECRET_BYTES)
 
         deployment = service.deployment
         deployment.build(
@@ -2840,15 +2844,28 @@ class ServiceManager:
             force=True,
             chain=chain or service.home_chain,
             keys_manager=self.keys_manager,
+            key_secret=key_secret,
         )
         if build_only:
             return deployment
         deployment.start(
-            password=self.wallet_manager.password,
+            key_secret=key_secret,
             use_docker=use_docker,
             is_aea=service.agent_release["is_aea"],
         )
         return deployment
+
+    def remove_key_copies_of_stopped_services(self) -> None:
+        """Remove the agent key copies of every service that is not running."""
+        services, _ = self.get_all_services()
+        for service in services:
+            if service.deployment.status in (
+                DeploymentStatus.DEPLOYING,
+                DeploymentStatus.DEPLOYED,
+                DeploymentStatus.STOPPING,
+            ):
+                continue
+            service.deployment.remove_key_copies()
 
     def stop_service_locally(
         self,

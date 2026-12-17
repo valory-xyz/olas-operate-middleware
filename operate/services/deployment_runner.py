@@ -57,9 +57,9 @@ from operate.utils.pid_file import (
 
 from .agent_assets import AgentAssetManager, get_agent_code_path, get_agent_runner_path
 
-# On Linux /proc/<pid>/cmdline is world-readable, so a password passed via
+# On Linux /proc/<pid>/cmdline is world-readable, so a key secret passed via
 # argv is visible to every local user for the whole agent lifetime. Binaries
-# advertising this flag read the password from the first line of stdin instead.
+# advertising this flag read the key secret from the first line of stdin instead.
 PASSWORD_STDIN_ARG = "--password-stdin"  # nosec B105
 
 
@@ -134,7 +134,7 @@ class AbstractDeploymentRunner(ABC):
         self._work_directory = work_directory
 
     @abstractmethod
-    def start(self, password: str) -> None:
+    def start(self, key_secret: str) -> None:
         """Start the deployment."""
 
     @abstractmethod
@@ -393,7 +393,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         )
         return env
 
-    def _setup_agent(self, password: str) -> None:
+    def _setup_agent(self, key_secret: str) -> None:
         """Setup agent with retries for network operations."""
         max_attempts = 10
         for attempt in range(1, max_attempts + 1):
@@ -451,7 +451,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     "-s",
                     "add-key",
                     "--password",
-                    password,
+                    key_secret,
                     "ethereum",
                     cwd=working_dir / "agent",
                 )
@@ -459,7 +459,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     "-s",
                     "add-key",
                     "--password",
-                    password,
+                    key_secret,
                     "ethereum",
                     "--connection",
                     cwd=working_dir / "agent",
@@ -469,7 +469,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                     "-s",
                     "issue-certificates",
                     "--password",
-                    password,
+                    key_secret,
                     cwd=working_dir / "agent",
                 )
 
@@ -557,12 +557,12 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 "Failed to remove ethereum connection key (may not exist)"
             )
 
-    def start(self, password: str) -> None:
+    def start(self, key_secret: str) -> None:
         """Start the deployment with retries."""
         last_error: t.Optional[BaseException] = None
         for _ in range(self.START_TRIES):
             try:
-                self._start(password=password)
+                self._start(key_secret=key_secret)
                 return
             except PortInUseError:
                 raise
@@ -580,18 +580,18 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             f"Failed to start the deployment after {self.START_TRIES} attempts! Check logs"
         ) from last_error
 
-    def _start(self, password: str) -> None:
+    def _start(self, key_secret: str) -> None:
         """Start the deployment."""
         self.logger.info("Starting the deployment")
         # Reap leftovers first (prior run, or a failed earlier _start attempt):
         # a process still holding a fixed port would make binding fail with
         # OSError 10048. Done before setup so nothing survives into the bind.
         self._free_deployment_ports()
-        self._setup_agent(password=password)
+        self._setup_agent(key_secret=key_secret)
         if self._is_aea:
             self._start_tendermint()
 
-        self._start_agent(password=password)
+        self._start_agent(key_secret=key_secret)
         self.logger.info("Deployment: Agent process started!")
 
     def stop(self) -> None:
@@ -794,7 +794,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         """Start tendermint  process."""
 
     @abstractmethod
-    def _start_agent(self, password: str) -> None:
+    def _start_agent(self, key_secret: str) -> None:
         """Start aea process."""
 
     @property
@@ -830,37 +830,37 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             self.logger.info(f"Agent binary does not support {PASSWORD_STDIN_ARG}")
         return False
 
-    def _resolve_agent_start_args(self, password: str) -> t.Tuple[List[str], bool]:
-        """Return agent argv and whether the password is piped via stdin.
+    def _resolve_agent_start_args(self, key_secret: str) -> t.Tuple[List[str], bool]:
+        """Return agent argv and whether the key secret is piped via stdin.
 
         The boolean comes from the branch taken here, never re-derived from the
-        argv content, so a password value equal to the flag cannot flip the mode.
+        argv content, so a key secret equal to the flag cannot flip the mode.
         """
         binary = self._agent_runner_bin
         if self._is_aea:
-            # aea's CLI only accepts the password as an argument
-            return [binary, "-s", "run", "--password", password], False
+            # aea's CLI only accepts the key secret as an argument
+            return [binary, "-s", "run", "--password", key_secret], False
         if self._agent_runner_supports_password_stdin(binary=binary):
             return [binary, PASSWORD_STDIN_ARG], True
         # Legacy binaries without stdin support still need argv
-        return [binary, "--password", password], False
+        return [binary, "--password", key_secret], False
 
     def _write_password_to_stdin(
-        self, process: subprocess.Popen, password: str
+        self, process: subprocess.Popen, key_secret: str
     ) -> None:
-        """Deliver the keystore password on the child's stdin, docker-style.
+        """Deliver the key secret on the child's stdin, docker-style.
 
         The agent reads stdin until EOF and strips exactly one trailing
-        newline, so any password content survives (including embedded
+        newline, so any key secret content survives (including embedded
         newlines) and closing the pipe below is what terminates the read.
         """
         if process.stdin is None:
             return
         try:
-            process.stdin.write(f"{password}\n".encode("utf-8"))
+            process.stdin.write(f"{key_secret}\n".encode("utf-8"))
             process.stdin.flush()
         except OSError as e:  # includes BrokenPipeError, the expected case
-            # The child died (or closed stdin) before reading the password;
+            # The child died (or closed stdin) before reading the key secret;
             # treat it as a failed start so the caller's retry loop handles it.
             raise RuntimeError(
                 f"Agent process did not accept the keystore password on stdin "
@@ -873,16 +873,16 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 self.logger.debug(f"Error closing agent stdin pipe: {e}")
 
     def _deliver_password_or_kill(
-        self, process: subprocess.Popen, password: str
+        self, process: subprocess.Popen, key_secret: str
     ) -> None:
-        """Write the password to the child's stdin; reap the child on failure.
+        """Write the key secret to the child's stdin; reap the child on failure.
 
         Delivery failure raises before the caller records a PID file, so the
         child must be killed here or it would outlive the failed start attempt
         and collide with the retry's process.
         """
         try:
-            self._write_password_to_stdin(process=process, password=password)
+            self._write_password_to_stdin(process=process, key_secret=key_secret)
         except Exception:
             with suppress(Exception):
                 kill_process(process.pid)
@@ -906,7 +906,7 @@ class PyInstallerHostDeploymentRunner(BaseDeploymentRunner):
         """Return tendermint path."""
         return str(Path(os.path.dirname(sys.executable)) / "tendermint_bin")  # type: ignore # pylint: disable=protected-access
 
-    def _start_agent(self, password: str) -> None:
+    def _start_agent(self, key_secret: str) -> None:
         """Start agent process."""
         working_dir = self._work_directory
         env = json.loads((working_dir / "agent.json").read_text(encoding="utf-8"))
@@ -917,7 +917,7 @@ class PyInstallerHostDeploymentRunner(BaseDeploymentRunner):
         self.logger.info("Starting agent runner process")
         process = (  # pylint: disable=assignment-from-no-return
             self._start_agent_process(
-                env=env, working_dir=working_dir, password=password
+                env=env, working_dir=working_dir, key_secret=key_secret
             )
         )
 
@@ -941,10 +941,10 @@ class PyInstallerHostDeploymentRunner(BaseDeploymentRunner):
             raise
 
     def _start_agent_process(  # pragma: no cover
-        self, env: Dict, working_dir: Path, password: str
+        self, env: Dict, working_dir: Path, key_secret: str
     ) -> subprocess.Popen:
         """Start agent process."""
-        _ = env, working_dir, password  # Unused parameters, required by interface
+        _ = env, working_dir, key_secret  # Unused parameters, required by interface
         raise NotImplementedError  # pylint: disable=inconsistent-return-statements
 
     def _start_tendermint(self) -> None:
@@ -989,11 +989,11 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
     """Mac deployment runner."""
 
     def _start_agent_process(
-        self, env: Dict, working_dir: Path, password: str
+        self, env: Dict, working_dir: Path, key_secret: str
     ) -> subprocess.Popen:
         """Start agent process."""
         self._agent_log_file = self._open_agent_runner_log_file()
-        args, use_password_stdin = self._resolve_agent_start_args(password=password)
+        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=args,
             cwd=working_dir / "agent",
@@ -1004,7 +1004,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
             preexec_fn=os.setpgrp,
         )
         if use_password_stdin:
-            self._deliver_password_or_kill(process=process, password=password)
+            self._deliver_password_or_kill(process=process, key_secret=key_secret)
         return process
 
     def _start_tendermint_process(
@@ -1032,7 +1032,7 @@ class PyInstallerHostDeploymentRunnerLinux(PyInstallerHostDeploymentRunnerMac):
 
     LINUX_MULTIPROCESSING_START_METHOD = "fork"
 
-    def _setup_agent(self, password: str) -> None:
+    def _setup_agent(self, key_secret: str) -> None:
         """Prepare agent using Linux-safe multiprocessing behavior."""
         try:
             multiprocessing.set_start_method(
@@ -1045,7 +1045,7 @@ class PyInstallerHostDeploymentRunnerLinux(PyInstallerHostDeploymentRunnerMac):
                 self.LINUX_MULTIPROCESSING_START_METHOD,
                 e,
             )
-        super()._setup_agent(password=password)
+        super()._setup_agent(key_secret=key_secret)
 
 
 class PyInstallerHostDeploymentRunnerWindows(
@@ -1136,11 +1136,11 @@ class PyInstallerHostDeploymentRunnerWindows(
         return str(Path(os.path.dirname(sys.executable)) / "tendermint_win.exe")  # type: ignore # pylint: disable=protected-access
 
     def _start_agent_process(
-        self, env: Dict, working_dir: Path, password: str
+        self, env: Dict, working_dir: Path, key_secret: str
     ) -> subprocess.Popen:
         """Start agent process."""
         self._agent_log_file = self._open_agent_runner_log_file()
-        args, use_password_stdin = self._resolve_agent_start_args(password=password)
+        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=working_dir / "agent",
@@ -1152,7 +1152,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         )
         self.assign_to_job(process._handle)  # type: ignore # pylint: disable=protected-access
         if use_password_stdin:
-            self._deliver_password_or_kill(process=process, password=password)
+            self._deliver_password_or_kill(process=process, key_secret=key_secret)
         return process
 
     def _start_tendermint_process(
@@ -1190,7 +1190,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         agent_runner_bin = get_agent_runner_path(service_dir=service_dir)
         return str(agent_runner_bin)
 
-    def _start_agent(self, password: str) -> None:
+    def _start_agent(self, key_secret: str) -> None:
         """Start agent process."""
         working_dir = self._work_directory
         env = json.loads((working_dir / "agent.json").read_text(encoding="utf-8"))
@@ -1199,7 +1199,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
         env = self._inject_runtime_ca_bundle({**os.environ, **env})
         self._agent_log_file = self._open_agent_runner_log_file()
 
-        args, use_password_stdin = self._resolve_agent_start_args(password=password)
+        args, use_password_stdin = self._resolve_agent_start_args(key_secret=key_secret)
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=str(working_dir / "agent"),
@@ -1212,7 +1212,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
             ),  # Detach process from the main process
         )
         if use_password_stdin:
-            self._deliver_password_or_kill(process=process, password=password)
+            self._deliver_password_or_kill(process=process, key_secret=key_secret)
 
         # Write PID file with validation and locking
         pid_file = working_dir / constants.AGENT_PID_FILE
@@ -1305,7 +1305,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
             ],
         )
 
-    def _setup_agent(self, password: str) -> None:
+    def _setup_agent(self, key_secret: str) -> None:
         """Prepare agent."""
         # Set spawn method for cross-platform compatibility (required on Windows/macOS)
         try:
@@ -1314,7 +1314,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
             # If start method is already set (e.g., in test environment), log and continue
             self.logger.warning(f"Could not set multiprocessing start method: {e}")
         self._setup_venv()
-        super()._setup_agent(password=password)
+        super()._setup_agent(key_secret=key_secret)
         if not self._is_aea:
             return
 
@@ -1409,7 +1409,7 @@ class DeploymentManager:
         )
 
     def run_deployment(
-        self, build_dir: Path, password: str, is_aea: bool = True
+        self, build_dir: Path, key_secret: str, is_aea: bool = True
     ) -> None:
         """Run deployment."""
         if self._is_stopping:
@@ -1426,7 +1426,7 @@ class DeploymentManager:
             deployment_runner = self._get_deployment_runner(
                 build_dir=build_dir, is_aea=is_aea
             )
-            deployment_runner.start(password=password)
+            deployment_runner.start(key_secret=key_secret)
             self.logger.info(f"Started deployment {build_dir}")
             self._states[build_dir] = States.STARTED
         except Exception as e:  # pylint: disable=broad-except
@@ -1471,10 +1471,10 @@ class DeploymentManager:
 deployment_manager = DeploymentManager()
 
 
-def run_host_deployment(build_dir: Path, password: str, is_aea: bool = True) -> None:
+def run_host_deployment(build_dir: Path, key_secret: str, is_aea: bool = True) -> None:
     """Run host deployment."""
     deployment_manager.run_deployment(
-        build_dir=build_dir, password=password, is_aea=is_aea
+        build_dir=build_dir, key_secret=key_secret, is_aea=is_aea
     )
 
 

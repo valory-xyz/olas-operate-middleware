@@ -291,7 +291,8 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self.setup()
         self._backup_operate_if_new_version()
 
-        self._password: t.Optional[str] = os.environ.get("OPERATE_USER_PASSWORD")
+        # Taken out of the environment so no agent or other child process inherits it.
+        self._password: t.Optional[str] = os.environ.pop("OPERATE_USER_PASSWORD", None)
         self._password_limiter = PasswordLimiter()
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,
@@ -759,6 +760,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     # on backend app started we assume there are now started agents, so we force to pause all
     pause_all_services_on_startup()
+    operate.service_manager().remove_key_copies_of_stopped_services()
 
     # stop all services at  middleware exit
     atexit.register(pause_all_services)

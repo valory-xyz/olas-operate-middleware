@@ -1,0 +1,349 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests that agents open their keys with a per-start secret, never the account password."""
+
+import json
+import os
+import platform
+import stat
+import typing as t
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from aea_ledger_ethereum.ethereum import EthereumCrypto
+from autonomy.constants import DEFAULT_KEYS_FILE
+
+from operate.cli import OperateApp
+from operate.constants import DEPLOYMENT_DIR, OPERATE
+from operate.operate_types import DeployedNodes, DeploymentStatus
+from operate.services.deployment_runner import (
+    HostPythonHostDeploymentRunner,
+    PASSWORD_STDIN_ARG,
+)
+from operate.services.manage import KEY_SECRET_BYTES, ServiceManager
+from operate.services.service import Deployment, HostDeploymentGenerator
+
+from tests.test_cli_unit import _make_mock_operate, _open_app
+
+ACCOUNT_PASSWORD = "account-password-1"  # nosec B105
+NEW_ACCOUNT_PASSWORD = "account-password-2"  # nosec B105
+KEY_SECRET = "per-start-key-secret"  # nosec B105
+KEY_COPY = "ethereum_private_key.txt"
+
+
+@pytest.fixture(name="operate")
+def fixture_operate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OperateApp:
+    """An app logged in with the password given through the environment."""
+    monkeypatch.setenv("OPERATE_USER_PASSWORD", ACCOUNT_PASSWORD)
+    operate = OperateApp(home=tmp_path / OPERATE)
+    operate.create_user_account(password=ACCOUNT_PASSWORD)
+    return operate
+
+
+def _opens_with(keystore: str, password: str) -> bool:
+    try:
+        EthereumCrypto.decrypt(keystore, password=password)
+        return True
+    except ValueError:
+        return False
+
+
+def _write_key_copy(operate: OperateApp, work_dir: Path, key_secret: str) -> str:
+    """Write the deployment key copy the host build writes, and return its address."""
+    address = operate.keys_manager.create()
+    key = operate.keys_manager.get_encrypted_with(address, key_secret)
+    (work_dir / "agent").mkdir(parents=True, exist_ok=True)
+    (work_dir / "agent.json").write_text("{}", encoding="utf-8")
+    (work_dir / KEY_COPY).write_text(key["private_key"], encoding="utf-8")
+    return address
+
+
+class _Started:
+    """What an agent process was started with."""
+
+    def __init__(self) -> None:
+        self.argv: t.List[str] = []
+        self.env: t.Dict[str, str] = {}
+        self.stdin = b""
+
+    def popen(self, args: t.List[str], env: t.Dict[str, str], **_: t.Any) -> MagicMock:
+        self.argv = list(args)
+        self.env = dict(env)
+        process = MagicMock()
+        process.pid = 4242
+        process.stdin.write.side_effect = self._read_stdin
+        return process
+
+    def _read_stdin(self, data: bytes) -> None:
+        self.stdin += data
+
+
+@pytest.mark.parametrize(
+    ("is_aea", "help_text"),
+    [
+        (False, f"usage: runner [{PASSWORD_STDIN_ARG}]".encode()),
+        (False, b"usage: runner [--password PASSWORD]"),
+        (True, b""),
+    ],
+    ids=["stdin_binary", "argv_binary", "aea"],
+)
+def test_agent_never_receives_account_password(
+    operate: OperateApp, tmp_path: Path, is_aea: bool, help_text: bytes
+) -> None:
+    """The account password is in no agent argv, stdin, environment or key file; the agent opens its key with the secret."""
+    work_dir = tmp_path / "service" / DEPLOYMENT_DIR
+    _write_key_copy(operate, work_dir, KEY_SECRET)
+    runner = HostPythonHostDeploymentRunner(work_dir, is_aea=is_aea)
+    started = _Started()
+    aea_commands: t.List[t.Tuple[str, ...]] = []
+
+    with (
+        patch(
+            "operate.services.deployment_runner.subprocess.Popen",
+            side_effect=started.popen,
+        ),
+        patch(
+            "operate.services.deployment_runner.agent_runner_help",
+            return_value=MagicMock(returncode=0, stdout=help_text),
+        ),
+        patch(
+            "operate.services.deployment_runner.get_agent_runner_path",
+            return_value=Path("/fake/runner"),
+        ),
+        patch("operate.services.deployment_runner.write_pid_file"),
+        patch.object(runner, "_open_agent_runner_log_file"),
+        patch.object(runner, "_setup_venv"),
+        patch.object(runner, "_run_cmd"),
+        patch.object(runner, "prepare_agent_sources"),
+        patch.object(
+            runner,
+            "_run_aea_command",
+            side_effect=lambda *args, **_: aea_commands.append(args),
+        ),
+    ):
+        runner._setup_agent(key_secret=KEY_SECRET)
+        runner._start_agent(key_secret=KEY_SECRET)
+
+    received = [
+        *started.argv,
+        started.stdin.decode(),
+        *started.env.values(),
+        *(arg for command in aea_commands for arg in command),
+    ]
+    assert all(ACCOUNT_PASSWORD not in value for value in received)
+    assert "OPERATE_USER_PASSWORD" not in started.env
+    for key_file in (work_dir / KEY_COPY, work_dir / "agent" / KEY_COPY):
+        keystore = key_file.read_text(encoding="utf-8")
+        assert _opens_with(keystore, KEY_SECRET)
+        assert not _opens_with(keystore, ACCOUNT_PASSWORD)
+    if is_aea:
+        assert ["--password", KEY_SECRET] == started.argv[-2:]
+        password_args = [
+            command[command.index("--password") + 1]
+            for command in aea_commands
+            if "--password" in command
+        ]
+        assert password_args
+        assert set(password_args) == {KEY_SECRET}
+    elif PASSWORD_STDIN_ARG.encode() in help_text:
+        assert started.stdin == f"{KEY_SECRET}\n".encode()
+        assert KEY_SECRET not in started.argv
+    else:
+        assert started.argv[-2:] == ["--password", KEY_SECRET]
+
+
+def test_key_secret_is_fresh_per_start(tmp_path: Path) -> None:
+    """Each start builds and starts with a new 256-bit secret, never the account password."""
+    manager = ServiceManager.__new__(ServiceManager)
+    manager.keys_manager = MagicMock()
+    service = MagicMock()
+    service.agent_release = {"is_aea": False}
+
+    with patch.object(ServiceManager, "load", return_value=service):
+        manager.deploy_service_locally(service_config_id="sc-1")
+        manager.deploy_service_locally(service_config_id="sc-1")
+
+    deployment = service.deployment
+    built = [c.kwargs["key_secret"] for c in deployment.build.call_args_list]
+    started = [c.kwargs["key_secret"] for c in deployment.start.call_args_list]
+    assert built == started
+    assert built[0] != built[1]
+    assert all(c.kwargs["force"] for c in deployment.build.call_args_list)
+    assert all(len(secret) >= KEY_SECRET_BYTES * 4 // 3 for secret in built)
+    assert ACCOUNT_PASSWORD not in built
+
+
+def test_key_copy_opens_only_with_its_own_secret(operate: OperateApp) -> None:
+    """A copy made for one start does not open with another start's secret or the account password."""
+    address = operate.keys_manager.create()
+    first = operate.keys_manager.get_encrypted_with(address, "first-start")
+    second = operate.keys_manager.get_encrypted_with(address, "second-start")
+
+    assert first["address"] == second["address"] == address
+    assert _opens_with(first["private_key"], "first-start")
+    assert not _opens_with(first["private_key"], "second-start")
+    assert not _opens_with(second["private_key"], ACCOUNT_PASSWORD)
+    stored = operate.keys_manager.get(address).private_key
+    assert _opens_with(stored, ACCOUNT_PASSWORD)
+
+
+def test_password_change_keeps_running_agents(
+    operate: OperateApp, tmp_path: Path
+) -> None:
+    """Changing the account password leaves a running agent's key copy untouched."""
+    work_dir = tmp_path / "service" / DEPLOYMENT_DIR
+    _write_key_copy(operate, work_dir, KEY_SECRET)
+    key_copy = (work_dir / KEY_COPY).read_bytes()
+
+    operate.update_password(ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD)
+
+    assert (work_dir / KEY_COPY).read_bytes() == key_copy
+    assert _opens_with(key_copy.decode(), KEY_SECRET)
+
+
+def test_account_password_is_removed_from_the_environment(
+    operate: OperateApp,
+) -> None:
+    """The password given through the environment logs in but is not left for child processes."""
+    assert operate.password == ACCOUNT_PASSWORD
+    assert "OPERATE_USER_PASSWORD" not in os.environ
+
+
+def _service_folder(root: Path, name: str) -> Path:
+    path = root / name
+    (path / DEPLOYMENT_DIR / "agent").mkdir(parents=True)
+    for key_copy in (
+        path / DEPLOYMENT_DIR / KEY_COPY,
+        path / DEPLOYMENT_DIR / "agent" / KEY_COPY,
+        path / DEFAULT_KEYS_FILE,
+    ):
+        key_copy.write_text("keystore encrypted with the account password")
+    return path
+
+
+def _key_copies(path: Path) -> t.List[Path]:
+    return [
+        p
+        for p in (
+            path / DEPLOYMENT_DIR / KEY_COPY,
+            path / DEPLOYMENT_DIR / "agent" / KEY_COPY,
+            path / DEFAULT_KEYS_FILE,
+        )
+        if p.exists()
+    ]
+
+
+def test_stale_key_copies_removed_at_startup(tmp_path: Path) -> None:
+    """Key copies left by an older build are removed for every service not running."""
+    services = []
+    for name, status in (
+        ("stopped", DeploymentStatus.BUILT),
+        ("deleted", DeploymentStatus.DELETED),
+        ("running", DeploymentStatus.DEPLOYED),
+    ):
+        service = MagicMock()
+        service.deployment = Deployment(
+            status=status,
+            nodes=DeployedNodes(agent=[], tendermint=[]),
+            path=_service_folder(tmp_path, name),
+        )
+        services.append(service)
+    manager = ServiceManager.__new__(ServiceManager)
+
+    with patch.object(
+        ServiceManager, "get_all_services", return_value=(services, True)
+    ):
+        manager.remove_key_copies_of_stopped_services()
+
+    assert _key_copies(tmp_path / "stopped") == []
+    assert _key_copies(tmp_path / "deleted") == []
+    assert len(_key_copies(tmp_path / "running")) == 3
+
+
+def test_startup_removes_key_copies_after_stopping_services() -> None:
+    """The daemon sweeps key copies once it has stopped the services left running."""
+    operate = _make_mock_operate()
+    service_manager = operate.service_manager.return_value
+    stack, _, _, _ = _open_app(operate)
+    with stack:
+        pass
+
+    service_manager.remove_key_copies_of_stopped_services.assert_called_once_with()
+
+
+def _host_build(tmp_path: Path, from_dir: t.Callable[..., t.Any]) -> Path:
+    deployment = Deployment(
+        status=DeploymentStatus.CREATED,
+        nodes=DeployedNodes(agent=[], tendermint=[]),
+        path=tmp_path,
+    )
+    service = MagicMock()
+    service.helper.config.number_of_agents = 1
+    service.agent_addresses = ["0x" + "a" * 40]
+    with (
+        patch("operate.services.service.Service.load", return_value=service),
+        patch("operate.services.service.ServiceBuilder.from_dir", side_effect=from_dir),
+        patch("operate.services.service.HostDeploymentGenerator"),
+        patch("operate.services.service.secure_copy_private_key"),
+    ):
+        deployment._build_host(keys=[{"private_key": "keystore"}], chain="gnosis")
+    return tmp_path / DEFAULT_KEYS_FILE
+
+
+def test_host_build_removes_keys_file(tmp_path: Path) -> None:
+    """After a host build no keys JSON is left in the service folder."""
+    seen: t.List[t.Any] = []
+
+    def _from_dir(keys_file: Path, **_: t.Any) -> MagicMock:
+        seen.append(json.loads(keys_file.read_text(encoding="utf-8")))
+        return MagicMock()
+
+    keys_file = _host_build(tmp_path, _from_dir)
+
+    assert seen == [[{"private_key": "keystore"}]]
+    assert not keys_file.exists()
+
+
+def test_failed_host_build_removes_keys_file(tmp_path: Path) -> None:
+    """A host build that fails leaves no keys JSON either."""
+
+    def _from_dir(**_: t.Any) -> None:
+        raise RuntimeError("bad package")
+
+    with pytest.raises(RuntimeError, match="bad package"):
+        _host_build(tmp_path, _from_dir)
+
+    assert not (tmp_path / DEFAULT_KEYS_FILE).exists()
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="POSIX permission bits")
+def test_build_key_copy_is_readable_only_by_owner(tmp_path: Path) -> None:
+    """The key copy the host build writes is readable by its owner only."""
+    generator = HostDeploymentGenerator.__new__(HostDeploymentGenerator)
+    generator.build_dir = tmp_path
+    generator.service_builder = MagicMock(
+        keys=[{"private_key": "keystore", "ledger": "ethereum"}], multiledger=False
+    )
+
+    generator.populate_private_keys()
+
+    mode = stat.S_IMODE((tmp_path / KEY_COPY).stat().st_mode)
+    assert mode == 0o600

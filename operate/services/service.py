@@ -439,6 +439,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         ledger = kp.get(LEDGER, DEFAULT_LEDGER)
         keys_file = self.build_dir / PRIVATE_KEY_PATH_SCHEMA.format(ledger)
         keys_file.write_text(key, encoding=DEFAULT_ENCODING)
+        os.chmod(keys_file, 0o600)
 
     def _populate_keys_multiledger(self) -> None:
         """Populate the keys directory with multiple set of keys"""
@@ -834,13 +835,16 @@ class Deployment(LocalResource):
             if build.exists():
                 shutil.rmtree(build)
             raise e
+        finally:
+            unrecoverable_delete(keys_file)
 
         self.status = DeploymentStatus.BUILT
         self.store()
 
-    def build(
+    def build(  # pylint: disable=too-many-arguments
         self,
         keys_manager: KeysManager,
+        key_secret: str,
         use_docker: bool = False,
         use_kubernetes: bool = False,
         force: bool = True,
@@ -849,6 +853,7 @@ class Deployment(LocalResource):
         """
         Build a deployment
 
+        :param key_secret: Secret the host deployment's key copy is encrypted with, in place of the account password.
         :param use_docker: Use a Docker Compose deployment. If True, then no host deployment.
         :param use_kubernetes: Build Kubernetes deployment. If True, then no host deployment.
         :param force: Remove existing deployment and build a new one
@@ -903,7 +908,7 @@ class Deployment(LocalResource):
             self._build_host_in_child_process(
                 env=agent_environment(service, os.environ),
                 keys=[
-                    keys_manager.get(address).json
+                    keys_manager.get_encrypted_with(address, key_secret)
                     for address in service.agent_addresses
                 ],
                 chain=chain,
@@ -979,7 +984,7 @@ class Deployment(LocalResource):
 
     def start(
         self,
-        password: str,
+        key_secret: str,
         use_docker: bool = False,
         is_aea: bool = True,
     ) -> None:
@@ -1002,7 +1007,7 @@ class Deployment(LocalResource):
             else:
                 run_host_deployment(
                     build_dir=self.path / DEPLOYMENT_DIR,
-                    password=password,
+                    key_secret=key_secret,
                     is_aea=is_aea,
                 )
         except Exception:
@@ -1064,6 +1069,16 @@ class Deployment(LocalResource):
             self.store()
             return True
         return False
+
+    def remove_key_copies(self) -> None:
+        """Remove the agent key copies a build leaves in the service folder."""
+        build = self.path / DEPLOYMENT_DIR
+        for key_copy in (
+            build / "ethereum_private_key.txt",
+            build / "agent" / "ethereum_private_key.txt",
+            self.path / DEFAULT_KEYS_FILE,
+        ):
+            unrecoverable_delete(key_copy)
 
     def delete(self) -> None:
         """Delete the deployment."""

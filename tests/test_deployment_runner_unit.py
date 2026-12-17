@@ -90,7 +90,7 @@ class TestAbstractDeploymentRunner:
         """Test that __init__ stores the work directory."""
 
         class _Concrete(AbstractDeploymentRunner):
-            def start(self, password: str) -> None:
+            def start(self, key_secret: str) -> None:
                 pass
 
             def stop(self) -> None:
@@ -130,10 +130,10 @@ class TestPyInstallerHostDeploymentRunnerLinux:
                 "_setup_agent",
             ) as mock_parent_setup,
         ):
-            runner._setup_agent(password="pass")  # nosec B106
+            runner._setup_agent(key_secret="pass")  # nosec B106
 
         mock_set_start_method.assert_called_once_with("fork", force=True)
-        mock_parent_setup.assert_called_once_with(password="pass")  # nosec B106
+        mock_parent_setup.assert_called_once_with(key_secret="pass")  # nosec B106
 
     def test_setup_agent_logs_warning_when_start_method_already_set(
         self, tmp_path: Path
@@ -155,7 +155,7 @@ class TestPyInstallerHostDeploymentRunnerLinux:
                 "warning",
             ) as mock_warning,
         ):
-            runner._setup_agent(password="pass")  # nosec B106
+            runner._setup_agent(key_secret="pass")  # nosec B106
 
         mock_warning.assert_called_once()
         warning_args = mock_warning.call_args.args
@@ -163,7 +163,7 @@ class TestPyInstallerHostDeploymentRunnerLinux:
         assert warning_args[1] == "fork"
         assert isinstance(warning_args[2], RuntimeError)
         assert str(warning_args[2]) == "already set"
-        mock_parent_setup.assert_called_once_with(password="pass")  # nosec B106
+        mock_parent_setup.assert_called_once_with(key_secret="pass")  # nosec B106
 
 
 class TestDeploymentManagerGetHostClass:
@@ -294,21 +294,21 @@ class TestDeploymentManagerRunDeployment:
         manager = _make_manager()
         manager._is_stopping = True
         with pytest.raises(RuntimeError, match="deployment manager stopped"):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
     def test_raises_when_service_already_starting(self, tmp_path: Path) -> None:
         """Test ValueError when the service is already in STARTING state."""
         manager = _make_manager()
         manager._states[tmp_path] = States.STARTING
         with pytest.raises(ValueError, match="Service already in transition"):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
     def test_raises_when_service_already_stopping(self, tmp_path: Path) -> None:
         """Test ValueError when the service is already in STOPPING state."""
         manager = _make_manager()
         manager._states[tmp_path] = States.STOPPING
         with pytest.raises(ValueError, match="Service already in transition"):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
     def test_successful_run_sets_started_state(self, tmp_path: Path) -> None:
         """Test that a successful run sets state to STARTED."""
@@ -318,10 +318,10 @@ class TestDeploymentManagerRunDeployment:
             patch.object(manager, "_get_deployment_runner", return_value=mock_runner),
             patch.object(manager, "check_ipfs_connection_works"),
         ):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
         assert manager._states[tmp_path] == States.STARTED
-        mock_runner.start.assert_called_once_with(password="pass")  # nosec B106
+        mock_runner.start.assert_called_once_with(key_secret="pass")  # nosec B106
 
     def test_exception_sets_error_state_and_stops(self, tmp_path: Path) -> None:
         """Test that an exception during start sets ERROR state and calls stop."""
@@ -333,7 +333,7 @@ class TestDeploymentManagerRunDeployment:
             patch.object(manager, "check_ipfs_connection_works"),
             patch.object(manager, "stop_deployment") as mock_stop,
         ):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
         assert manager._states[tmp_path] == States.ERROR
         mock_stop.assert_called_once_with(build_dir=tmp_path, force=True)
@@ -349,7 +349,7 @@ class TestDeploymentManagerRunDeployment:
             patch.object(manager, "stop_deployment") as mock_stop,
             pytest.raises(PortInUseError, match="Port 1 is in use."),
         ):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
         mock_stop.assert_called_once_with(build_dir=tmp_path, force=True)
 
@@ -367,7 +367,7 @@ class TestDeploymentManagerRunDeployment:
             patch.object(manager, "check_ipfs_connection_works"),
             patch.object(manager, "stop_deployment") as mock_stop,
         ):
-            manager.run_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            manager.run_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
 
         mock_stop.assert_called_with(build_dir=tmp_path, force=True)
 
@@ -427,9 +427,9 @@ class TestModuleLevelFunctions:
         import operate.services.deployment_runner as dr
 
         with patch.object(dr.deployment_manager, "run_deployment") as mock_run:
-            run_host_deployment(build_dir=tmp_path, password="pass")  # nosec B106
+            run_host_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
         mock_run.assert_called_once_with(
-            build_dir=tmp_path, password="pass", is_aea=True  # nosec B106
+            build_dir=tmp_path, key_secret="pass", is_aea=True  # nosec B106
         )
 
     def test_stop_host_deployment_delegates_to_manager(self, tmp_path: Path) -> None:
@@ -482,7 +482,7 @@ class TestSetupAgent403EarlyExit:
             patch("operate.services.deployment_runner.time.sleep") as mock_sleep,
         ):
             with pytest.raises(req.HTTPError):
-                runner._setup_agent(password="pass")  # nosec B106
+                runner._setup_agent(key_secret="pass")  # nosec B106
 
         mock_sleep.assert_not_called()
 
@@ -538,7 +538,7 @@ class TestSetupAgent403EarlyExit:
             patch("operate.services.deployment_runner.secure_copy_private_key"),
             patch("operate.services.deployment_runner.time.sleep") as mock_sleep,
         ):
-            runner._setup_agent(password="pass")  # nosec B106
+            runner._setup_agent(key_secret="pass")  # nosec B106
 
         mock_sleep.assert_not_called()
 
@@ -600,7 +600,7 @@ class TestStart403Awareness:
 
         with patch.object(runner, "_start", side_effect=http_error) as mock_start:
             with pytest.raises(req.HTTPError):
-                runner.start(password="pass")  # nosec B106
+                runner.start(key_secret="pass")  # nosec B106
 
         assert mock_start.call_count == 1
 
@@ -611,7 +611,7 @@ class TestStart403Awareness:
 
         with patch.object(runner, "_start", side_effect=boom) as mock_start:
             with pytest.raises(RuntimeError) as exc_info:
-                runner.start(password="pass")  # nosec B106
+                runner.start(key_secret="pass")  # nosec B106
 
         assert mock_start.call_count == runner.START_TRIES
         assert exc_info.value.__cause__ is boom
