@@ -150,6 +150,7 @@ NON_EXISTENT_TOKEN = -1
 AGENT_TYPE_IDS = {"mech": 37, "optimus": 40, "modius": 40, "trader": 25, "pett_ai": 80}
 
 logger = setup_logger("operate.services.service")
+_MAX_LOGGED_RELEASE_VALUE_LEN = 64
 
 
 def _has_files_outside_cid(path: Path) -> bool:
@@ -452,22 +453,32 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
 
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
-    """The release tag in the service's agent_release, or None when it has none."""
+    """The release tag in the service's agent_release, or None when it has none; an unusable one is logged."""
     agent_release = service.agent_release
     repository = (
         agent_release.get("repository") if isinstance(agent_release, dict) else None
     )
-    version = repository.get("version") if isinstance(repository, dict) else None
-    return version if isinstance(version, str) and version else None
-
-
-def _apply_release_version(env: t.MutableMapping[str, str], service: "Service") -> None:
-    """Set the service's release tag in env, or remove the variable when it has none."""
-    version = agent_release_version(service)
+    if repository is None:
+        return None
+    if not isinstance(repository, dict):
+        _warn_unusable_release(service, "repository", repository)
+        return None
+    version = repository.get("version")
     if version is None:
-        env.pop(AGENT_RELEASE_ENV_VAR, None)
-    else:
-        env[AGENT_RELEASE_ENV_VAR] = version
+        return None
+    if isinstance(version, str) and version:
+        return version
+    _warn_unusable_release(service, "repository.version", version)
+    return None
+
+
+def _warn_unusable_release(service: "Service", field: str, value: t.Any) -> None:
+    """Log a stored agent_release field that cannot give a release tag."""
+    logger.warning(
+        f"Service {service.service_config_id}: agent_release.{field} "
+        f"{repr(value)[:_MAX_LOGGED_RELEASE_VALUE_LEN]} ({type(value).__name__}) "
+        f"is not a usable release tag; {AGENT_RELEASE_ENV_VAR} will not be set."
+    )
 
 
 @dataclass
@@ -855,8 +866,9 @@ class Deployment(LocalResource):
                         ).as_posix(),
                     }
                 )
+                # Only the service's own agent_release may set the tag.
+                os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
                 service.consume_env_variables()
-                _apply_release_version(os.environ, service)
                 if use_docker:
                     self._build_docker(
                         keys_manager=keys_manager, force=force, chain=chain
@@ -879,8 +891,9 @@ class Deployment(LocalResource):
             # Stopped here, not in the child, so the deployment manager's state stays in this process.
             if not self._clear_host_build(force=force):
                 return
-            env = {**os.environ, **service.env_variables_as_environment()}
-            _apply_release_version(env, service)
+            env = {**os.environ}
+            env.pop(AGENT_RELEASE_ENV_VAR, None)
+            env.update(service.env_variables_as_environment())
             self._build_host_in_child_process(
                 env=env,
                 keys=[
@@ -1592,11 +1605,15 @@ class Service(LocalResource):
         self.store()
 
     def env_variables_as_environment(self) -> t.Dict[str, str]:
-        """The service's env variables as process environment entries."""
-        return {
+        """The service's env variables as process environment entries, then its release tag, which wins over a same-named variable."""
+        environment = {
             env_var: str(attributes.get("value", ""))
             for env_var, attributes in self.env_variables.items()
         }
+        version = agent_release_version(self)
+        if version is not None:
+            environment[AGENT_RELEASE_ENV_VAR] = version
+        return environment
 
     def consume_env_variables(self) -> None:
         """Consume (apply) environment variables.

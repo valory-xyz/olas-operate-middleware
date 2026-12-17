@@ -143,7 +143,7 @@ In practical terms this means:
 - then it prepares the local execution environment using the service definition (a host build runs in a child process given the service's env variables, so the middleware's own environment never changes),
 - then it runs the service locally with chain-aware runtime parameters derived from the service’s registered participants and on-chain context.
 
-Every build also sets `AGENT_RELEASE_VERSION` to the service's `agent_release.repository.version` (the release tag the template pins), so the service's `service.yaml` can read the release it runs. A service with no release version gets no variable, and its own default applies.
+Every build also sets `AGENT_RELEASE_VERSION` to the service's `agent_release.repository.version` (the release tag the template pins), so the service's `service.yaml` can read the release it runs. A service with no release version gets no variable, not even one inherited from the middleware's own environment, and its own default applies; a stored version that is present but unusable (wrong type or empty) is logged as a warning.
 
 ## Staking and bonding relationship
 
