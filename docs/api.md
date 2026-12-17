@@ -1423,7 +1423,7 @@ Get all valid services.
       "repository": {
         "owner": "org",
         "name": "repo",
-        "release_tag": "v0.0.100"
+        "version": "v0.0.100"
       }
     },
     "agent_addresses": [
@@ -1619,7 +1619,7 @@ Get a specific service.
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2119,9 +2119,9 @@ Get service refill requirements.
 
 Create a new service.
 
-`agent_release` must name a supported agent release (published by `valory-xyz`), and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
+`agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
-The service package must be in the service allowlist ([`operate/data/service_allowlist.json`](../operate/data/service_allowlist.json)), with `agent_release` equal to its entry, and every `env_variables` entry must pass the [env rule](services-and-deployment.md#service-allowlist); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`.
+The service package must be a service of a trusted, published agent release named by `agent_release`, and every `env_variables` entry must be declared by the package and pass the [env rule](services-and-deployment.md#accepted-service-packages); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`. A release lookup GitHub does not answer returns the `502` below.
 
 **Request Body:**
 
@@ -2141,7 +2141,7 @@ The service package must be in the service allowlist ([`operate/data/service_all
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2207,7 +2207,7 @@ The service package must be in the service allowlist ([`operate/data/service_all
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2265,7 +2265,7 @@ The service package must be in the service allowlist ([`operate/data/service_all
 
 **Response (Service package download failed - 502):**
 
-Returned when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
+Returned when the agent release lookup fails (see [Accepted service packages](services-and-deployment.md#accepted-service-packages)), when the service package cannot be downloaded from the IPFS registry (certificate, network or registry error), or when the download fails verification against the requested CID. No service is created.
 
 ```json
 {
@@ -2274,11 +2274,11 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 }
 ```
 
-**Response (Not in the service allowlist - 400):**
+**Response (Not a service of a trusted, accepted release - 400):**
 
 ```json
 {
-  "error": "The service package <hash> and its agent release must be a listed pair.",
+  "error": "The service package <hash> is not a service of the agent release <owner>/<repo>@<tag>.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
@@ -2297,15 +2297,14 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
-If the body includes `agent_release`, it must name a supported agent release (published by `valory-xyz`). Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
+If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag, with a boolean `is_aea`. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
-Against the service allowlist, the resulting hash is the body's `hash`, or the stored one when absent:
+The resulting hash and release are the body's `hash` and `agent_release`, or the stored ones when absent:
 
-- A changed hash must be listed, and the agent release (sent, or else stored) must equal its entry's.
-- A sent `agent_release` must equal the resulting hash's entry, or the stored release when that hash is not listed.
-- Sent `env_variables` pass the [env rule](services-and-deployment.md#service-allowlist) against the resulting hash's entry, or against the stored service's own variables when that hash is not listed. A `PUT` checks its full set and may drop variables. A `PATCH` checks the variables it sends and, when it changes the hash or `home_chain`, also the stored variables it keeps: each one the resulting entry declares `fixed` must hold its value for the resulting home chain. Kept variables the entry does not declare `fixed` are left for a later `PUT` to drop.
+- When either differs from the stored one, the resulting hash must be a service of the resulting release, checked as described in [Accepted service packages](services-and-deployment.md#accepted-service-packages). Otherwise GitHub is not asked.
+- Sent `env_variables` pass the [env rule](services-and-deployment.md#accepted-service-packages) against the package the service ends on. A `PUT` checks its full set and may drop variables; a `PATCH` checks the variables it sends.
 
-Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED` (with `variable`), in the shapes shown for `POST /api/v2/service`, and leave the service unchanged. A package that cannot be downloaded or does not match its CID returns the `502` shown for `POST /api/v2/service`.
+Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED` (with `variable`), in the shapes shown for `POST /api/v2/service`, and leave the service unchanged. A failed release lookup, or a package that cannot be downloaded or does not match its CID, returns the `502` shown for `POST /api/v2/service`.
 
 **Request Body:**
 
@@ -2324,7 +2323,7 @@ Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VAR
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2392,7 +2391,7 @@ For a chain the service already has, an entry in the template's `configurations`
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [
@@ -2478,7 +2477,7 @@ Deploy and run a service.
     "repository": {
       "owner": "org",
       "name": "repo",
-      "release_tag": "v0.0.100"
+      "version": "v0.0.100"
     }
   },
   "agent_addresses": [

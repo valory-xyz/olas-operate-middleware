@@ -45,7 +45,7 @@ from aea.helpers.logging import setup_logger
 from autonomy.__version__ import __version__ as autonomy_version
 
 from operate import _is_usable_ca_bundle_path, constants, get_runtime_ca_bundle_env
-from operate.utils import secure_copy_private_key
+from operate.utils import pyinstaller_bundle_root, secure_copy_private_key
 from operate.utils.pid_file import (
     PIDFileError,
     StalePIDFile,
@@ -1363,7 +1363,7 @@ class DeploymentManager:
     def _get_host_deployment_runner_class() -> Type[BaseDeploymentRunner]:
         """Return depoyment runner class according to running env."""
 
-        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        if pyinstaller_bundle_root() is not None:
             # pyinstaller inside!
             if platform.system() == "Darwin":
                 return PyInstallerHostDeploymentRunnerMac
