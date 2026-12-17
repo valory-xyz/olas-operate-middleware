@@ -1593,6 +1593,19 @@ class TestEnvVariablesAsEnvironmentRelease:
 
         assert service.env_variables_as_environment() == {}
 
+    def test_own_variable_is_dropped_without_a_version(self, tmp_path: Path) -> None:
+        """Without a release version, a same-named service variable is not passed on either."""
+        service = _make_service(
+            tmp_path,
+            agent_release={"is_aea": True},
+            env_variables={
+                AGENT_RELEASE_ENV_VAR: {"value": "", "provision_type": "user"},
+                "OTHER": {"value": "x", "provision_type": "fixed"},
+            },
+        )
+
+        assert service.env_variables_as_environment() == {"OTHER": "x"}
+
 
 class TestAgentReleaseVersion:
     """Tests for agent_release_version()."""

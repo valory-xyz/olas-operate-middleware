@@ -472,6 +472,11 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
     return None
 
 
+def _drop_inherited_release_version(env: t.MutableMapping[str, str]) -> None:
+    """Remove AGENT_RELEASE_VERSION from env, so only the service's own agent_release can set it."""
+    env.pop(AGENT_RELEASE_ENV_VAR, None)
+
+
 def _warn_unusable_release(service: "Service", field: str, value: t.Any) -> None:
     """Log a stored agent_release field that cannot give a release tag."""
     logger.warning(
@@ -866,8 +871,7 @@ class Deployment(LocalResource):
                         ).as_posix(),
                     }
                 )
-                # Only the service's own agent_release may set the tag.
-                os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
+                _drop_inherited_release_version(os.environ)
                 service.consume_env_variables()
                 if use_docker:
                     self._build_docker(
@@ -892,7 +896,7 @@ class Deployment(LocalResource):
             if not self._clear_host_build(force=force):
                 return
             env = {**os.environ}
-            env.pop(AGENT_RELEASE_ENV_VAR, None)
+            _drop_inherited_release_version(env)
             env.update(service.env_variables_as_environment())
             self._build_host_in_child_process(
                 env=env,
@@ -1605,13 +1609,15 @@ class Service(LocalResource):
         self.store()
 
     def env_variables_as_environment(self) -> t.Dict[str, str]:
-        """The service's env variables as process environment entries, then its release tag, which wins over a same-named variable."""
+        """The service's env variables as process environment entries; only its release tag may set AGENT_RELEASE_VERSION."""
         environment = {
             env_var: str(attributes.get("value", ""))
             for env_var, attributes in self.env_variables.items()
         }
         version = agent_release_version(self)
-        if version is not None:
+        if version is None:
+            environment.pop(AGENT_RELEASE_ENV_VAR, None)
+        else:
             environment[AGENT_RELEASE_ENV_VAR] = version
         return environment
 
