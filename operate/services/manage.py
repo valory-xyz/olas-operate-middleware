@@ -2837,8 +2837,7 @@ class ServiceManager:
         :return: Deployment instance
         """
         service = self.load(service_config_id=service_config_id)
-        # A fresh secret per start, so the agent never holds the account password.
-        # Hex, so it never starts with "-" and reads as an option on argv.
+        # Fresh per start, never the account password; hex never reads as an argv option.
         key_secret = secrets.token_hex(KEY_SECRET_BYTES)
 
         deployment = service.deployment
