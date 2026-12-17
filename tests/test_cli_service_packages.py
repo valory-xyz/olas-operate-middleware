@@ -229,16 +229,48 @@ class TestApi:
         get.assert_not_called()
         assert client.manager.update.call_args.kwargs["check_env"] is True
 
-    def test_unchanged_agent_release_makes_no_lookup(self, client: t.Any) -> None:
-        """Sending the stored agent_release with the stored hash asks GitHub nothing."""
-        with patch("operate.services.agent_assets.requests.get") as get:
-            response = client.patch(
-                "/api/v2/service/sc-1",
-                json={"hash": TRADER_HASH, "agent_release": STORED_RELEASE},
-            )
+    def test_concurrent_updates_are_checked_one_at_a_time(self, client: t.Any) -> None:
+        """An update of a service waits for one in progress, so it is checked against the stored result of that one."""
+        first_check_started = threading.Event()
+        release_first_check = threading.Event()
+        events: t.List[str] = []
 
-        assert response.status_code == 200
-        get.assert_not_called()
+        def check(service_hash: str, _release: t.Any) -> None:
+            events.append(f"check {service_hash}")
+            if service_hash == POLYSTRAT_HASH:
+                first_check_started.set()
+                assert release_first_check.wait(timeout=10)
+
+        client.manager.update.side_effect = lambda **kwargs: events.append(
+            f"update {kwargs['service_template']}"
+        ) or MagicMock(json={})
+        with patch("operate.cli.check_agent_release", side_effect=check):
+            first = threading.Thread(
+                target=client.patch,
+                args=("/api/v2/service/sc-1",),
+                kwargs={"json": {"hash": POLYSTRAT_HASH}},
+            )
+            first.start()
+            assert first_check_started.wait(timeout=10)
+            second = threading.Thread(
+                target=client.patch,
+                args=("/api/v2/service/sc-1",),
+                kwargs={"json": {"agent_release": NEXT_RELEASE}},
+            )
+            second.start()
+            second.join(timeout=0.5)
+            assert second.is_alive()
+            assert events == [f"check {POLYSTRAT_HASH}"]
+            release_first_check.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+
+        assert events == [
+            f"check {POLYSTRAT_HASH}",
+            f"update {{'hash': '{POLYSTRAT_HASH}'}}",
+            f"check {TRADER_HASH}",
+            f"update {{'agent_release': {NEXT_RELEASE}}}",
+        ]
 
     def test_hash_change_runs_release_check(self, client: t.Any) -> None:
         """A hash change is checked against the stored release, then reaches the manager."""

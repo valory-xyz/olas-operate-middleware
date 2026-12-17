@@ -29,6 +29,7 @@ import sys
 import traceback
 import typing as t
 import uuid
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
@@ -615,6 +616,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     kill_endpoint = kill_route(kill_route_id)
     operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
+    service_update_locks: t.DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
         loop = asyncio.get_event_loop()
@@ -1881,13 +1883,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         template = await request.json()
-        error = _agent_release_error(template, required=True) or _service_rpc_error(
-            template
-        )
-        if error is None:
-            error = await _release_check_error(
+        error = (
+            _agent_release_error(template, required=True)
+            or _service_rpc_error(template)
+            or await _release_check_error(
                 template.get("hash"), template["agent_release"]
             )
+        )
         if error is not None:
             return error
         manager = operate.service_manager()
@@ -2008,38 +2010,41 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         )
         if error is not None:
             return error
-        service = manager.load(service_config_id=service_config_id)
-        if changes_package_source(service, template):
-            agent_release = template.get("agent_release", service.agent_release)
-            error = _agent_release_error(
-                {"agent_release": agent_release}, required=True
-            ) or await _release_check_error(
-                template.get("hash", service.hash), agent_release, service_config_id
+        # The release check awaits GitHub: hold this service's lock so no other update
+        # can change its hash or release between the check and the stored update.
+        async with service_update_locks[service_config_id]:
+            service = manager.load(service_config_id=service_config_id)
+            if changes_package_source(service, template):
+                agent_release = template.get("agent_release", service.agent_release)
+                error = _agent_release_error(
+                    {"agent_release": agent_release}, required=True
+                ) or await _release_check_error(
+                    template.get("hash", service.hash), agent_release, service_config_id
+                )
+                if error is not None:
+                    return error
+            allow_different_service_public_id = template.get(
+                "allow_different_service_public_id", False
             )
-            if error is not None:
-                return error
-        allow_different_service_public_id = template.get(
-            "allow_different_service_public_id", False
-        )
 
-        logger.info(
-            f"_update_service {partial_update=} {allow_different_service_public_id=}"
-        )
-
-        try:
-            output = manager.update(
-                service_config_id=service_config_id,
-                service_template=template,
-                allow_different_service_public_id=allow_different_service_public_id,
-                partial_update=partial_update,
-                check_env=True,
+            logger.info(
+                f"_update_service {partial_update=} {allow_different_service_public_id=}"
             )
-        except EnvVariableNotAllowedError as e:
-            return _refusal(e, service_config_id)
-        except ServicePackageDownloadError as e:
-            return _package_download_error(e)
 
-        return JSONResponse(content=output.json)
+            try:
+                output = manager.update(
+                    service_config_id=service_config_id,
+                    service_template=template,
+                    allow_different_service_public_id=allow_different_service_public_id,
+                    partial_update=partial_update,
+                    check_env=True,
+                )
+            except EnvVariableNotAllowedError as e:
+                return _refusal(e, service_config_id)
+            except ServicePackageDownloadError as e:
+                return _package_download_error(e)
+
+            return JSONResponse(content=output.json)
 
     @service_router.post(
         "/api/v2/service/{service_config_id}/deployment/stop",

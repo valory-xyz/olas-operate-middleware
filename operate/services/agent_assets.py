@@ -100,7 +100,7 @@ class AgentRelease:
         _release_metadata_cache.pop((self.owner, self.repo, self.release), None)
 
     def cache_release_data(self, release_data: Dict[str, Any]) -> None:
-        """Keep freshly fetched release metadata for the runner download; metadata without `assets` is not kept."""
+        """Keep freshly fetched release metadata for the runner download, which reads its `assets`."""
         if "assets" not in release_data:
             return
         _release_metadata_cache[(self.owner, self.repo, self.release)] = (
