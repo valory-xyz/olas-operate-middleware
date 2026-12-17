@@ -19,6 +19,7 @@
 
 """Tests for operate.cli module."""
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -84,37 +85,37 @@ class TestOperateApp:
         password2 = random_string()
         password3 = "!@#Test$%^"
 
-        operate.update_password(password1, password1)
+        asyncio.run(operate.update_password(password1, password1))
         assert operate.user_account.is_valid(password1)
         assert operate.wallet_manager.is_password_valid(password1)
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
         assert not operate.user_account.is_valid(password1)
         assert not operate.wallet_manager.is_password_valid(password1)
         assert operate.user_account.is_valid(password2)
         assert operate.wallet_manager.is_password_valid(password2)
 
-        operate.update_password(password2, password3)
+        asyncio.run(operate.update_password(password2, password3))
         assert not operate.user_account.is_valid(password2)
         assert not operate.wallet_manager.is_password_valid(password2)
         assert operate.user_account.is_valid(password3)
         assert operate.wallet_manager.is_password_valid(password3)
 
-        operate.update_password(password3, password1)
+        asyncio.run(operate.update_password(password3, password1))
         assert not operate.user_account.is_valid(password3)
         assert not operate.wallet_manager.is_password_valid(password3)
         assert operate.user_account.is_valid(password1)
         assert operate.wallet_manager.is_password_valid(password1)
 
         with pytest.raises(ValueError, match=rf"^{MSG_NEW_PASSWORD_MISSING}"):
-            operate.update_password(password1, "")
+            asyncio.run(operate.update_password(password1, ""))
 
         with pytest.raises(ValueError, match=rf"^{MSG_INVALID_PASSWORD}"):
-            operate.update_password("", password2)
+            asyncio.run(operate.update_password("", password2))
 
         wrong_password = random_string(length=9)
         with pytest.raises(ValueError, match=rf"^{MSG_INVALID_PASSWORD}"):
-            operate.update_password(wrong_password, password2)
+            asyncio.run(operate.update_password(wrong_password, password2))
 
         operate.update_password_with_mnemonic(mnemonic, password1)
         assert operate.user_account.is_valid(password1)
@@ -173,7 +174,7 @@ class TestOperateApp:
         assert operate.user_account.is_valid(password1)
 
         # The retry must now succeed and bring everything to password2.
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         assert operate.user_account.is_valid(password2)
         assert operate.wallet_manager.is_password_valid(password2)
@@ -204,7 +205,7 @@ class TestOperateApp:
         assert operate.user_account.is_valid(password1)
 
         with pytest.raises(ValueError, match=rf"^{MSG_INVALID_PASSWORD}"):
-            operate.update_password(password1, password2)
+            asyncio.run(operate.update_password(password1, password2))
 
     def test_update_password_raises_on_unrecoverable_agent_key(
         self,
@@ -225,7 +226,7 @@ class TestOperateApp:
         reencrypt_key(operate.keys_manager, address_lost, password1, forgotten)
 
         with pytest.raises(ValueError, match="cannot be decrypted"):
-            operate.update_password(password1, password2)
+            asyncio.run(operate.update_password(password1, password2))
 
     def test_update_password_converges_with_half_committed_agent_keys(
         self,
@@ -251,7 +252,7 @@ class TestOperateApp:
         wallet.update_password(password2)
         reencrypt_key(operate.keys_manager, address_new, password1, password2)
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         assert operate.user_account.is_valid(password2)
         assert operate.wallet_manager.is_password_valid(password2)
@@ -427,7 +428,7 @@ class TestMnemonicReencryptionOnPasswordChange:
         operate, password1, mnemonic = self._setup_wallet_with_mnemonic(tmp_path)
         password2 = random_string()
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         wallet = operate.wallet_manager.load(ledger_type=LedgerType.ETHEREUM)
         assert wallet.decrypt_mnemonic(password=password2) == mnemonic.split()
@@ -453,7 +454,7 @@ class TestMnemonicReencryptionOnPasswordChange:
         wallet.mnemonic_path.unlink()
         password2 = random_string()
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         assert operate.user_account.is_valid(password2)
         assert operate.wallet_manager.is_password_valid(password2)
@@ -471,7 +472,7 @@ class TestMnemonicReencryptionOnPasswordChange:
             plaintext_bytes=mnemonic.encode("utf-8"),
         ).store()
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         assert operate.user_account.is_valid(password2)
         assert operate.wallet_manager.is_password_valid(password2)
@@ -672,7 +673,7 @@ class TestMnemonicReencryptionOnPasswordChange:
         )
         assert wallet.is_password_valid(password2)
 
-        operate.update_password(password1, password2)
+        asyncio.run(operate.update_password(password1, password2))
 
         reloaded = operate.wallet_manager.load(ledger_type=LedgerType.ETHEREUM)
         assert reloaded.decrypt_mnemonic(password=password2) == mnemonic.split()

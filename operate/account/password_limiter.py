@@ -49,9 +49,11 @@ class TooManyAttempts(Exception):
 
     def __init__(self, state: PasswordState, retry_after: t.Optional[int]) -> None:
         """Initialize the exception; a wait has a retry time, the lock has none."""
-        if state is PasswordState.OPEN or (retry_after is None) != (
-            state is PasswordState.LOCKED
-        ):
+        slowed = (
+            state is PasswordState.SLOWED and retry_after is not None and retry_after >= 1
+        )
+        locked = state is PasswordState.LOCKED and retry_after is None
+        if not (slowed or locked):
             raise ValueError(
                 f"Not a refusal: state={state.value}, retry_after={retry_after}."
             )
@@ -67,8 +69,13 @@ class PasswordLimiter:
     LOCK_AFTER: int = 20
     WAIT_SECONDS: int = 5
 
-    def __init__(self, clock: t.Callable[[], float] = time.monotonic) -> None:
-        """Initialize the limiter."""
+    def __init__(
+        self,
+        load_account: t.Callable[[], t.Optional[UserAccount]],
+        clock: t.Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Initialize the limiter; ``load_account`` is called under its lock, so each check sees the account a change just stored."""
+        self._load_account = load_account
         self._clock = clock
         self._lock = asyncio.Lock()
         self._failures = 0
@@ -77,14 +84,13 @@ class PasswordLimiter:
 
     async def check(
         self,
-        load_account: t.Callable[[], t.Optional[UserAccount]],
         password: str,
         on_valid: t.Optional[t.Callable[[], None]] = None,
     ) -> bool:
-        """Whether ``password`` is the account's, loaded under the lock so a change just made is seen; ``on_valid`` runs before any other check can start."""
+        """Whether ``password`` is the account's; ``on_valid`` runs, after the count is cleared, before any other check can start."""
         async with self._lock:
             self._raise_if_refused()
-            account = load_account()
+            account = self._load_account()
             valid = account is not None and await _in_pool(
                 functools.partial(account.is_valid, password=password)
             )
@@ -100,6 +106,11 @@ class PasswordLimiter:
                 self._next_allowed_at = self._clock() + self.WAIT_SECONDS
             self._raise_if_refused()
             return False
+
+    async def run_exclusive(self, change: t.Callable[[], None]) -> None:
+        """Run ``change`` before any other check can start; the count is left as it was."""
+        async with self._lock:
+            await _in_pool(change)
 
     async def run_then_reset(self, change: t.Callable[[], None]) -> None:
         """Run ``change`` before any other check can start, then clear the count."""

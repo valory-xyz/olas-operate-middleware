@@ -294,7 +294,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
         # Taken out of the environment so no agent or other child process inherits it.
         self._password: t.Optional[str] = os.environ.pop("OPERATE_USER_PASSWORD", None)
-        self._password_limiter = PasswordLimiter()
+        self._password_limiter = PasswordLimiter(load_account=lambda: self.user_account)
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,
             logger=logger,
@@ -395,14 +395,18 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             path=self._path / USER_JSON,
         )
 
-    def update_password(self, old_password: str, new_password: str) -> None:
-        """Updates current password."""
-        if not self.user_account.is_valid(old_password):
+    async def update_password(self, old_password: str, new_password: str) -> None:
+        """Updates current password once the password limiter has checked ``old_password``, before any other password check can start."""
+        if not await self.password_limiter.check(
+            old_password,
+            on_valid=functools.partial(
+                self._change_password, old_password, new_password
+            ),
+        ):
             raise ValueError(MSG_INVALID_PASSWORD)
-        self.change_password(old_password, new_password)
 
-    def change_password(self, old_password: str, new_password: str) -> None:
-        """Updates current password once the caller has checked ``old_password``; the wallet accepts either password so an interrupted change can be retried."""
+    def _change_password(self, old_password: str, new_password: str) -> None:
+        """Updates current password; ``old_password`` is already checked, and the wallet accepts either password so an interrupted change can be retried."""
         if not new_password:
             raise ValueError(MSG_NEW_PASSWORD_MISSING)
 
@@ -991,14 +995,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         try:
             if old_password:
-                if not await operate.password_limiter.check(
-                    lambda: operate.user_account,
-                    old_password,
-                    on_valid=functools.partial(
-                        operate.change_password, old_password, new_password
-                    ),
-                ):
-                    raise ValueError(MSG_INVALID_PASSWORD)
+                await operate.update_password(old_password, new_password)
                 return JSONResponse(
                     content={"error": None, "message": "Password updated successfully."}
                 )
@@ -1047,9 +1044,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _validate_password(request: Request) -> t.Dict:
         """Validate password."""
         data = await request.json()
-        if not await operate.password_limiter.check(
-            lambda: operate.user_account, data["password"]
-        ):
+        if not await operate.password_limiter.check(data["password"]):
             return INVALID_PASSWORD_ERROR
 
         operate.password = data["password"]
@@ -1207,9 +1202,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "'password' is required."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-        if not await operate.password_limiter.check(
-            lambda: operate.user_account, password
-        ):
+        if not await operate.password_limiter.check(password):
             return INVALID_PASSWORD_ERROR
         return None
 
@@ -2750,8 +2743,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         raise_if_inconsistent_owners = data.get("require_consistent_owners", True)
 
         try:
-            operate.wallet_recovery_manager.complete_recovery(
-                raise_if_inconsistent_owners=raise_if_inconsistent_owners,
+            # Replaces the account password, so no password check may run meanwhile.
+            await operate.password_limiter.run_exclusive(
+                functools.partial(
+                    operate.wallet_recovery_manager.complete_recovery,
+                    raise_if_inconsistent_owners=raise_if_inconsistent_owners,
+                )
             )
             return JSONResponse(
                 content=operate.wallet_manager.json,

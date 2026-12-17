@@ -21,7 +21,10 @@
 
 import asyncio
 import inspect
+import threading
+import time
 import typing as t
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -30,7 +33,11 @@ import pytest
 from starlette.testclient import TestClient
 
 from operate import cli
-from operate.account.password_limiter import PasswordLimiter, PasswordState
+from operate.account.password_limiter import (
+    PasswordLimiter,
+    PasswordState,
+    TooManyAttempts,
+)
 from operate.account.user import UserAccount
 from operate.cli import OperateApp
 from operate.constants import OPERATE
@@ -61,7 +68,9 @@ class _Pearl:
         self.operate = _make_mock_operate()
         self.operate.user_account = self.account
         self.operate.password = CORRECT_PASSWORD
-        self.operate.password_limiter = PasswordLimiter(clock=self.clock)
+        self.operate.password_limiter = PasswordLimiter(
+            load_account=lambda: self.operate.user_account, clock=self.clock
+        )
 
 
 def _password_requests(password: str) -> t.Dict[str, t.Tuple[str, str, t.Dict]]:
@@ -261,6 +270,29 @@ def test_wrong_mnemonic_keeps_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
     assert client.get(STATUS_ROUTE).json() == {"state": "locked", "retry_after": None}
 
 
+def test_wallet_recovery_completes_under_the_lock_and_keeps_the_count(
+    pearl: t.Tuple[_Pearl, TestClient],
+) -> None:
+    """Completing wallet recovery replaces the password under the limiter's lock, and leaves the lock in place."""
+    app, client = pearl
+    _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER)
+    app.operate.password = None
+    limiter = app.operate.password_limiter
+    under_the_limiter_lock: t.List[bool] = []
+    app.operate.wallet_recovery_manager.complete_recovery.side_effect = (
+        lambda **_: under_the_limiter_lock.append(
+            limiter._lock.locked()  # pylint: disable=protected-access
+        )
+    )
+    app.operate.wallet_manager.json = []
+
+    response = client.post("/api/wallet/recovery/complete", json={})
+
+    assert response.status_code == HTTPStatus.OK
+    assert under_the_limiter_lock == [True]
+    assert client.get(STATUS_ROUTE).json() == {"state": "locked", "retry_after": None}
+
+
 def test_update_password_with_wrong_old_password_answers_as_before(
     pearl: t.Tuple[_Pearl, TestClient],
 ) -> None:
@@ -273,7 +305,7 @@ def test_update_password_with_wrong_old_password_answers_as_before(
     assert response.json() == {
         "error": "Failed to update password: Password is not valid."
     }
-    app.operate.change_password.assert_not_called()
+    app.operate._change_password.assert_not_called()
     # Counted once: the wait starts exactly at the SLOW_AFTER-th wrong password.
     for _ in range(PasswordLimiter.SLOW_AFTER - 2):
         assert _send(client, "login", WRONG_PASSWORD).status_code == (
@@ -290,7 +322,7 @@ def test_update_password_with_right_old_password(
     """The right old password changes the password, checked once, under the limiter's lock."""
     app, client = pearl
     limiter = app.operate.password_limiter
-    app.operate.change_password.side_effect = lambda *_: under_the_limiter_lock.append(
+    app.operate._change_password.side_effect = lambda *_: under_the_limiter_lock.append(
         limiter._lock.locked()  # pylint: disable=protected-access
     )
     under_the_limiter_lock: t.List[bool] = []
@@ -299,7 +331,7 @@ def test_update_password_with_right_old_password(
 
     assert response.status_code == HTTPStatus.OK
     assert under_the_limiter_lock == [True]
-    app.operate.change_password.assert_called_once_with(CORRECT_PASSWORD, NEW)
+    app.operate._change_password.assert_called_once_with(CORRECT_PASSWORD, NEW)
     assert app.account.is_valid.call_count == 1
 
 
@@ -364,15 +396,28 @@ def test_routes_never_check_the_password_directly(
 
 
 def test_internal_checks_do_not_count(tmp_path: Path) -> None:
-    """The middleware's own checks of the password do not add to the count."""
+    """The middleware's own checks of the account password do not add to the count."""
     operate = OperateApp(home=tmp_path / OPERATE)
     operate.create_user_account(password=CORRECT_PASSWORD)
 
     for _ in range(PasswordLimiter.SLOW_AFTER):
-        with pytest.raises(ValueError, match="Password is not valid"):
-            operate.update_password(WRONG_PASSWORD, NEW)
+        assert not operate.user_account.is_valid(WRONG_PASSWORD)
 
     assert operate.password_limiter.status() == (PasswordState.OPEN, None)
+
+
+def test_password_change_is_counted_outside_the_routes(tmp_path: Path) -> None:
+    """A password change called directly checks the old password through the limiter too."""
+    operate = OperateApp(home=tmp_path / OPERATE)
+    operate.create_user_account(password=CORRECT_PASSWORD)
+
+    for _ in range(PasswordLimiter.SLOW_AFTER - 1):
+        with pytest.raises(ValueError, match="Password is not valid"):
+            asyncio.run(operate.update_password(WRONG_PASSWORD, NEW))
+    with pytest.raises(TooManyAttempts):
+        asyncio.run(operate.update_password(WRONG_PASSWORD, NEW))
+
+    assert operate.user_account.is_valid(CORRECT_PASSWORD)
 
 
 def test_password_change_hashes_the_old_password_once(tmp_path: Path) -> None:
@@ -392,3 +437,36 @@ def test_password_change_hashes_the_old_password_once(tmp_path: Path) -> None:
     assert response.status_code == HTTPStatus.OK
     assert verified.call_count == 1
     assert operate.user_account.is_valid(NEW)
+
+
+
+def test_login_queued_behind_a_password_change_sees_the_new_password(
+    tmp_path: Path,
+) -> None:
+    """A login sent while a password change runs is checked against the account the change stored."""
+    operate = OperateApp(home=tmp_path / OPERATE)
+    operate.create_user_account(password=CORRECT_PASSWORD)
+    changing = threading.Event()
+    release = threading.Event()
+    change = operate._change_password  # pylint: disable=protected-access
+
+    def _held_change(old_password: str, new_password: str) -> None:
+        changing.set()
+        release.wait(timeout=10)
+        change(old_password, new_password)
+
+    with patch.object(operate, "_change_password", _held_change):
+        stack, app, _, _ = _open_app(operate)
+        with stack:
+            with launch_client(app) as client, ThreadPoolExecutor(2) as pool:
+                changed = pool.submit(_send, client, "update_password", CORRECT_PASSWORD)
+                assert changing.wait(timeout=10)
+                old_login = pool.submit(_send, client, "login", CORRECT_PASSWORD)
+                time.sleep(0.1)
+                assert not old_login.done()
+                release.set()
+                assert changed.result(timeout=10).status_code == HTTPStatus.OK
+                assert old_login.result(timeout=10).status_code == (
+                    HTTPStatus.UNAUTHORIZED
+                )
+                assert _send(client, "login", NEW).status_code == HTTPStatus.OK

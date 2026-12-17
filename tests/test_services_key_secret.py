@@ -19,6 +19,7 @@
 
 """Tests that agents open their keys with a per-start secret, never the account password."""
 
+import asyncio
 import json
 import os
 import platform
@@ -225,7 +226,7 @@ def test_password_change_keeps_running_agents_and_next_start_gets_new_secret(
 
     with patch.object(ServiceManager, "load", return_value=service):
         manager.deploy_service_locally(service_config_id="sc-1")
-        operate.update_password(ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD)
+        asyncio.run(operate.update_password(ACCOUNT_PASSWORD, NEW_ACCOUNT_PASSWORD))
         manager.deploy_service_locally(service_config_id="sc-1")
 
     assert (work_dir / KEY_COPY).read_bytes() == key_copy
