@@ -81,12 +81,6 @@ DEFAULT_TRADER_ENV_VARS = {
         "value": "",
         "provision_type": "computed",
     },
-    "MECH_REQUEST_PRICE": {
-        "name": "Mech request price",
-        "description": "",
-        "value": "10000000000000000",
-        "provision_type": "computed",
-    },
     "USE_MECH_MARKETPLACE": {
         "name": "Use Mech marketplace",
         "description": "",

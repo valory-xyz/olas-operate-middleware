@@ -685,7 +685,6 @@ class ServiceManager:
                         "activity_checker"
                     ),
                     "MECH_CONTRACT_ADDRESS": mech_configs.priority_mech_address,
-                    "MECH_REQUEST_PRICE": "10000000000000000",
                     "USE_MECH_MARKETPLACE": mech_configs.use_mech_marketplace,
                     "USE_OFFCHAIN": str(use_offchain).lower(),
                 }

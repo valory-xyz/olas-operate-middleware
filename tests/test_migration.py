@@ -173,7 +173,8 @@ class TestMigrateService:
         # Env vars should have been written to disk
         updated = json.loads(config_file.read_text(encoding="utf-8"))
         assert "GNOSIS_LEDGER_RPC" in updated["env_variables"]
-        assert "MECH_REQUEST_PRICE" in updated["env_variables"]
+        assert "USE_MECH_MARKETPLACE" in updated["env_variables"]
+        assert "MECH_REQUEST_PRICE" not in updated["env_variables"]
 
     def test_migrate_service_trader_does_not_overwrite_existing_env_vars(
         self, tmp_path: Path
