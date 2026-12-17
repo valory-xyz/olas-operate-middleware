@@ -77,21 +77,27 @@ This matters because the running service is derived from the published OLAS serv
 
 Every package download is verified: its CID is recomputed with the registry's hashing settings, and a download that does not hash to the requested CID is deleted before anything is moved, read or replaces the stored package.
 
-## Service allowlist
+## Accepted service packages
 
-`operate/data/service_allowlist.json` lists the service packages the create and update API accept: one entry per package hash, with its agent release and the env variables it declares. It is never edited by hand; see *Agent releases* below. The daemon validates it at start-up and does not start when it is missing or malformed, including when an entry declares one of the forbidden env names below.
+The create and update API accept a service package only from a trusted agent release. A create, or an update whose resulting hash or `agent_release` (owner, name or version) differs from the stored one, is checked before any download:
+- `agent_release` names a repository in `TRUSTED_AGENT_REPOS` (`operate/constants.py`: `valory-xyz/trader`, `valory-xyz/optimus`, `valory-xyz/connect`, compared case-insensitively),
+- GitHub shows its release (`releases/tags/<version>`, unauthenticated, never from a cache): published, not a draft and, outside Pearl RC builds, not a prerelease,
+- the hash is the value of a `service/…` entry in the `dev` section of `packages/packages.json` at that tag.
 
-The env rule, per sent variable:
-- the name is declared for the package, and is not one of the names that change the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_allowlist.py`, matched case-insensitively),
-- its `provision_type` is the declared one,
-- a `fixed` value equals the declared value, or the declared value for the home chain the service ends up on,
-- a `user` or `computed` value is a string of at most 16 KiB (UTF-8).
+A refusal is a `400` `SERVICE_PACKAGE_NOT_ALLOWED`; a lookup GitHub does not answer (network error, timeout, 5xx, rate limit, unreadable `packages.json`) is the download-failure `502`. An update keeping both the hash and the release makes no GitHub request, so settings edits and the start-time env sync work while GitHub is unreachable, and nothing already stored is checked again: a service whose release is later deleted or marked prerelease keeps starting and accepting such updates. Adding an agent repository is a middleware release.
 
-Every build, Quickstart included, refuses a stored service that sets one of those names, naming the variable.
+A Pearl RC build accepts prereleases only when the file `RC_BUILD_MARKER` (`pearl_rc_build`) is at the root of its PyInstaller bundle, which Pearl's release workflows add only for `-rc<N>` tags. Nothing at runtime turns it on; a source run (development, Quickstart, tests) refuses prereleases.
+
+The env rule, per variable the API is sent, applied after the package has been downloaded and verified and before anything is stored or replaced; for an unchanged hash, to the stored package without downloading it:
+- the name is an explicit `${NAME…}` placeholder in the package's `service.yaml` override documents (placeholders with no name do not count),
+- the name is not one that changes the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_env.py`, matched case-insensitively),
+- the value is a string of at most 16 KiB (UTF-8). Provision types and fixed values are not compared.
+
+Quickstart calls `ServiceManager.create` and `update` directly, so the env rule does not apply to it. Every build, Quickstart included, refuses a stored service that sets one of the forbidden names, naming the variable.
 
 ### Agent releases
 
-The list must match Pearl's service templates: Pearl's `check_service_allowlist.ts --write` regenerates it for every agent release, and Pearl's CI fails while the two differ. The release steps across both repos are in *Agent Releases* of Pearl's [agent integration checklist](https://github.com/valory-xyz/olas-operate-app/blob/staging/docs/agent-integration-checklist.md#agent-releases).
+An agent release needs no middleware change: publish the agent's GitHub release, then update the template's `hash` and `agent_release` in Pearl, as in *Agent Releases* of Pearl's [agent integration checklist](https://github.com/valory-xyz/olas-operate-app/blob/staging/docs/agent-integration-checklist.md#agent-releases). A variable Pearl sets must be declared by the package first.
 
 ## On-chain service lifecycle
 
