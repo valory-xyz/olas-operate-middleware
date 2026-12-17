@@ -34,6 +34,7 @@ from operate.utils import (
     concurrent_execute,
     concurrent_execute_async,
     create_backup,
+    delete_key_file,
     iter_lines_backwards,
     merge_sum_dicts,
     safe_file_operation,
@@ -388,6 +389,38 @@ class TestUnrecoverableDeleteErrors:
 
         captured = capsys.readouterr()
         assert "Error during secure deletion" in captured.out
+
+
+class TestDeleteKeyFile:
+    """Tests for delete_key_file."""
+
+    def test_clean_delete_removes_the_file_and_logs_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """A secure delete that removes the file is not followed by a plain delete or an error."""
+        key_file = tmp_path / "key.txt"
+        key_file.write_bytes(b"private key")
+        log = MagicMock()
+
+        delete_key_file(key_file, log)
+
+        assert not key_file.exists()
+        log.error.assert_not_called()
+
+    def test_file_the_secure_delete_leaves_is_removed_plainly(
+        self, tmp_path: Path
+    ) -> None:
+        """A secure delete that leaves the file is logged once, and the plain delete removes it."""
+        key_file = tmp_path / "key.txt"
+        key_file.write_bytes(b"private key")
+        log = MagicMock()
+
+        with patch("operate.utils.unrecoverable_delete"):
+            delete_key_file(key_file, log)
+
+        assert not key_file.exists()
+        log.error.assert_called_once()
+        assert "left it on disk" in log.error.call_args.args[0]
 
 
 class TestSecureCopyPrivateKey:
