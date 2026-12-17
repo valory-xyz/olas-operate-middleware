@@ -50,7 +50,6 @@ LAUNCH_HEADERS = {
     "Content-Type": "application/json",
 }
 
-# The account password and a wrong one, for tests of password checks.
 CORRECT_PASSWORD = "correct-password"  # nosec B105
 WRONG_PASSWORD = "wrong-password"  # nosec B105
 

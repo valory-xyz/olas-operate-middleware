@@ -1958,14 +1958,14 @@ class TestAgentRunnerHelpCache:
 class TestWriteKeySecretToStdin:
     """Tests for _write_key_secret_to_stdin."""
 
-    def test_writes_password_line_and_closes_pipe(self, tmp_path: Path) -> None:
-        """Password plus newline is written as bytes, then the pipe is closed."""
+    def test_writes_key_secret_line_and_closes_pipe(self, tmp_path: Path) -> None:
+        """The key secret plus a newline is written as bytes, then the pipe is closed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         runner._write_key_secret_to_stdin(
-            process=process, key_secret="pw"
+            process=process, key_secret="key-secret"
         )  # nosec B106
-        process.stdin.write.assert_called_once_with(b"pw\n")
+        process.stdin.write.assert_called_once_with(b"key-secret\n")
         process.stdin.flush.assert_called_once()
         process.stdin.close.assert_called_once()
 
@@ -1975,7 +1975,7 @@ class TestWriteKeySecretToStdin:
         process = MagicMock()
         process.stdin = None
         runner._write_key_secret_to_stdin(
-            process=process, key_secret="pw"
+            process=process, key_secret="key-secret"
         )  # nosec B106
 
     def test_broken_pipe_raises_start_failure_and_closes_pipe(
@@ -1988,7 +1988,7 @@ class TestWriteKeySecretToStdin:
         process.poll.return_value = 1
         with pytest.raises(RuntimeError, match="did not accept the key secret"):
             runner._write_key_secret_to_stdin(
-                process=process, key_secret="pw"  # nosec B106
+                process=process, key_secret="key-secret"  # nosec B106
             )
         process.stdin.close.assert_called_once()
 
@@ -1999,18 +1999,18 @@ class TestWriteKeySecretToStdin:
         process.stdin.close.side_effect = OSError("close failed")
         with patch.object(runner.logger, "debug") as mock_debug:
             runner._write_key_secret_to_stdin(
-                process=process, key_secret="pw"  # nosec B106
+                process=process, key_secret="key-secret"  # nosec B106
             )
-        process.stdin.write.assert_called_once_with(b"pw\n")
+        process.stdin.write.assert_called_once_with(b"key-secret\n")
         mock_debug.assert_called_once()
 
-    def test_embedded_newline_password_delivered_verbatim(self, tmp_path: Path) -> None:
-        r"""Any password content is written as-is plus one terminator.
+    def test_embedded_newline_key_secret_delivered_verbatim(self, tmp_path: Path) -> None:
+        r"""Any key secret content is written as-is plus one terminator.
 
         The agent reads stdin until EOF, docker-style, stripping exactly one
         trailing newline — so an embedded "\n" must reach the pipe untouched
         rather than being rejected or mangled here. Pins the writer against
-        regressing to line-based delivery, which would truncate the password
+        regressing to line-based delivery, which would truncate the key secret
         and lock the agent out of its keystore.
         """
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
@@ -2039,10 +2039,10 @@ class TestDeliverKeySecretOrKill:
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
         ):
             runner._deliver_key_secret_or_kill(
-                process=process, key_secret="pw"  # nosec B106
+                process=process, key_secret="key-secret"  # nosec B106
             )
         mock_write.assert_called_once_with(
-            process=process, key_secret="pw"
+            process=process, key_secret="key-secret"
         )  # nosec B106
         mock_kill.assert_not_called()
 
@@ -2061,7 +2061,7 @@ class TestDeliverKeySecretOrKill:
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
             runner._deliver_key_secret_or_kill(
-                process=process, key_secret="pw"  # nosec B106
+                process=process, key_secret="key-secret"  # nosec B106
             )
         mock_kill.assert_called_once_with(4242)
 
@@ -2083,7 +2083,7 @@ class TestDeliverKeySecretOrKill:
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
             runner._deliver_key_secret_or_kill(
-                process=process, key_secret="pw"  # nosec B106
+                process=process, key_secret="key-secret"  # nosec B106
             )
 
 
