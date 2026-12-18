@@ -18,6 +18,10 @@
       "value": "fake-launch-token-0001"
     },
     {
+      "kind": "env:FAKE_WORD",
+      "value": "umbrella"
+    },
+    {
       "kind": "env:PRIORITY_MECH_ADDRESS",
       "value": "0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd"
     }
@@ -97,6 +101,16 @@
       "name": "seed phrase after list words redacted with them",
       "input": "seed phrase legal winner thank year wave sausage worth useful legal winner thank yellow",
       "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase of 24 words after list words redacted with them",
+      "input": "seed phrase letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase holding a held user env value redacted whole",
+      "input": "restored legal winner thank year umbrella sausage worth useful legal winner thank yellow",
+      "expected": "restored [REDACTED:seed_phrase]"
     },
     {
       "name": "12 words with one not on the list kept",

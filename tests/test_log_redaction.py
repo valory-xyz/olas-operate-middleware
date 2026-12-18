@@ -166,6 +166,7 @@ class TestRules:
         [
             (f"{SEED_12} zoo", SEED_PHRASE_MARKER),
             (f"seed phrase {SEED_12}", SEED_PHRASE_MARKER),
+            (f"seed phrase {SEED_24}", SEED_PHRASE_MARKER),
             (
                 f"words: {' '.join(SEED_24.split()[:13])}.",
                 f"words: {SEED_PHRASE_MARKER}.",
@@ -173,7 +174,7 @@ class TestRules:
         ],
     )
     def test_seed_phrase_longer_run_redacted(self, text: str, expected: str) -> None:
-        """A run longer than 12 BIP-39 words, e.g. list words right before the phrase, is replaced whole."""
+        """Longer BIP-39 runs are redacted whole."""
         assert redact(text) == expected
 
     @pytest.mark.parametrize(
@@ -296,6 +297,12 @@ class TestRules:
         assert redact("calling with fake-genai-0001 and fixed-value-0001") == (
             "calling with [REDACTED:env:GENAI_API_KEY] and fixed-value-0001"
         )
+
+    def test_held_word_inside_seed_phrase(self) -> None:
+        """A held env value that is a word of the phrase does not split it."""
+        register_held_value("umbrella", "env:FAKE_WORD")
+        phrase = SEED_12.replace("wave", "umbrella")
+        assert redact(f"restored {phrase}") == f"restored {SEED_PHRASE_MARKER}"
 
     def test_short_env_value_only_after_name(self) -> None:
         """A short user env value is redacted only after its own name."""
