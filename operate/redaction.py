@@ -384,8 +384,8 @@ def _redact_or_unparseable(text: str) -> str:
         return UNPARSEABLE + ("\n" if text.endswith("\n") else "")
 
 
-def _innermost_frame(tb: t.Optional[types.TracebackType]) -> t.Tuple[str, int]:
-    """The file name and line of ``tb``'s innermost frame, without reading its source."""
+def _innermost_location(tb: t.Optional[types.TracebackType]) -> t.Tuple[str, int]:
+    """The file name and line where ``tb`` was raised, read without the source file."""
     if tb is None:
         return ("<unknown>", 0)
     while tb.tb_next is not None:
@@ -397,14 +397,14 @@ def _report_redaction_failure(error: Exception) -> None:
     """Write a notice of ``error`` on the raw stderr unless one was written for its type and innermost frame."""
     # A last-resort notice must never break the fallback that called it.
     with suppress(Exception):
-        key = (type(error).__name__, *_innermost_frame(error.__traceback__))
+        key = (type(error).__name__, *_innermost_location(error.__traceback__))
         if key in _reported_failures or sys.__stderr__ is None:
             return
-        _reported_failures.add(key)
         sys.__stderr__.write(
             f"Output redaction failed ({key[0]} at {key[1]}:{key[2]}); "
             f"affected output is written as {UNPARSEABLE}\n"
         )
+        _reported_failures.add(key)
 
 
 class RedactingFilter(logging.Filter):
