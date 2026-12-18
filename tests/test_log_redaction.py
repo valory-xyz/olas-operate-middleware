@@ -497,7 +497,7 @@ class TestFilterAndStreams:
         out = FailsOnce()
         stream = RedactingStream(out)
         stream.write("partial")
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match="pipe closed"):
             stream.flush()
         stream.flush()
         assert out.getvalue() == "partial"
