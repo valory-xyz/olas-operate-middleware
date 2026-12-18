@@ -256,10 +256,13 @@ class TestRules:
         text = f"{' '.join(words)} yellow-able {' '.join(words)}"
         assert redact(text) == SEED_PHRASE_MARKER
 
-    def test_bare_integer_under_secret_name_kept(self) -> None:
-        """A bare integer under a secret-shaped name is an id, but a held short value is still redacted after its own name."""
+    def test_bare_integer_kept_only_under_a_token_name(self) -> None:
+        """A bare integer under a token name is an id; under other secret names it is redacted, as is a held short value after its own name."""
         register_held_value("7", "env:MAX_BETS")
         assert redact("chain_data.token=42") == "chain_data.token=42"
+        assert redact("token_id=7") == "token_id=7"
+        assert redact("password=12345678") == f"password={TOKEN_MARKER}"
+        assert redact('{"secret": 987654}') == f'{{"secret": {TOKEN_MARKER}}}'
         assert redact('{"token": "42"}') == f'{{"token": "{TOKEN_MARKER}"}}'
         assert redact("MAX_BETS=7") == "MAX_BETS=[REDACTED:env:MAX_BETS]"
 

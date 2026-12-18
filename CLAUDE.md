@@ -250,7 +250,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `register_held_value(value, kind)`: call it wherever a secret first becomes known, so it is redacted wherever it appears
 - Seed phrases: any run of 12 or more whitespace-separated BIP-39 words is redacted whole, not only runs of a valid mnemonic length, because ordinary words before a phrase ("seed", "phrase", "word") are on the list
 - `redact()` runs seed phrases before held values, so a held value that is a word of a phrase cannot split it, and a marker never joins a run (each log line is redacted twice, by the filter and then the stream, and must come out the same). A phrase span that touches a held value's match (for a short value, its name too) grows to cover it, so no part of the value is left in clear
-- A bare integer under a secret-shaped name (`chain_data.token=42`) is an id and kept; a quoted one is redacted
+- A bare integer under a name containing `token` (`chain_data.token=42`, `token_id=7`) is an id and kept; under `password`, `secret` or `api_key` names, or quoted, it is redacted
 - Secret names, key labels and `Bearer` values are matched with `re.ASCII` (no Unicode case folding, ASCII `\b`), but their whitespace is Python's Unicode `\s`, spelled out as `_SPACE_CHARS`; Pearl's JS redactor uses the same classes, so keep the two identical
 - The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 

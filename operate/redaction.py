@@ -271,7 +271,8 @@ def _redact_tokens(text: str) -> str:
 
 def _replace_secret_value(match: t.Match[str]) -> str:
     """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
-    if _BARE_INTEGER.fullmatch(match.group("bare") or ""):
+    is_token_name = "token" in match.group("label").lower()
+    if is_token_name and _BARE_INTEGER.fullmatch(match.group("bare") or ""):
         return match.group(0)
     return _replace_named_value(match, _marker(TOKEN_KIND))
 
