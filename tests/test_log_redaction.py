@@ -22,6 +22,7 @@
 import io
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -181,8 +182,14 @@ class TestRules:
 
     @pytest.mark.parametrize(
         "text",
-        ["token" * 20000, "password" * 20000, "eyJ-" * 50000],
-        ids=["token", "password", "eyJ-"],
+        [
+            "token" * 20000,
+            "password" * 20000,
+            "eyJ-" * 50000,
+            "eyJ_" * 50000,
+            "eyJa" * 50000,
+        ],
+        ids=["token", "password", "eyJ-", "eyJ_", "eyJa"],
     )
     def test_long_run_of_name_characters_is_fast(self, text: str) -> None:
         """Redaction stays linear on a long run of name or token characters."""
@@ -444,11 +451,16 @@ class TestFilterAndStreams:
         assert record.stack_info == "at [REDACTED:password]"
 
     def test_unformattable_record(self) -> None:
-        """A record whose message cannot be formatted is replaced, logger and level kept."""
+        """A record whose message cannot be formatted is replaced, logger and level kept, and its call site named."""
         out = io.StringIO()
         logger = _logger_writing_to(out, "test.redaction.unparseable")
         logger.warning("%d items", "not-a-number")
-        assert out.getvalue() == f"test.redaction.unparseable WARNING {UNPARSEABLE}\n"
+        assert re.fullmatch(
+            rf"test\.redaction\.unparseable WARNING {re.escape(UNPARSEABLE)} "
+            r"\(TypeError at test_log_redaction\.py:\d+\)\n",
+            out.getvalue(),
+        )
+        assert "not-a-number" not in out.getvalue()
 
     def test_unformattable_record_leaves_the_failure_notice(
         self, monkeypatch: pytest.MonkeyPatch
@@ -468,7 +480,7 @@ class TestFilterAndStreams:
             RedactingFilter().filter(
                 logging.LogRecord("test", logging.INFO, __file__, 1, "ok", None, None)
             )
-        assert record.msg == UNPARSEABLE
+        assert record.msg == f"{UNPARSEABLE} (TypeError at test_log_redaction.py:1)"
         assert raw_stderr.getvalue().startswith(
             "Output redaction failed (RuntimeError)"
         )
@@ -482,8 +494,9 @@ class TestFilterAndStreams:
         except KeyError:
             logger.exception("%d failed", "not-a-number")
         assert out.getvalue().startswith(
-            f"test.redaction.unparseable_exc ERROR {UNPARSEABLE}\nTraceback"
+            f"test.redaction.unparseable_exc ERROR {UNPARSEABLE} (TypeError at "
         )
+        assert ")\nTraceback" in out.getvalue()
         assert "KeyError: 'missing'" in out.getvalue()
 
     def test_unrenderable_traceback_replaced(self) -> None:

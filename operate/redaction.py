@@ -256,9 +256,13 @@ class RedactingFilter(logging.Filter):
         """Rewrite ``record`` in place, each part on its own so one failure keeps the rest; never drops it."""
         try:
             message = record.getMessage()
-        except Exception:  # pylint: disable=broad-except
-            # The caller's format error, not the redactor's: no failure notice.
-            record.msg = UNPARSEABLE
+        except Exception as e:  # pylint: disable=broad-except
+            # The caller's format error, not the redactor's: no failure notice, but
+            # name the call site (file name only, so no home path) to find and fix it.
+            record.msg = (
+                f"{UNPARSEABLE} ({type(e).__name__} at "
+                f"{record.filename}:{record.lineno})"
+            )
         else:
             record.msg = _redact_or_unparseable(message)
         record.args = None
