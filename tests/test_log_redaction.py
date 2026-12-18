@@ -366,6 +366,7 @@ class TestRules:
             (f"jwt {JWT}", f"jwt {TOKEN_MARKER}"),
             ('{"api_key": "fake-api"}', f'{{"api_key": "{TOKEN_MARKER}"}}'),
             ("password=fake-pass", f"password={TOKEN_MARKER}"),
+            ('{"password":"abc\\"defgh"}', f'{{"password":"{TOKEN_MARKER}"}}'),
         ],
     )
     def test_token_shapes_redacted(self, text: str, expected: str) -> None:
@@ -377,6 +378,15 @@ class TestRules:
         """Registering an empty or non-text value holds nothing and does not raise."""
         register_held_value(value, PASSWORD_KIND)
         assert redact(f"x {value} 4242") == f"x {value} 4242"
+
+    def test_held_values_redacted_as_written_in_json(self) -> None:
+        """A held value with a quote or backslash is also found JSON-escaped, short ones after their name too."""
+        register_held_value('fake"quote\\pw', PASSWORD_KIND)
+        register_held_value('a"b', env_kind("QUOTED"))
+        text = '{"v": "fake\\"quote\\\\pw", "QUOTED": "a\\"b"}'
+        assert redact(text) == (
+            '{"v": "[REDACTED:password]", "QUOTED": "[REDACTED:env:QUOTED]"}'
+        )
 
     def test_short_env_value_with_no_name_not_held(self) -> None:
         """An env kind with no name gives a short value no name to follow, so it is not held."""

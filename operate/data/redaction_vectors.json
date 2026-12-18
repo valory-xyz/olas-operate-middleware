@@ -80,6 +80,14 @@
     {
       "kind": "env:PRIORITY_MECH_ADDRESS",
       "value": "0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd"
+    },
+    {
+      "kind": "password",
+      "value": "fake\"quote\\pw"
+    },
+    {
+      "kind": "password",
+      "value": "yellow-able"
     }
   ],
   "cases": [
@@ -577,6 +585,36 @@
       "name": "a phrase takes a secret-name label and the held value inside it",
       "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon secret=fake-long-value-0001 end",
       "expected": "[REDACTED:seed_phrase] end"
+    },
+    {
+      "name": "an escaped quote inside a quoted secret value does not end it",
+      "input": "{\"password\":\"abc\\\"defgh\"}",
+      "expected": "{\"password\":\"[REDACTED:token]\"}"
+    },
+    {
+      "name": "an escaped backslash before the closing quote ends a quoted secret value",
+      "input": "{\"password\":\"abc\\\\\"}, \"next\": \"kept\"",
+      "expected": "{\"password\":\"[REDACTED:token]\"}, \"next\": \"kept\""
+    },
+    {
+      "name": "a held value with a quote and a backslash redacted as written in JSON",
+      "input": "{\"v\": \"fake\\\"quote\\\\pw\"} raw fake\"quote\\pw",
+      "expected": "{\"v\": \"[REDACTED:password]\"} raw [REDACTED:password]"
+    },
+    {
+      "name": "a short held value's name needs a boundary unless quoted",
+      "input": "MY_FAKE_SHORT=abc X'FAKE_SHORT'=abc",
+      "expected": "MY_FAKE_SHORT=abc X'FAKE_SHORT'=[REDACTED:env:FAKE_SHORT]"
+    },
+    {
+      "name": "a short value after a phrase is found when an earlier held value changes length",
+      "input": "hunter2pw abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon ABOUT=xyz rest",
+      "expected": "[REDACTED:password] [REDACTED:seed_phrase] rest"
+    },
+    {
+      "name": "two phrases joined by a held value become one marker",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank yellow-able legal winner thank year wave sausage worth useful legal winner thank",
+      "expected": "[REDACTED:seed_phrase]"
     }
   ]
 }
