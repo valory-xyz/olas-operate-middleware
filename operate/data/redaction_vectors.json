@@ -562,6 +562,21 @@
       "name": "key file with leading spaces",
       "input": "  6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n",
       "expected": "  [REDACTED:private_key]\n"
+    },
+    {
+      "name": "a kept token id after 11 BIP-39 words is not taken into the phrase",
+      "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon token=42",
+      "expected": "[REDACTED:seed_phrase]=42"
+    },
+    {
+      "name": "a quoted secret name glued to a value is redacted in one pass",
+      "input": "password=hunter2'token': abc",
+      "expected": "password=[REDACTED:token]'token': [REDACTED:token]"
+    },
+    {
+      "name": "a phrase takes a secret-name label and the held value inside it",
+      "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon secret=fake-long-value-0001 end",
+      "expected": "[REDACTED:seed_phrase] end"
     }
   ]
 }

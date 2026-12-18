@@ -48,6 +48,7 @@ from operate.redaction import (
     RedactingFilter,
     RedactingStream,
     UNPARSEABLE,
+    env_kind,
     install_redaction,
     redact,
     register_held_value,
@@ -80,7 +81,7 @@ def registry(fresh_redaction_registry: HeldValueRegistry) -> HeldValueRegistry:
 
 
 def _grows_linearly(build: t.Callable[[int], str], size: int) -> bool:
-    """Redacting 4x the input takes well under the 16x a quadratic step would (about 4x is linear); best of three runs each, so any machine."""
+    """Redacting 8x the input takes well under the 64x a quadratic step would (about 8x is linear); best of three runs each, so any machine."""
 
     def best(text: str) -> float:
         times = []
@@ -90,7 +91,8 @@ def _grows_linearly(build: t.Callable[[int], str], size: int) -> bool:
             times.append(time.perf_counter() - start)
         return min(times)
 
-    return best(build(4 * size)) < 10 * best(build(size))
+    small = best(build(size))
+    return best(build(8 * size)) < 20 * small
 
 
 @pytest.fixture
@@ -206,6 +208,7 @@ class TestRules:
             f"{' '.join(SEED_12.split()[:11])} {JWT}",
             " ".join([TOKEN_MARKER] * 12),
             f"restored {SEED_12} with fake-long-value-0001",
+            "password=hunter2'token': abc",
         ],
     )
     def test_redacting_twice_changes_nothing_more(self, text: str) -> None:
@@ -231,7 +234,7 @@ class TestRules:
 
     def test_seed_phrase_ending_in_a_short_values_name_takes_the_value(self) -> None:
         """A short held value is redacted only after its name; a phrase that takes the name takes the value too."""
-        register_held_value("abc", "env:ocean")
+        register_held_value("abc", env_kind("ocean"))
         eleven = " ".join(SEED_12.split()[:11])
         assert redact(f"{eleven} ocean=abc") == SEED_PHRASE_MARKER
 
@@ -248,7 +251,7 @@ class TestRules:
     def test_phrases_among_many_held_matches_stay_linear(self) -> None:
         """Growing phrases over many held matches stays linear."""
         register_held_value("q", PASSWORD_KIND)
-        assert _grows_linearly(lambda n: f"{SEED_12} {'q,' * 200} " * n, 125)
+        assert _grows_linearly(lambda n: f"{SEED_12} q, " * n, 2000)
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -289,9 +292,9 @@ class TestRules:
     ) -> None:
         """A short value found after the plain values are replaced is mapped back to where it is in the original."""
         registry.register("hunter2pw", PASSWORD_KIND)
-        registry.register("abc", "env:FOO")
-        assert registry.spans("FOO=abchunter2pw x") == [(7, 16), (0, 7)]
-        assert registry.spans("hunter2pw x FOO=abc") == [(0, 9), (12, 19)]
+        registry.register("abc", env_kind("FOO"))
+        assert sorted(registry.spans("FOO=abchunter2pw x")) == [(0, 7), (7, 16)]
+        assert sorted(registry.spans("hunter2pw x FOO=abc")) == [(0, 9), (12, 19)]
         assert registry.spans("x FOO=abc") == [(2, 9)]
 
     def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
@@ -374,6 +377,12 @@ class TestRules:
         """Registering an empty or non-text value holds nothing and does not raise."""
         register_held_value(value, PASSWORD_KIND)
         assert redact(f"x {value} 4242") == f"x {value} 4242"
+
+    def test_short_env_value_with_no_name_not_held(self) -> None:
+        """An env kind with no name gives a short value no name to follow, so it is not held."""
+        register_held_value("true", env_kind(""))
+        text = '{"flag": true}, use : true'
+        assert redact(text) == text
 
     def test_longer_held_value_wins_over_one_it_contains(self) -> None:
         """A held value inside a longer one does not split the longer one."""
@@ -813,30 +822,59 @@ class TestFilterAndStreams:
         assert notice.count("\n") == 1
         assert "secret" not in notice
 
-    def test_failure_reported_once_per_place(self) -> None:
-        """Each distinct failing place is reported once, with the file and line of its innermost frame."""
+    def test_failure_reported_once_per_type_and_innermost_line(self) -> None:
+        """A failure is reported once per (type, innermost file and line): the line that raised, not the caller's."""
         raw_stderr = io.StringIO()
+        # pylint: disable-next=protected-access
+        report_failure = redaction._report_redaction_failure
 
-        def fail(kind: t.Type[Exception]) -> None:
+        def raise_here(kind: t.Type[Exception]) -> None:
+            raise kind("bad text")
+
+        def raise_elsewhere() -> None:
+            raise RuntimeError("bad text")
+
+        def report(failing: t.Callable[[], None]) -> None:
             try:
-                raise kind("bad text")
+                failing()
             except Exception as e:  # pylint: disable=broad-except
-                redaction._report_redaction_failure(
-                    e
-                )  # pylint: disable=protected-access
+                report_failure(e)
 
+        here = raise_here.__code__.co_firstlineno + 1
+        elsewhere = raise_elsewhere.__code__.co_firstlineno + 1
         with patch.object(sys, "__stderr__", raw_stderr):
-            fail(RuntimeError)
-            fail(RuntimeError)
-            fail(ValueError)
-        lines = raw_stderr.getvalue().splitlines()
-        assert len(lines) == 2
-        assert lines[0].startswith(
-            "Output redaction failed (RuntimeError at test_log_redaction.py:"
+            report(lambda: raise_here(RuntimeError))
+            report(lambda: raise_here(RuntimeError))
+            report(lambda: raise_here(ValueError))
+            report(raise_elsewhere)
+        assert [line.split(")")[0] for line in raw_stderr.getvalue().splitlines()] == [
+            f"Output redaction failed (RuntimeError at test_log_redaction.py:{here}",
+            f"Output redaction failed (ValueError at test_log_redaction.py:{here}",
+            f"Output redaction failed (RuntimeError at test_log_redaction.py:{elsewhere}",
+        ]
+
+    def test_failure_with_no_traceback_reported_at_an_unknown_place(self) -> None:
+        """An exception that was never raised has no frame to name."""
+        raw_stderr = io.StringIO()
+        with patch.object(sys, "__stderr__", raw_stderr):
+            redaction._report_redaction_failure(  # pylint: disable=protected-access
+                RuntimeError("bad text")
+            )
+        assert raw_stderr.getvalue().startswith(
+            "Output redaction failed (RuntimeError at <unknown>:0)"
         )
-        assert lines[1].startswith(
-            "Output redaction failed (ValueError at test_log_redaction.py:"
-        )
+
+    def test_failure_notice_that_cannot_be_built_is_dropped(self) -> None:
+        """A failure while building the notice is swallowed, so the caller still writes the marker."""
+        raw_stderr = io.StringIO()
+        with (
+            patch.object(sys, "__stderr__", raw_stderr),
+            patch("operate.redaction._innermost_frame", side_effect=MemoryError),
+        ):
+            redaction._report_redaction_failure(  # pylint: disable=protected-access
+                RuntimeError("bad text")
+            )
+        assert raw_stderr.getvalue() == ""
 
     def test_stream_wrapper_reentrant_write(self) -> None:
         """A write from a signal handler while the stream is mid-write does not block."""

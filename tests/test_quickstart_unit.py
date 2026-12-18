@@ -599,7 +599,11 @@ class TestAskPasswordIfNeeded:
 
 @pytest.mark.usefixtures("fresh_redaction_registry")
 class TestSetUserEnvValue:
-    """Tests for set_user_env_value."""
+    """Tests for set_user_env_value.
+
+    Its call in ``configure_local_config`` is not reached by any test: that function is
+    ``# pragma: no cover`` and needs RPC, staking-contract and prompt mocks.
+    """
 
     def test_stores_text_and_holds_it(self) -> None:
         """The value is stored as text and redacted wherever it is logged after."""
