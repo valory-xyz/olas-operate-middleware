@@ -333,8 +333,8 @@ class RedactingStream(io.TextIOBase):
         with self._lock:
             if self._pending and not self._writing:
                 with self._outer_write():
-                    pending, self._pending = self._pending, ""
-                    self._wrapped.write(_redact_or_unparseable(pending))
+                    self._wrapped.write(_redact_or_unparseable(self._pending))
+                    self._pending = ""
         self._wrapped.flush()
 
     def fileno(self) -> int:

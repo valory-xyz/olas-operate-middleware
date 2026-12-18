@@ -53,8 +53,6 @@ from operate.redaction import (
 from operate.services.service import Service
 from operate.wallet.master import EthereumMasterWallet
 
-T = t.TypeVar("T")
-
 # Fake values only: none of these is or was ever a real secret.
 
 HELD_HEX = "0123456789abcdef" * 4
@@ -118,23 +116,22 @@ def _master_key_on_disk(wallet: EthereumMasterWallet, password: str) -> str:
     ).private_key
 
 
-def _finishes_within(action: t.Callable[[], T], seconds: float = 5) -> T:
-    """Run ``action`` on a thread and return its result; a Python-level hang (e.g. lock re-entry) fails the test, but a C call holding the GIL cannot be timed out."""
-    outcome: t.Dict[str, t.Any] = {}
+def _finishes_within(action: t.Callable[[], object]) -> None:
+    """Run ``action`` on a thread; a Python-level hang (e.g. lock re-entry) fails the test, but a C call holding the GIL cannot be timed out."""
+    errors: t.List[Exception] = []
 
     def run_action() -> None:
         try:
-            outcome["result"] = action()
+            action()
         except Exception as e:  # pylint: disable=broad-except
-            outcome["error"] = e
+            errors.append(e)
 
     worker = threading.Thread(target=run_action, daemon=True)
     worker.start()
-    worker.join(seconds)
-    assert not worker.is_alive(), f"still running after {seconds} s"
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["result"]
+    worker.join(5)
+    assert not worker.is_alive(), "still running after 5 s"
+    if errors:
+        raise errors[0]
 
 
 def _logger_writing_to(stream: io.StringIO, name: str) -> logging.Logger:
@@ -470,7 +467,7 @@ class TestFilterAndStreams:
         assert raw_stderr.getvalue().startswith("Output redaction failed (")
 
     def test_stream_wrapper_keeps_reentered_partial_line(self) -> None:
-        """A handler's unfinished line is kept and written once, after the outer line."""
+        """A handler's unfinished line is kept, after the outer call's own partial line, and written once."""
         out = io.StringIO()
         stream = RedactingStream(out)
 
@@ -480,10 +477,10 @@ class TestFilterAndStreams:
             return text
 
         with patch("operate.redaction.redact", side_effect=handler_writes_partial):
-            _finishes_within(lambda: stream.write("outer\n"))
+            _finishes_within(lambda: stream.write("outer\nab"))
         stream.write("\n")
         stream.flush()
-        assert out.getvalue() == "outer\ntail\n"
+        assert out.getvalue() == "outer\nabtail\n"
 
     def test_stream_wrapper_reentry_during_flush(self) -> None:
         """A handler writing while flush() writes the partial line neither repeats nor drops text."""
