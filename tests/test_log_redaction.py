@@ -174,7 +174,7 @@ class TestRules:
         ],
     )
     def test_seed_phrase_longer_run_redacted(self, text: str, expected: str) -> None:
-        """Longer BIP-39 runs are redacted whole."""
+        """List words such as "seed phrase" before a mnemonic join its run, so the whole run is redacted."""
         assert redact(text) == expected
 
     @pytest.mark.parametrize(
@@ -198,13 +198,36 @@ class TestRules:
     @pytest.mark.parametrize(
         "text",
         [
+            f"{' '.join(SEED_12.split()[:11])} fake-long-value-0001",
+            f"{' '.join(SEED_12.split()[:11])} {JWT}",
+            " ".join([TOKEN_MARKER] * 12),
+            f"restored {SEED_12} with fake-long-value-0001",
+        ],
+    )
+    def test_redacting_twice_changes_nothing_more(self, text: str) -> None:
+        """A log line is redacted by the filter and again by the stream, so a marker must not join a phrase."""
+        register_held_value("fake-long-value-0001", "env:FAKE_LONG")
+        once = redact(text)
+        assert redact(once) == once
+
+    def test_bare_integer_under_secret_name_kept(self) -> None:
+        """A bare integer under a secret-shaped name is an id, not a secret; a quoted one or a held short value is still redacted."""
+        register_held_value("7", "env:MAX_BETS")
+        assert redact("chain_data.token=42") == "chain_data.token=42"
+        assert redact('{"token": "42"}') == f'{{"token": "{TOKEN_MARKER}"}}'
+        assert redact("MAX_BETS=7") == "MAX_BETS=[REDACTED:env:MAX_BETS]"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
             "token" * 20000,
             "password" * 20000,
             "eyJ-" * 50000,
             "eyJ_" * 50000,
             "eyJa" * 50000,
+            "[REDACTED:" * 20000,
         ],
-        ids=["token", "password", "eyJ-", "eyJ_", "eyJa"],
+        ids=["token", "password", "eyJ-", "eyJ_", "eyJa", "marker-prefix"],
     )
     def test_long_run_of_name_characters_is_fast(self, text: str) -> None:
         """Redaction stays linear on a long run of name or token characters."""

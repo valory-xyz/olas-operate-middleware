@@ -2,6 +2,10 @@
   "version": 1,
   "held": [
     {
+      "kind": "env:FAKE_LONG",
+      "value": "fake-long-value-0001"
+    },
+    {
       "kind": "private_key",
       "value": "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     },
@@ -286,6 +290,76 @@
       "name": "secret name after another name",
       "input": "key: password=fake-pass",
       "expected": "key: password=[REDACTED:token]"
+    },
+    {
+      "name": "11 BIP-39 words and a held value: only the held value redacted",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank fake-long-value-0001",
+      "expected": "legal winner thank year wave sausage worth useful legal winner thank [REDACTED:env:FAKE_LONG]"
+    },
+    {
+      "name": "11 BIP-39 words and a JWT: only the JWT redacted",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU",
+      "expected": "legal winner thank year wave sausage worth useful legal winner thank [REDACTED:token]"
+    },
+    {
+      "name": "12 token markers kept",
+      "input": "[REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token]",
+      "expected": "[REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token] [REDACTED:token]"
+    },
+    {
+      "name": "key= label then a no-break space",
+      "input": "key=\u00a0fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe",
+      "expected": "key=\u00a0[REDACTED:private_key]"
+    },
+    {
+      "name": "quoted key label then a no-break space",
+      "input": "{\"key\":\u00a0\"fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe\"}",
+      "expected": "{\"key\":\u00a0\"[REDACTED:private_key]\"}"
+    },
+    {
+      "name": "no-break space before the separator of a secret name",
+      "input": "password\u00a0:fake-pass",
+      "expected": "password\u00a0:[REDACTED:token]"
+    },
+    {
+      "name": "short held env value with no-break spaces around =",
+      "input": "USE_X402\u00a0=\u00a0true",
+      "expected": "USE_X402\u00a0=\u00a0[REDACTED:env:USE_X402]"
+    },
+    {
+      "name": "bearer token after U+0085",
+      "input": "Bearer\u0085fake.bearer-01",
+      "expected": "Bearer\u0085[REDACTED:token]"
+    },
+    {
+      "name": "U+001C ends a bare secret value",
+      "input": "password=fake\u001crest",
+      "expected": "password=[REDACTED:token]\u001crest"
+    },
+    {
+      "name": "bearer token after an ideographic space",
+      "input": "Bearer\u3000fake.bearer-01",
+      "expected": "Bearer\u3000[REDACTED:token]"
+    },
+    {
+      "name": "U+FEFF does not end a bare secret value",
+      "input": "password=fake\ufeffrest",
+      "expected": "password=[REDACTED:token]"
+    },
+    {
+      "name": "bare integer under a secret-shaped name kept",
+      "input": "chain_data.token=42",
+      "expected": "chain_data.token=42"
+    },
+    {
+      "name": "bare integer in JSON under a token name kept",
+      "input": "{\"token\": 42}",
+      "expected": "{\"token\": 42}"
+    },
+    {
+      "name": "quoted integer under a token name redacted",
+      "input": "{\"token\": \"42\"}",
+      "expected": "{\"token\": \"[REDACTED:token]\"}"
     }
   ]
 }
