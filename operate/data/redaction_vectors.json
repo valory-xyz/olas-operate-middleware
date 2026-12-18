@@ -154,6 +154,16 @@
       "expected": "session [REDACTED:token] issued"
     },
     {
+      "name": "JWT after = in a query string",
+      "input": "GET /cb?code=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU",
+      "expected": "GET /cb?code=[REDACTED:token]"
+    },
+    {
+      "name": "JWT-like run joined by - to a longer run is kept",
+      "input": "id-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU",
+      "expected": "id-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU"
+    },
+    {
       "name": "api_key name=value",
       "input": "api_key=fakeapikey01",
       "expected": "api_key=[REDACTED:token]"
