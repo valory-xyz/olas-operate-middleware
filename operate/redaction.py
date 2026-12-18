@@ -94,7 +94,7 @@ UNPARSEABLE = _marker("unparseable")
 
 
 #: A quoted value read past backslash-escaped characters, as JSON writes it, and read raw.
-_QUOTED_READINGS = (r"(?:\\.|[^\"'\\\n])*", r"[^\"'\n]*")
+_QUOTED_READINGS = (r"(?:\\.|(?!(?P=q2))[^\\\n])*", r"(?:(?!(?P=q2))[^\n])*")
 
 
 def _named_value_patterns(name: str, flags: int = 0) -> t.Tuple[t.Pattern[str], ...]:
@@ -286,16 +286,24 @@ def register_user_env_value(name: str, value: t.Any) -> None:
     register_held_value(str(value), env_kind(name))
 
 
+def _merge_overlapping(
+    spans: t.Iterable[t.Tuple[int, int]],
+) -> t.List[t.Tuple[int, int]]:
+    """``spans`` in order, with each run of overlapping spans as one."""
+    merged: t.List[t.Tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _widen(
     spans: t.List[t.Tuple[int, int]], covered: t.Sequence[t.Tuple[int, int]]
 ) -> t.List[t.Tuple[int, int]]:
     """Grow each span over every held or label span it overlaps, then merge overlapping spans."""
-    groups: t.List[t.List[int]] = []
-    for start, end in sorted(covered):
-        if groups and start < groups[-1][1]:
-            groups[-1][1] = max(groups[-1][1], end)
-        else:
-            groups.append([start, end])
+    groups = _merge_overlapping(covered)
     merged: t.List[t.Tuple[int, int]] = []
     first = 0
     for start, end in sorted(spans):
@@ -375,18 +383,13 @@ def _redact_tokens(text: str) -> str:
 
 
 def _redact_secret_values(text: str) -> str:
-    """Replace the union of the value spans both quoted readings find, so a raw value ending in a backslash cannot swallow the next one's name."""
-    merged: t.List[t.List[int]] = []
-    for start, end in sorted(
+    """Replace the union of the value spans both quoted readings find."""
+    spans = _merge_overlapping(
         match.span("quoted" if match.group("q2") else "bare")
         for match in _secret_value_matches(text)
-    ):
-        if merged and start < merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end])
+    )
     marker = _marker(TOKEN_KIND)
-    return _splice(text, [(start, end, marker) for start, end in merged])
+    return _splice(text, [(start, end, marker) for start, end in spans])
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
