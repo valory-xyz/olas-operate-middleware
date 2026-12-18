@@ -19,11 +19,14 @@
 
 """Redaction of secrets from the middleware's stdout, stderr and root log handlers."""
 
+import bisect
 import io
 import logging
+import os
 import re
 import sys
 import threading
+import traceback
 import typing as t
 from contextlib import contextmanager, suppress
 
@@ -105,13 +108,39 @@ _SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE | re.ASCI
 
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
     """Replace the value of a named-value match, keeping its name and quotes."""
-    value = match.group("quoted")
-    if value is None:
-        value = match.group("bare")
+    value = match.group("quoted") or match.group("bare")
     if not value or value.startswith(_MARKER_PREFIX) or _ADDRESS.fullmatch(value):
         return match.group(0)
     quote = match.group("q2") or ""
     return f"{match.group('label')}{quote}{replacement}{quote}"
+
+
+def _splice(text: str, replacements: t.Iterable[t.Tuple[int, int, str]]) -> str:
+    """``text`` with each (start, end) span, in order and not overlapping, replaced by its text."""
+    parts: t.List[str] = []
+    copied = 0
+    for start, end, replacement in replacements:
+        parts += [text[copied:start], replacement]
+        copied = end
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+#: A replaced span: (start, end) in the original text, then (start, end) in the result.
+_Segment = t.Tuple[int, int, int, int]
+
+
+def _original_position(
+    position: int, segments: t.List[_Segment], new_starts: t.List[int], is_end: bool
+) -> int:
+    """Map a position in a spliced text back to the original; at or inside a replacement, to that replacement's original edge."""
+    index = bisect.bisect_right(new_starts, position) - 1
+    if index < 0:
+        return position
+    start, end, new_start, new_end = segments[index]
+    if position < new_end:
+        return end if is_end and position > new_start else start
+    return position - new_end + end
 
 
 class HeldValueRegistry:
@@ -124,24 +153,21 @@ class HeldValueRegistry:
         self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
 
-    def register(self, value: str, kind: str, name: t.Optional[str] = None) -> None:
+    def register(self, value: str, kind: str) -> None:
         """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
         if not isinstance(value, str) or not value:
             return
-        if kind.startswith(ENV_KIND_PREFIX):
-            if _ADDRESS.fullmatch(value):
-                return
-            if name is None:
-                name = kind[len(ENV_KIND_PREFIX) :]
+        if kind.startswith(ENV_KIND_PREFIX) and _ADDRESS.fullmatch(value):
+            return
         with self._lock:
             if (kind, value) in self._rules:
                 return
-            self._rules[(kind, value)] = self._rules_for(value, kind, name)
+            self._rules[(kind, value)] = self._rules_for(value, kind)
             ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
             self._ordered = [rule for _, rules in ordered for rule in rules]
 
     @staticmethod
-    def _rules_for(value: str, kind: str, name: t.Optional[str]) -> t.List[_Rule]:
+    def _rules_for(value: str, kind: str) -> t.List[_Rule]:
         marker = _marker(kind)
         if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
             digits = value[2:] if value[:2].lower() == "0x" else value
@@ -149,24 +175,20 @@ class HeldValueRegistry:
                 rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
             )
             return [(pattern, lambda _: marker, kind)]
-        rules: t.List[_Rule] = []
-        is_env = kind.startswith(ENV_KIND_PREFIX)
-        if not is_env or len(value) >= MIN_ENV_VALUE_LENGTH:
-            rules.append((re.compile(re.escape(value)), lambda _: marker, kind))
-        elif name:
-            after_name = _named_value_pattern(re.escape(name))
-            rules.append(
-                (
-                    after_name,
-                    lambda m: (
-                        _replace_named_value(m, marker)
-                        if (m.group("quoted") or m.group("bare")) == value
-                        else m.group(0)
-                    ),
-                    kind,
-                )
+        if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
+            return [(re.compile(re.escape(value)), lambda _: marker, kind)]
+        after_name = _named_value_pattern(re.escape(kind[len(ENV_KIND_PREFIX) :]))
+        return [
+            (
+                after_name,
+                lambda m: (
+                    _replace_named_value(m, marker)
+                    if (m.group("quoted") or m.group("bare")) == value
+                    else m.group(0)
+                ),
+                kind,
             )
-        return rules
+        ]
 
     def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
         """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
@@ -182,18 +204,8 @@ class HeldValueRegistry:
                     found.append((match.start(), match.end(), replaced, kind))
         return sorted(found, key=lambda item: (item[0], -item[1]))
 
-    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
-        """Where in ``text`` a held value would be replaced, with the name before it for a short value."""
-        matches = self._matches(text, named=False) + self._matches(text, named=True)
-        return [(start, end) for start, end, _, _ in matches]
-
-    def redact(self, text: str) -> str:
-        """Replace every held value in ``text``, so no part is left.
-
-        Plain values go first, overlapping matches as one marker of the earliest
-        match's kind. Short values follow, on that output: their name anchor needs
-        a value glued to the name already turned into a marker.
-        """
+    def _redact_plain(self, text: str) -> t.Tuple[str, t.List[_Segment]]:
+        """``text`` with plain held values replaced, overlapping ones as one marker of the earliest match's kind, and where each replacement went."""
         groups: t.List[t.Tuple[int, int, str, str]] = []
         for start, end, replaced, kind in self._matches(text, named=False):
             if groups and start < groups[-1][1]:
@@ -206,19 +218,37 @@ class HeldValueRegistry:
                 )
             else:
                 groups.append((start, end, replaced, kind))
-        parts: t.List[str] = []
-        copied = 0
+        segments: t.List[_Segment] = []
+        shift = 0
         for start, end, replaced, _ in groups:
-            parts += [text[copied:start], replaced]
-            copied = end
-        parts.append(text[copied:])
-        text = "".join(parts)
+            segments.append((start, end, start + shift, start + shift + len(replaced)))
+            shift += len(replaced) - (end - start)
+        return _splice(text, [(s, e, r) for s, e, r, _ in groups]), segments
+
+    def _redact_named(self, text: str) -> str:
         with self._lock:
             rules = self._ordered
         for pattern, replacement, _ in rules:
             if _is_named(pattern):
                 text = pattern.sub(replacement, text)
         return text
+
+    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
+        """The spans of ``text`` that ``redact`` replaces, a short value's with its name."""
+        plain, segments = self._redact_plain(text)
+        new_starts = [segment[2] for segment in segments]
+        named = [
+            (
+                _original_position(start, segments, new_starts, is_end=False),
+                _original_position(end, segments, new_starts, is_end=True),
+            )
+            for start, end, _, _ in self._matches(plain, named=True)
+        ]
+        return [(s, e) for s, e, _, _ in self._matches(text, named=False)] + named
+
+    def redact(self, text: str) -> str:
+        """Replace every held value in ``text``: plain values first, then short values after their name."""
+        return self._redact_named(self._redact_plain(text)[0])
 
 
 def _is_named(pattern: t.Pattern[str]) -> bool:
@@ -229,15 +259,15 @@ def _is_named(pattern: t.Pattern[str]) -> bool:
 _REGISTRY = HeldValueRegistry()
 
 
-def register_held_value(value: str, kind: str, name: t.Optional[str] = None) -> None:
+def register_held_value(value: str, kind: str) -> None:
     """Hold ``value`` in the process-wide registry; see ``HeldValueRegistry.register``."""
-    _REGISTRY.register(value, kind, name)
+    _REGISTRY.register(value, kind)
 
 
 def _widen(
     spans: t.List[t.Tuple[int, int]], held: t.Sequence[t.Tuple[int, int]]
 ) -> t.List[t.Tuple[int, int]]:
-    """Grow each span over every held value it touches, then merge spans that overlap; one sweep, so linear."""
+    """Grow each span over every held span it overlaps, then merge spans that overlap; one sweep, so linear."""
     groups: t.List[t.List[int]] = []
     for start, end in sorted(held):
         if groups and start < groups[-1][1]:
@@ -261,8 +291,19 @@ def _widen(
     return merged
 
 
+def _label_spans(text: str) -> t.List[t.Tuple[int, int]]:
+    """Labelled keys and secret-name values the later rules replace; their labels (``key``, ``token``, ``secret``) are BIP-39 words."""
+    spans = [match.span() for match in _LABELLED_KEY.finditer(text)]
+    spans += [
+        match.span()
+        for match in _SECRET_NAMED_VALUE.finditer(text)
+        if _replace_secret_value(match) != match.group(0)
+    ]
+    return spans
+
+
 def _redact_seed_phrases(text: str) -> str:
-    """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic, with any held value it touches."""
+    """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic, with any held value or label it overlaps."""
     spans: t.List[t.Tuple[int, int]] = []
     run: t.List[t.Match[str]] = []
 
@@ -282,13 +323,9 @@ def _redact_seed_phrases(text: str) -> str:
 
     if not spans:
         return text
-    parts: t.List[str] = []
-    copied = 0
-    for start, end in _widen(spans, _REGISTRY.spans(text)):
-        parts += [text[copied:start], _marker(SEED_PHRASE_KIND)]
-        copied = end
-    parts.append(text[copied:])
-    return "".join(parts)
+    held = _REGISTRY.spans(text) + _label_spans(text)
+    marker = _marker(SEED_PHRASE_KIND)
+    return _splice(text, [(s, e, marker) for s, e in _widen(spans, held)])
 
 
 def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
@@ -319,16 +356,16 @@ def _replace_secret_value(match: t.Match[str]) -> str:
 
 def redact(text: str) -> str:
     """Apply every redaction rule to ``text``, in order."""
-    # Order: see CLAUDE.md *Redaction*.
+    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
-    # Again: a held value glued to a phrase's edge word hid that word until its marker went in.
     text = _redact_seed_phrases(text)
     text = _redact_private_keys(text)
     return _redact_tokens(text)
 
 
-_redaction_failure_reported = False  # pylint: disable=invalid-name
+#: The redactor failures already reported on the raw stderr, as (type, file, line).
+_reported_failures: t.Set[t.Tuple[str, str, int]] = set()
 
 
 def _redact_or_unparseable(text: str) -> str:
@@ -340,15 +377,21 @@ def _redact_or_unparseable(text: str) -> str:
 
 
 def _report_redaction_failure(error: Exception) -> None:
-    """Say once, on the raw stderr, that the redactor failed; never the text or message."""
-    global _redaction_failure_reported  # pylint: disable=global-statement
-    if _redaction_failure_reported or sys.__stderr__ is None:
+    """Say on the raw stderr, once per failing place, that the redactor failed: type and innermost frame only, never the text or message."""
+    frames = traceback.extract_tb(error.__traceback__)
+    where = (
+        (os.path.basename(frames[-1].filename), frames[-1].lineno or 0)
+        if frames
+        else ("<unknown>", 0)
+    )
+    key = (type(error).__name__, *where)
+    if key in _reported_failures or sys.__stderr__ is None:
         return
-    _redaction_failure_reported = True
+    _reported_failures.add(key)
     # A last-resort notice must never break the fallback that called it.
     with suppress(OSError, ValueError):
         sys.__stderr__.write(
-            f"Output redaction failed ({type(error).__name__}); "
+            f"Output redaction failed ({key[0]} at {key[1]}:{key[2]}); "
             f"affected output is written as {UNPARSEABLE}\n"
         )
 

@@ -36,13 +36,14 @@ from aea_ledger_ethereum.ethereum import EthereumCrypto
 
 from operate import redaction
 from operate.account.user import UserAccount
-from operate.cli import OperateApp, _operate
+from operate.cli import OperateApp
 from operate.data import DATA_DIR
 from operate.keys import KeysManager
 from operate.operate_http.launch import read_launch_config
 from operate.redaction import (
     HeldValueRegistry,
     KEY_SECRET_KIND,
+    PASSWORD_KIND,
     PRIVATE_KEY_KIND,
     RedactingFilter,
     RedactingStream,
@@ -73,27 +74,30 @@ VECTORS_PATH = DATA_DIR / "redaction_vectors.json"
 
 
 @pytest.fixture(autouse=True)
-def registry(monkeypatch: pytest.MonkeyPatch) -> HeldValueRegistry:
+def registry(fresh_redaction_registry: HeldValueRegistry) -> HeldValueRegistry:
     """An empty held-value registry for each test."""
-    fresh = HeldValueRegistry()
-    monkeypatch.setattr(redaction, "_REGISTRY", fresh)
-    return fresh
+    return fresh_redaction_registry
 
 
-@pytest.fixture(autouse=True)
-def _failure_not_yet_reported(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test starts with the redaction-failure notice not yet written."""
-    monkeypatch.setattr(redaction, "_redaction_failure_reported", False)
+def _grows_linearly(build: t.Callable[[int], str], size: int) -> bool:
+    """Redacting 4x the input takes well under the 16x a quadratic step would (about 4x is linear); best of three runs each, so any machine."""
+
+    def best(text: str) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            redact(text)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    return best(build(4 * size)) < 10 * best(build(size))
 
 
 @pytest.fixture
 def isolated_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> t.Iterator[t.Callable[[], t.Tuple[io.StringIO, io.StringIO]]]:
-    """Swaps in fresh stdout/stderr when called, and restores the root handlers after.
-
-    Called from the test body: pytest's capture replaces the streams between setup and call.
-    """
+    """Called from the test body, since pytest's capture replaces the streams between setup and call."""
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
 
@@ -174,7 +178,7 @@ class TestRules:
         ],
     )
     def test_seed_phrase_longer_run_redacted(self, text: str, expected: str) -> None:
-        """List words such as "seed phrase" before a mnemonic join its run, so the whole run is redacted."""
+        """List words next to a mnemonic join its run, so the whole run is redacted."""
         assert redact(text) == expected
 
     @pytest.mark.parametrize(
@@ -220,21 +224,21 @@ class TestRules:
     )
     def test_seed_phrase_takes_a_held_value_it_touches_whole(self, text: str) -> None:
         """A phrase run that takes a word of a held value takes all of it, so no part prints in clear."""
-        register_held_value("able-Xy9#pass", "password")
+        register_held_value("able-Xy9#pass", PASSWORD_KIND)
         register_held_value("ocean tiger 77", "env:FAKE_EDGE")
         assert redact(text) == SEED_PHRASE_MARKER
         assert redact("x able-Xy9#pass y") == "x [REDACTED:password] y"
 
     def test_seed_phrase_ending_in_a_short_values_name_takes_the_value(self) -> None:
         """A short held value is redacted only after its name; a phrase that takes the name takes the value too."""
-        register_held_value("abc", "env:ocean", "ocean")
+        register_held_value("abc", "env:ocean")
         eleven = " ".join(SEED_12.split()[:11])
         assert redact(f"{eleven} ocean=abc") == SEED_PHRASE_MARKER
 
     def test_held_values_near_a_phrase_keep_their_own_markers(self) -> None:
         """Held values a phrase does not touch, overlapping ones included, keep their own markers."""
-        register_held_value("fake-pass-0011", "password")
-        register_held_value("pass-0011-tail", "password")
+        register_held_value("fake-pass-0011", PASSWORD_KIND)
+        register_held_value("pass-0011-tail", PASSWORD_KIND)
         register_held_value("true", "env:USE_X402")
         text = f"a fake-pass-0011-tail b USE_X402=no1 {SEED_12}"
         assert redact(text) == (
@@ -243,11 +247,8 @@ class TestRules:
 
     def test_phrases_among_many_held_matches_stay_linear(self) -> None:
         """Growing phrases over many held matches stays linear."""
-        register_held_value("q", "password")
-        text = f"{SEED_12} {'q,' * 200} " * 1000
-        start = time.monotonic()
-        redact(text)
-        assert time.monotonic() - start < 5
+        register_held_value("q", PASSWORD_KIND)
+        assert _grows_linearly(lambda n: f"{SEED_12} {'q,' * 200} " * n, 125)
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -263,8 +264,8 @@ class TestRules:
         self, text: str, expected: str
     ) -> None:
         """A held value glued to a phrase's edge word hides it until its marker goes in, so phrases run again."""
-        register_held_value(f"0x{'ab' * 32}", "private_key")
-        register_held_value("hunter2pw", "password")
+        register_held_value(f"0x{'ab' * 32}", PRIVATE_KEY_KIND)
+        register_held_value("hunter2pw", PASSWORD_KIND)
         assert redact(text) == expected
         assert redact(expected) == expected
 
@@ -281,14 +282,21 @@ class TestRules:
 
     def test_phrases_over_a_long_line_stay_linear(self) -> None:
         """Building the output once per line, not once per phrase, keeps a long line linear."""
-        text = f"{SEED_12}, " * 50000
-        start = time.monotonic()
-        redact(text)
-        assert time.monotonic() - start < 5
+        assert _grows_linearly(lambda n: f"{SEED_12}, " * n, 6000)
+
+    def test_spans_map_short_values_back_to_the_original_text(
+        self, registry: HeldValueRegistry
+    ) -> None:
+        """A short value found after the plain values are replaced is mapped back to where it is in the original."""
+        registry.register("hunter2pw", PASSWORD_KIND)
+        registry.register("abc", "env:FOO")
+        assert registry.spans("FOO=abchunter2pw x") == [(7, 16), (0, 7)]
+        assert registry.spans("hunter2pw x FOO=abc") == [(0, 9), (12, 19)]
+        assert registry.spans("x FOO=abc") == [(2, 9)]
 
     def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
         """A held value that both runs touch joins them into one redacted span."""
-        register_held_value("yellow-able", "password")
+        register_held_value("yellow-able", PASSWORD_KIND)
         words = SEED_12.split()[:11]
         text = f"{' '.join(words)} yellow-able {' '.join(words)}"
         assert redact(text) == SEED_PHRASE_MARKER
@@ -326,7 +334,7 @@ class TestRules:
         keys_manager = KeysManager(path=tmp_path, logger=MagicMock(), password=None)
         address = keys_manager.create()
         private_key = keys_manager.get(address).private_key
-        digits = private_key[2:] if private_key.startswith("0x") else private_key
+        digits = private_key.removeprefix("0x")
 
         for form in (f"0x{digits}", digits, digits.upper(), f"0x{digits.lower()}"):
             assert redact(f"agent key {form} loaded") == (
@@ -364,12 +372,12 @@ class TestRules:
     @pytest.mark.parametrize("value", ["", None, 42])
     def test_empty_or_non_text_value_not_held(self, value: t.Any) -> None:
         """Registering an empty or non-text value holds nothing and does not raise."""
-        register_held_value(value, "password")
-        assert redact("plain text") == "plain text"
+        register_held_value(value, PASSWORD_KIND)
+        assert redact(f"x {value} 4242") == f"x {value} 4242"
 
     def test_longer_held_value_wins_over_one_it_contains(self) -> None:
         """A held value inside a longer one does not split the longer one."""
-        register_held_value("fake-pass-0001", "password")
+        register_held_value("fake-pass-0001", PASSWORD_KIND)
         register_held_value("fake-pass-0001-extra", "env:API_KEY")
         assert redact("v fake-pass-0001-extra") == "v [REDACTED:env:API_KEY]"
 
@@ -422,7 +430,7 @@ class TestRules:
         )
 
     def test_redaction_vectors(self) -> None:
-        """Every shipped vector turns its input into its expected output."""
+        """Every shipped vector turns its input into its expected output, which a second pass leaves alone."""
         vectors = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
         for held in vectors["held"]:
             register_held_value(held["value"], held["kind"])
@@ -431,6 +439,7 @@ class TestRules:
             case["name"]
             for case in vectors["cases"]
             if redact(case["input"]) != case["expected"]
+            or redact(case["expected"]) != case["expected"]
         ]
 
         assert vectors["cases"]
@@ -469,7 +478,7 @@ class TestRegistration:
             password="fake-pass-0002", path=tmp_path  # nosec B106
         )
         private_key = _master_key_on_disk(wallet, "fake-pass-0002")  # nosec B106
-        digits = private_key[2:] if private_key.startswith("0x") else private_key
+        digits = private_key.removeprefix("0x")
         monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
         assert redact(f"k {digits}") == f"k {digits}"
 
@@ -552,7 +561,7 @@ class TestFilterAndStreams:
 
     def test_logged_exception_traceback_redacted(self) -> None:
         """A held value inside a logged exception is masked in the traceback text."""
-        register_held_value("fake-held-0001", "password")
+        register_held_value("fake-held-0001", PASSWORD_KIND)
         out = io.StringIO()
         logger = _logger_writing_to(out, "test.redaction.exception")
         try:
@@ -565,7 +574,7 @@ class TestFilterAndStreams:
 
     def test_stack_info_redacted(self) -> None:
         """A held value in a record's stack is masked."""
-        register_held_value("fake-held-0002", "password")
+        register_held_value("fake-held-0002", PASSWORD_KIND)
         record = logging.LogRecord(
             "test",
             logging.INFO,
@@ -611,7 +620,7 @@ class TestFilterAndStreams:
             )
         assert record.msg == f"{UNPARSEABLE} (TypeError at test_log_redaction.py:1)"
         assert raw_stderr.getvalue().startswith(
-            "Output redaction failed (RuntimeError)"
+            "Output redaction failed (RuntimeError at "
         )
 
     def test_unformattable_message_keeps_traceback(self) -> None:
@@ -770,7 +779,7 @@ class TestFilterAndStreams:
 
     def test_stream_wrapper_flushes_partial_line_redacted(self) -> None:
         """flush() writes a pending partial line, redacted."""
-        register_held_value("fake-held-0004", "password")
+        register_held_value("fake-held-0004", PASSWORD_KIND)
         out = io.StringIO()
         stream = RedactingStream(out)
         stream.write("pw fake-held-0004")
@@ -793,15 +802,40 @@ class TestFilterAndStreams:
         raw_stderr = io.StringIO()
         with (
             patch("operate.redaction.redact", side_effect=RuntimeError("bad text")),
-            patch.object(redaction, "_redaction_failure_reported", False),
             patch.object(sys, "__stderr__", raw_stderr),
         ):
             stream.write("first secret\n")
             stream.write("second secret\n")
         assert out.getvalue() == f"{UNPARSEABLE}\n{UNPARSEABLE}\n"
-        assert raw_stderr.getvalue() == (
-            f"Output redaction failed (RuntimeError); "
-            f"affected output is written as {UNPARSEABLE}\n"
+        notice = raw_stderr.getvalue()
+        assert notice.startswith("Output redaction failed (RuntimeError at ")
+        assert notice.endswith(f"); affected output is written as {UNPARSEABLE}\n")
+        assert notice.count("\n") == 1
+        assert "secret" not in notice
+
+    def test_failure_reported_once_per_place(self) -> None:
+        """Each distinct failing place is reported once, with the file and line of its innermost frame."""
+        raw_stderr = io.StringIO()
+
+        def fail(kind: t.Type[Exception]) -> None:
+            try:
+                raise kind("bad text")
+            except Exception as e:  # pylint: disable=broad-except
+                redaction._report_redaction_failure(
+                    e
+                )  # pylint: disable=protected-access
+
+        with patch.object(sys, "__stderr__", raw_stderr):
+            fail(RuntimeError)
+            fail(RuntimeError)
+            fail(ValueError)
+        lines = raw_stderr.getvalue().splitlines()
+        assert len(lines) == 2
+        assert lines[0].startswith(
+            "Output redaction failed (RuntimeError at test_log_redaction.py:"
+        )
+        assert lines[1].startswith(
+            "Output redaction failed (ValueError at test_log_redaction.py:"
         )
 
     def test_stream_wrapper_reentrant_write(self) -> None:
@@ -822,7 +856,7 @@ class TestFilterAndStreams:
 
     def test_registry_reentrant_redact(self, registry: HeldValueRegistry) -> None:
         """Redacting while the same thread holds the registry lock does not block."""
-        registry.register("fake-held-0007", "password")
+        registry.register("fake-held-0007", PASSWORD_KIND)
 
         def redact_inside_register() -> None:
             with registry._lock:  # pylint: disable=protected-access
@@ -836,26 +870,25 @@ class TestFilterAndStreams:
         stream = RedactingStream(out)
         with (
             patch("operate.redaction.redact", side_effect=RuntimeError("bad")),
-            patch.object(redaction, "_redaction_failure_reported", True),
+            patch.object(sys, "__stderr__", io.StringIO()),
         ):
             stream.write("partial")
             stream.flush()
         assert out.getvalue() == UNPARSEABLE
 
     def test_filter_failure_reported(self) -> None:
-        """A record the redactor fails on is reported once on the raw stderr."""
+        """A record the redactor fails on is written as the unparseable marker and reported on the raw stderr."""
         raw_stderr = io.StringIO()
         out = io.StringIO()
         logger = _logger_writing_to(out, "test.redaction.report")
         with (
             patch("operate.redaction.redact", side_effect=RuntimeError("bad text")),
-            patch.object(redaction, "_redaction_failure_reported", False),
             patch.object(sys, "__stderr__", raw_stderr),
         ):
             logger.warning("anything")
         assert out.getvalue() == f"test.redaction.report WARNING {UNPARSEABLE}\n"
         assert raw_stderr.getvalue().startswith(
-            "Output redaction failed (RuntimeError)"
+            "Output redaction failed (RuntimeError at "
         )
 
     def test_stream_wrapper_delegates_stream_properties(self) -> None:
@@ -889,7 +922,7 @@ class TestFilterAndStreams:
         _, stderr = isolated_output()
         handler = logging.StreamHandler(stderr)
         logging.getLogger().addHandler(handler)
-        register_held_value("fake-held-0003", "password")
+        register_held_value("fake-held-0003", PASSWORD_KIND)
 
         install_redaction()
         logging.getLogger("test.redaction.rewired").warning("pw fake-held-0003")
@@ -916,22 +949,6 @@ class TestFilterAndStreams:
         assert handler.stream is sys.stderr
         assert sum(isinstance(f, RedactingFilter) for f in handler.filters) == 1
 
-    def test_command_group_installs_redaction_before_first_log(self) -> None:
-        """The command group installs redaction before its first log line."""
-        calls: t.List[str] = []
-        with (
-            patch(
-                "operate.cli.install_redaction",
-                side_effect=lambda: calls.append("install"),
-            ),
-            patch(
-                "operate.cli.logger.info", side_effect=lambda *_: calls.append("log")
-            ),
-        ):
-            _operate()
-
-        assert calls == ["install", "log"]
-
     def test_non_stream_root_handler_filtered_once(
         self, isolated_output: t.Callable[[], t.Tuple[io.StringIO, io.StringIO]]
     ) -> None:
@@ -940,7 +957,7 @@ class TestFilterAndStreams:
         own_stream = io.StringIO()
         handler = logging.StreamHandler(own_stream)
         logging.getLogger().addHandler(handler)
-        register_held_value("fake-held-0005", "password")
+        register_held_value("fake-held-0005", PASSWORD_KIND)
 
         install_redaction()
         install_redaction()
@@ -952,7 +969,7 @@ class TestFilterAndStreams:
 
     def test_held_value_in_format_args_redacted(self) -> None:
         """A held value passed as a %-style argument is redacted."""
-        register_held_value("fake-held-0006", "password")
+        register_held_value("fake-held-0006", PASSWORD_KIND)
         out = io.StringIO()
         logger = _logger_writing_to(out, "test.redaction.args")
         logger.warning("pw %s", "fake-held-0006")

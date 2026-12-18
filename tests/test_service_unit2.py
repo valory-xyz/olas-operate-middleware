@@ -2766,12 +2766,9 @@ _USER_ENV = {
 }
 
 
+@pytest.mark.usefixtures("fresh_redaction_registry")
 class TestUserEnvValuesHeld:
     """Service holds its user env values for redaction whenever it learns them."""
-
-    @pytest.fixture(autouse=True)
-    def _fresh_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(redaction, "_REGISTRY", redaction.HeldValueRegistry())
 
     @staticmethod
     def _held() -> bool:
@@ -2799,13 +2796,16 @@ class TestUserEnvValuesHeld:
             )
         assert self._held()
 
-    def test_update_holds_new_user_env_values(self, tmp_path: Path) -> None:
-        """User env values a service gets in an update are held."""
+    @pytest.mark.parametrize("partial_update", [True, False])
+    def test_update_holds_new_user_env_values(
+        self, tmp_path: Path, partial_update: bool
+    ) -> None:
+        """User env values a service gets in a partial or full update are held."""
         service = _make_service(tmp_path)
         assert not self._held()
         with patch_update_deps(service):
             service.update(
                 update_template(service, env_variables=_USER_ENV),
-                partial_update=True,
+                partial_update=partial_update,
             )
         assert self._held()

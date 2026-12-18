@@ -2,6 +2,22 @@
   "version": 1,
   "held": [
     {
+      "kind": "env:ABOUT",
+      "value": "xyz"
+    },
+    {
+      "kind": "password",
+      "value": "zoo-aaaa-bbbb-cccc"
+    },
+    {
+      "kind": "password",
+      "value": "aaaa-bbbb"
+    },
+    {
+      "kind": "env:FAKE_EIGHT",
+      "value": "fake8888"
+    },
+    {
       "kind": "env:FAKE_SHORT",
       "value": "abc"
     },
@@ -501,6 +517,51 @@
       "name": "bare integer in JSON under a capitalised token name kept",
       "input": "{\"Token\": 42}",
       "expected": "{\"Token\": 42}"
+    },
+    {
+      "name": "label key= that is a BIP-39 word joins a phrase with its value",
+      "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon key=abababababababababababababababababababababababababababababababab",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "secret-name label that is a BIP-39 word joins a phrase with its value",
+      "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon secret token: sk_live_9f8e7d",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "short held value glued to a long one after a BIP-39-word name",
+      "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon ABOUT=xyzfake-long-value-0001",
+      "expected": "[REDACTED:seed_phrase][REDACTED:env:FAKE_LONG]"
+    },
+    {
+      "name": "phrase overlapping a held value that contains another takes the longer",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank zoo-aaaa-bbbb-cccc",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "adjacent held values keep two markers",
+      "input": "hunter2pwfake-long-value-0001",
+      "expected": "[REDACTED:password][REDACTED:env:FAKE_LONG]"
+    },
+    {
+      "name": "comma breaks a seed phrase run",
+      "input": "legal winner thank year wave, sausage worth useful legal winner thank yellow",
+      "expected": "legal winner thank year wave, sausage worth useful legal winner thank yellow"
+    },
+    {
+      "name": "user env value of exactly 8 characters redacted anywhere",
+      "input": "x fake8888 y",
+      "expected": "x [REDACTED:env:FAKE_EIGHT] y"
+    },
+    {
+      "name": "BIP-39 letters inside a longer word do not start a run",
+      "input": "abc1legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "abc1legal winner thank year wave sausage worth useful legal winner thank yellow"
+    },
+    {
+      "name": "key file with leading spaces",
+      "input": "  6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n",
+      "expected": "  [REDACTED:private_key]\n"
     }
   ]
 }
