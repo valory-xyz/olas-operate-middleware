@@ -168,12 +168,14 @@ class HeldValueRegistry:
             )
         return rules
 
-    def _matches(self, text: str) -> t.List[t.Tuple[int, int, str, str]]:
-        """Each held-value match in ``text`` as (start, end, replacement, kind), earliest and longest first."""
+    def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
+        """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
         with self._lock:
             rules = self._ordered
         found = []
         for pattern, replacement, kind in rules:
+            if _is_named(pattern) != named:
+                continue
             for match in pattern.finditer(text):
                 replaced = replacement(match)
                 if replaced != match.group(0):
@@ -182,12 +184,18 @@ class HeldValueRegistry:
 
     def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
         """Where in ``text`` a held value would be replaced, with the name before it for a short value."""
-        return [(start, end) for start, end, _, _ in self._matches(text)]
+        matches = self._matches(text, named=False) + self._matches(text, named=True)
+        return [(start, end) for start, end, _, _ in matches]
 
     def redact(self, text: str) -> str:
-        """Replace every held value in ``text``; overlapping matches become one marker, of the earliest match's kind, so no part is left."""
+        """Replace every held value in ``text``, so no part is left.
+
+        Plain values go first, overlapping matches as one marker of the earliest
+        match's kind. Short values follow, on that output: their name anchor needs
+        a value glued to the name already turned into a marker.
+        """
         groups: t.List[t.Tuple[int, int, str, str]] = []
-        for start, end, replaced, kind in self._matches(text):
+        for start, end, replaced, kind in self._matches(text, named=False):
             if groups and start < groups[-1][1]:
                 group_start, group_end, _, group_kind = groups[-1]
                 groups[-1] = (
@@ -204,7 +212,18 @@ class HeldValueRegistry:
             parts += [text[copied:start], replaced]
             copied = end
         parts.append(text[copied:])
-        return "".join(parts)
+        text = "".join(parts)
+        with self._lock:
+            rules = self._ordered
+        for pattern, replacement, _ in rules:
+            if _is_named(pattern):
+                text = pattern.sub(replacement, text)
+        return text
+
+
+def _is_named(pattern: t.Pattern[str]) -> bool:
+    """Whether ``pattern`` is a short value's name-anchored rule."""
+    return "quoted" in pattern.groupindex
 
 
 _REGISTRY = HeldValueRegistry()

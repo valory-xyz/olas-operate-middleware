@@ -2,6 +2,10 @@
   "version": 1,
   "held": [
     {
+      "kind": "env:FAKE_SHORT",
+      "value": "abc"
+    },
+    {
       "kind": "password",
       "value": "hunter2pw"
     },
@@ -472,6 +476,16 @@
       "name": "held value directly after a seed phrase keeps its own marker",
       "input": "legal winner thank year wave sausage worth useful legal winner thank yellow#adj-0002",
       "expected": "[REDACTED:seed_phrase][REDACTED:password]"
+    },
+    {
+      "name": "short held value after its name with a held value glued before the name",
+      "input": "hunter2pwFAKE_SHORT=abc",
+      "expected": "[REDACTED:password]FAKE_SHORT=[REDACTED:env:FAKE_SHORT]"
+    },
+    {
+      "name": "short held value glued to a held value after it",
+      "input": "FAKE_SHORT=abchunter2pw",
+      "expected": "FAKE_SHORT=[REDACTED:env:FAKE_SHORT][REDACTED:password]"
     }
   ]
 }
