@@ -171,7 +171,7 @@ class TestRules:
         ],
     )
     def test_seed_phrase_near_misses_kept(self, text: str) -> None:
-        """11 or 13 BIP-39 words, an off-list word, or ordinary text are kept."""
+        """11 or 13 BIP-39 words, an off-list word, a run broken by punctuation, or ordinary text are kept."""
         assert redact(text) == text
 
     @pytest.mark.parametrize("phrase", [SEED_12.capitalize(), SEED_12.upper()])
@@ -179,10 +179,13 @@ class TestRules:
         """A seed phrase written with capitals is redacted."""
         assert redact(f"restored {phrase}") == f"restored {SEED_PHRASE_MARKER}"
 
-    @pytest.mark.parametrize("name", ["token", "password"])
-    def test_long_run_of_secret_names_is_fast(self, name: str) -> None:
-        """Redaction stays linear on a long run of name characters."""
-        text = name * 20000
+    @pytest.mark.parametrize(
+        "text",
+        ["token" * 20000, "password" * 20000, "eyJ-" * 50000],
+        ids=["token", "password", "eyJ-"],
+    )
+    def test_long_run_of_name_characters_is_fast(self, text: str) -> None:
+        """Redaction stays linear on a long run of name or token characters."""
         start = time.monotonic()
         assert redact(text) == text
         # Linear takes milliseconds; the quadratic form takes tens of seconds.
@@ -322,13 +325,20 @@ class TestRegistration:
         OperateApp(home=tmp_path / ".operate")
         assert redact("pw fake-env-pass-01") == "pw [REDACTED:password]"
 
-    def test_master_wallet_key_registered_when_loaded(self, tmp_path: Path) -> None:
+    def test_master_wallet_key_registered_when_loaded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The Pearl Signer key is redacted once the wallet loads it."""
         wallet, _ = EthereumMasterWallet.new(
             password="fake-pass-0002", path=tmp_path  # nosec B106
         )
-        private_key = wallet.crypto.private_key
+        private_key = _master_key_on_disk(wallet, "fake-pass-0002")  # nosec B106
         digits = private_key[2:] if private_key.startswith("0x") else private_key
+        monkeypatch.setattr(redaction, "_REGISTRY", HeldValueRegistry())
+        assert redact(f"k {digits}") == f"k {digits}"
+
+        assert wallet.crypto.private_key == private_key
+
         assert redact(f"k {digits} 0x{digits}") == (
             f"k {PRIVATE_KEY_MARKER} {PRIVATE_KEY_MARKER}"
         )
@@ -439,6 +449,29 @@ class TestFilterAndStreams:
         logger = _logger_writing_to(out, "test.redaction.unparseable")
         logger.warning("%d items", "not-a-number")
         assert out.getvalue() == f"test.redaction.unparseable WARNING {UNPARSEABLE}\n"
+
+    def test_unformattable_record_leaves_the_failure_notice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A caller's format error is not reported, so a later redactor failure still is."""
+        record = logging.LogRecord(
+            "test", logging.WARNING, __file__, 1, "%d items", ("x",), None
+        )
+        raw_stderr = io.StringIO()
+        with patch.object(sys, "__stderr__", raw_stderr):
+            RedactingFilter().filter(record)
+            assert raw_stderr.getvalue() == ""
+
+            monkeypatch.setattr(
+                redaction, "redact", MagicMock(side_effect=RuntimeError("broken"))
+            )
+            RedactingFilter().filter(
+                logging.LogRecord("test", logging.INFO, __file__, 1, "ok", None, None)
+            )
+        assert record.msg == UNPARSEABLE
+        assert raw_stderr.getvalue().startswith(
+            "Output redaction failed (RuntimeError)"
+        )
 
     def test_unformattable_message_keeps_traceback(self) -> None:
         """A message that cannot be formatted does not discard the record's traceback."""

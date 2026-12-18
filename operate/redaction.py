@@ -58,7 +58,10 @@ _LABELLED_KEY = re.compile(
 )
 _KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
 _BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
-_JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+# Starts only at the start of a run: a `\b` start backtracks quadratically on `eyJ-eyJ-…`.
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
+)
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
 # Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
 _SECRET_NAME = (
@@ -252,10 +255,12 @@ class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """Rewrite ``record`` in place, each part on its own so one failure keeps the rest; never drops it."""
         try:
-            record.msg = redact(record.getMessage())
-        except Exception as e:  # pylint: disable=broad-except
-            _report_redaction_failure(e)
+            message = record.getMessage()
+        except Exception:  # pylint: disable=broad-except
+            # The caller's format error, not the redactor's: no failure notice.
             record.msg = UNPARSEABLE
+        else:
+            record.msg = _redact_or_unparseable(message)
         record.args = None
         try:
             if record.exc_info:
