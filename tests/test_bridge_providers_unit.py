@@ -2876,6 +2876,30 @@ class TestOptimismContractAdaptorCoverage:
             result = adaptor.can_handle_request(params)
         assert result is True
 
+    def test_native_bridge_l1_token_case_insensitive(self) -> None:
+        """can_handle_request() accepts an l1_token that differs from from_token only in case."""
+        adaptor = _make_optimism_adaptor()
+        adaptor._optimism_mintable_erc20_contract = MagicMock()  # type: ignore[assignment]
+        from_addr = Web3.to_checksum_address("0x" + "d" * 40)
+        adaptor._optimism_mintable_erc20_contract.l1_token.return_value = {
+            "data": from_addr.lower()
+        }
+        params = {
+            "from": {"chain": "ethereum", "token": from_addr},
+            "to": {"chain": "base", "token": "0x" + "e" * 40},
+        }
+        with (
+            patch.object(
+                BridgeContractAdaptor, "can_handle_request", return_value=True
+            ),
+            patch(
+                "operate.bridge.providers.native_bridge_provider.get_default_ledger_api",
+                return_value=MagicMock(),
+            ),
+        ):
+            result = adaptor.can_handle_request(params)
+        assert result is True
+
     def test_can_handle_erc20_mismatched_l1_token_returns_false(self) -> None:
         """can_handle_request() returns False when ERC20 l1_token mismatches (line 196)."""
         adaptor = _make_optimism_adaptor()

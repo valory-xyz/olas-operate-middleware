@@ -189,7 +189,7 @@ class OptimismContractAdaptor(BridgeContractAdaptor):
                     contract_address=to_token,
                 )["data"]
 
-                if l1_token != from_token:
+                if l1_token.lower() != from_token.lower():
                     return False
             except Exception:  # pylint: disable=broad-except
                 return False

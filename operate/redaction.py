@@ -1,0 +1,542 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Redaction of secrets from the middleware's stdout, stderr and root log handlers."""
+
+import bisect
+import io
+import logging
+import os
+import re
+import sys
+import threading
+import types
+import typing as t
+from contextlib import contextmanager, suppress
+
+from eth_account.hdaccount.mnemonic import VALID_WORD_COUNTS, get_wordlist
+
+PRIVATE_KEY_KIND = "private_key"
+PASSWORD_KIND = "password"  # nosec B105
+TOKEN_KIND = "token"  # nosec B105
+KEY_SECRET_KIND = "key_secret"  # nosec B105
+ENV_KIND_PREFIX = "env:"
+SEED_PHRASE_KIND = "seed_phrase"
+_MARKER_PREFIX = "[REDACTED:"
+
+#: User env values shorter than this are redacted only after their own name.
+MIN_ENV_VALUE_LENGTH = 8
+
+_BIP39_WORDS = frozenset(get_wordlist("english"))
+_MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
+
+_NAME_CHARS = r"A-Za-z0-9_.\-"
+# Unicode `\s` for the re.ASCII patterns; see CLAUDE.md *Redaction*.
+_SPACE_CHARS = (
+    r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+_SPACE = rf"[{_SPACE_CHARS}]"
+_HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
+_ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
+_WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
+_GAP = re.compile(r"\s+")
+_BARE_INTEGER = re.compile(r"[0-9]+")
+_LABELLED_KEY = re.compile(
+    r"(?P<label>"
+    rf"(?<![{_NAME_CHARS}])private_?key[\"']?{_SPACE}*[:=]{_SPACE}*[\"']?"
+    rf"|(?<![{_NAME_CHARS}])key{_SPACE}*={_SPACE}*[\"']?"
+    rf"|[\"']key[\"']{_SPACE}*:{_SPACE}*[\"']?"
+    rf"){_HEX64}",
+    re.IGNORECASE | re.ASCII,
+)
+_KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
+_BEARER = re.compile(
+    rf"(?P<label>\bBearer{_SPACE}+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE | re.ASCII
+)
+# Starts only at the start of a run: a `\b` start backtracks quadratically on `eyJ-eyJ-…`.
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
+)
+#: A held value's pattern, its replacement for a match (the match itself when it is not the value), and its kind.
+_Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str], str]
+# Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
+_SECRET_NAME = (
+    rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
+)
+
+
+def env_kind(name: str) -> str:
+    """The held-value kind of the user env variable ``name``."""
+    return f"{ENV_KIND_PREFIX}{name}"
+
+
+def _marker(kind: str) -> str:
+    return f"{_MARKER_PREFIX}{kind}]"
+
+
+UNPARSEABLE = _marker("unparseable")
+
+
+def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
+    """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
+    return re.compile(
+        rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
+        r"(?:(?P<q2>[\"'])(?P<quoted>(?:\\.|[^\"'\\\n])*)(?P=q2)"
+        rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
+        flags,
+    )
+
+
+_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE | re.ASCII)
+
+
+def _json_escaped(value: str) -> str:
+    """``value`` as it reads inside a JSON string: backslashes and double quotes escaped."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _replace_named_value(match: t.Match[str], replacement: str) -> str:
+    """Replace the value of a named-value match, keeping its name and quotes."""
+    value = match.group("quoted") or match.group("bare")
+    if not value or value.startswith(_MARKER_PREFIX) or _ADDRESS.fullmatch(value):
+        return match.group(0)
+    quote = match.group("q2") or ""
+    return f"{match.group('label')}{quote}{replacement}{quote}"
+
+
+def _splice(text: str, replacements: t.Iterable[t.Tuple[int, int, str]]) -> str:
+    """``text`` with each (start, end) span, in order and not overlapping, replaced by its text."""
+    parts: t.List[str] = []
+    copied = 0
+    for start, end, replacement in replacements:
+        parts += [text[copied:start], replacement]
+        copied = end
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+#: A replaced span: (start, end) in the original text, then (start, end) in the result.
+_Segment = t.Tuple[int, int, int, int]
+
+
+def _original_position(
+    position: int, segments: t.List[_Segment], new_starts: t.List[int], is_end: bool
+) -> int:
+    """Map a position in a spliced text back to the original; at or inside a replacement, to that replacement's original edge."""
+    index = bisect.bisect_right(new_starts, position) - 1
+    if index < 0:
+        return position
+    start, end, new_start, new_end = segments[index]
+    if position < new_end:
+        return end if is_end and position > new_start else start
+    return position - new_end + end
+
+
+class HeldValueRegistry:
+    """Secret values the process holds, each redacted wherever it appears."""
+
+    def __init__(self) -> None:
+        """Initialise an empty registry."""
+        # Reentrant: a signal handler can log while this thread holds the lock.
+        self._lock = threading.RLock()
+        self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
+        self._ordered: t.List[_Rule] = []
+
+    def register(self, value: str, kind: str) -> None:
+        """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
+        if not isinstance(value, str) or not value:
+            return
+        if kind.startswith(ENV_KIND_PREFIX) and _ADDRESS.fullmatch(value):
+            return
+        with self._lock:
+            if (kind, value) in self._rules:
+                return
+            self._rules[(kind, value)] = self._rules_for(value, kind)
+            ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
+            self._ordered = [rule for _, rules in ordered for rule in rules]
+
+    @staticmethod
+    def _rules_for(value: str, kind: str) -> t.List[_Rule]:
+        marker = _marker(kind)
+        if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
+            digits = value[2:] if value[:2].lower() == "0x" else value
+            pattern = re.compile(
+                rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
+            )
+            return [(pattern, lambda _: marker, kind)]
+        escaped = _json_escaped(value)
+        if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
+            pattern = re.compile(f"{re.escape(escaped)}|{re.escape(value)}")
+            return [(pattern, lambda _: marker, kind)]
+        name = kind[len(ENV_KIND_PREFIX) :]
+        if not name:
+            return []
+        after_name = _named_value_pattern(re.escape(name))
+        return [
+            (
+                after_name,
+                lambda m: (
+                    _replace_named_value(m, marker)
+                    if (m.group("quoted") or m.group("bare")) in (value, escaped)
+                    else m.group(0)
+                ),
+                kind,
+            )
+        ]
+
+    def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
+        """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
+        with self._lock:
+            rules = self._ordered
+        found = []
+        for pattern, replacement, kind in rules:
+            if _is_named(pattern) != named:
+                continue
+            for match in pattern.finditer(text):
+                replaced = replacement(match)
+                if replaced != match.group(0):
+                    found.append((match.start(), match.end(), replaced, kind))
+        return sorted(found, key=lambda item: (item[0], -item[1]))
+
+    def _redact_plain(self, text: str) -> t.Tuple[str, t.List[_Segment]]:
+        """``text`` with plain held values replaced, and where each replacement went."""
+        groups: t.List[t.Tuple[int, int, str, str]] = []
+        for start, end, replaced, kind in self._matches(text, named=False):
+            if groups and start < groups[-1][1]:
+                group_start, group_end, _, group_kind = groups[-1]
+                groups[-1] = (
+                    group_start,
+                    max(group_end, end),
+                    _marker(group_kind),
+                    group_kind,
+                )
+            else:
+                groups.append((start, end, replaced, kind))
+        segments: t.List[_Segment] = []
+        shift = 0
+        for start, end, replaced, _ in groups:
+            segments.append((start, end, start + shift, start + shift + len(replaced)))
+            shift += len(replaced) - (end - start)
+        return _splice(text, [(s, e, r) for s, e, r, _ in groups]), segments
+
+    def _redact_named(self, text: str) -> str:
+        with self._lock:
+            rules = self._ordered
+        for pattern, replacement, _ in rules:
+            if _is_named(pattern):
+                text = pattern.sub(replacement, text)
+        return text
+
+    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
+        """The spans of ``text`` that ``redact`` replaces, a short value's with its name."""
+        plain, segments = self._redact_plain(text)
+        new_starts = [segment[2] for segment in segments]
+        named = [
+            (
+                _original_position(start, segments, new_starts, is_end=False),
+                _original_position(end, segments, new_starts, is_end=True),
+            )
+            for start, end, _, _ in self._matches(plain, named=True)
+        ]
+        return [(start, end) for start, end, _, _ in segments] + named
+
+    def redact(self, text: str) -> str:
+        """Replace every held value in ``text``."""
+        return self._redact_named(self._redact_plain(text)[0])
+
+
+def _is_named(pattern: t.Pattern[str]) -> bool:
+    """Whether ``pattern`` is a short value's name-anchored rule."""
+    return "quoted" in pattern.groupindex
+
+
+_REGISTRY = HeldValueRegistry()
+
+
+def register_held_value(value: str, kind: str) -> None:
+    """Hold ``value`` in the process-wide registry; see ``HeldValueRegistry.register``."""
+    _REGISTRY.register(value, kind)
+
+
+def register_user_env_value(name: str, value: t.Any) -> None:
+    """Hold the user env variable ``name``'s ``value``, as text."""
+    register_held_value(str(value), env_kind(name))
+
+
+def _widen(
+    spans: t.List[t.Tuple[int, int]], held_ranges: t.Sequence[t.Tuple[int, int]]
+) -> t.List[t.Tuple[int, int]]:
+    """Grow each span over every held range it overlaps, then merge overlapping spans."""
+    groups: t.List[t.List[int]] = []
+    for start, end in sorted(held_ranges):
+        if groups and start < groups[-1][1]:
+            groups[-1][1] = max(groups[-1][1], end)
+        else:
+            groups.append([start, end])
+    merged: t.List[t.Tuple[int, int]] = []
+    first = 0
+    for start, end in sorted(spans):
+        while first < len(groups) and groups[first][1] <= start:
+            first += 1
+        index = first
+        while index < len(groups) and groups[index][0] < end:
+            start = min(start, groups[index][0])
+            end = max(end, groups[index][1])
+            index += 1
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (min(merged[-1][0], start), max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _label_spans(text: str) -> t.List[t.Tuple[int, int]]:
+    """The spans of labelled keys and secret-name values that the later rules replace."""
+    spans = [match.span() for match in _LABELLED_KEY.finditer(text)]
+    spans += [
+        match.span()
+        for match in _SECRET_NAMED_VALUE.finditer(text)
+        if _replace_secret_value(match) != match.group(0)
+    ]
+    return spans
+
+
+def _redact_seed_phrases(text: str) -> str:
+    """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic, with any held value or label it overlaps."""
+    spans: t.List[t.Tuple[int, int]] = []
+    run: t.List[t.Match[str]] = []
+
+    def close_run() -> None:
+        if len(run) >= _MIN_SEED_PHRASE_WORDS:
+            spans.append((run[0].start(), run[-1].end()))
+        run.clear()
+
+    for word in _WORD.finditer(text):
+        if word.group(0).lower() not in _BIP39_WORDS:
+            close_run()
+            continue
+        if run and not _GAP.fullmatch(text, run[-1].end(), word.start()):
+            close_run()
+        run.append(word)
+    close_run()
+
+    if not spans:
+        return text
+    held = _REGISTRY.spans(text) + _label_spans(text)
+    marker = _marker(SEED_PHRASE_KIND)
+    return _splice(text, [(s, e, marker) for s, e in _widen(spans, held)])
+
+
+def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
+    marker = _marker(kind)
+    return lambda m: f"{m.group('label')}{marker}"
+
+
+def _redact_private_keys(text: str) -> str:
+    key_file = _KEY_FILE.fullmatch(text)
+    if key_file:
+        return f"{key_file.group('lead')}{_marker(PRIVATE_KEY_KIND)}{key_file.group('trail')}"
+    return _LABELLED_KEY.sub(_keep_label(PRIVATE_KEY_KIND), text)
+
+
+def _redact_tokens(text: str) -> str:
+    text = _BEARER.sub(_keep_label(TOKEN_KIND), text)
+    text = _JWT.sub(_marker(TOKEN_KIND), text)
+    return _SECRET_NAMED_VALUE.sub(_replace_secret_value, text)
+
+
+def _replace_secret_value(match: t.Match[str]) -> str:
+    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
+    is_token_name = "token" in match.group("label").lower()
+    if is_token_name and _BARE_INTEGER.fullmatch(match.group("bare") or ""):
+        return match.group(0)
+    return _replace_named_value(match, _marker(TOKEN_KIND))
+
+
+def redact(text: str) -> str:
+    """Apply every redaction rule to ``text``, in order."""
+    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
+    text = _redact_seed_phrases(text)
+    text = _REGISTRY.redact(text)
+    text = _redact_seed_phrases(text)
+    text = _redact_private_keys(text)
+    return _redact_tokens(text)
+
+
+#: The redactor failures already reported on the raw stderr, as (type, file, line).
+_reported_failures: t.Set[t.Tuple[str, str, int]] = set()
+
+
+def _redact_or_unparseable(text: str) -> str:
+    try:
+        return redact(text)
+    except Exception as e:  # pylint: disable=broad-except
+        _report_redaction_failure(e)
+        return UNPARSEABLE + ("\n" if text.endswith("\n") else "")
+
+
+def _innermost_location(tb: t.Optional[types.TracebackType]) -> t.Tuple[str, int]:
+    """The file name and line where ``tb`` was raised, read without the source file."""
+    if tb is None:
+        return ("<unknown>", 0)
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return (os.path.basename(tb.tb_frame.f_code.co_filename), tb.tb_lineno)
+
+
+def _report_redaction_failure(error: Exception) -> None:
+    """Write a notice of ``error`` on the raw stderr unless one was written for its type and innermost frame."""
+    # A last-resort notice must never break the fallback that called it.
+    with suppress(Exception):
+        key = (type(error).__name__, *_innermost_location(error.__traceback__))
+        if key in _reported_failures or sys.__stderr__ is None:
+            return
+        sys.__stderr__.write(
+            f"Output redaction failed ({key[0]} at {key[1]}:{key[2]}); "
+            f"affected output is written as {UNPARSEABLE}\n"
+        )
+        _reported_failures.add(key)
+
+
+class RedactingFilter(logging.Filter):
+    """Redacts a record's message, traceback and stack before any handler formats it."""
+
+    _formatter = logging.Formatter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Rewrite ``record`` in place, each part on its own so one failure keeps the rest; never drops it."""
+        try:
+            message = record.getMessage()
+        except Exception as e:  # pylint: disable=broad-except
+            # The caller's format error: no failure notice; the call site's file name only, no home path.
+            record.msg = (
+                f"{UNPARSEABLE} ({type(e).__name__} at "
+                f"{record.filename}:{record.lineno})"
+            )
+        else:
+            record.msg = _redact_or_unparseable(message)
+        record.args = None
+        try:
+            if record.exc_info:
+                record.exc_text = self._formatter.formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = redact(record.exc_text)
+        except Exception as e:  # pylint: disable=broad-except
+            _report_redaction_failure(e)
+            record.exc_text = UNPARSEABLE
+        record.exc_info = None
+        if record.stack_info:
+            record.stack_info = _redact_or_unparseable(record.stack_info)
+        return True
+
+
+class RedactingStream(io.TextIOBase):
+    """Redacts whole lines, holding text until a newline or flush so a secret split across writes is still matched."""
+
+    def __init__(self, wrapped: t.TextIO) -> None:
+        """Wrap ``wrapped``."""
+        super().__init__()
+        self._wrapped = wrapped
+        self._pending = ""
+        # Reentrant: a signal handler can log while this thread is inside write().
+        self._lock = threading.RLock()
+        self._writing = False
+        self._reentered = ""
+
+    @property
+    def wrapped(self) -> t.TextIO:
+        """The stream written to."""
+        return self._wrapped
+
+    @property
+    def encoding(self) -> str:  # type: ignore[override]
+        """The wrapped stream's encoding."""
+        return self._wrapped.encoding
+
+    def writable(self) -> bool:
+        """Always writable."""
+        return True
+
+    def write(self, text: str) -> int:
+        """Buffer ``text`` and write out every completed line, redacted."""
+        with self._lock:
+            if self._writing:
+                # Re-entered from a signal handler: its own line buffer, so the outer call's is untouched.
+                self._reentered = self._write_lines(self._reentered + text)
+                return len(text)
+            with self._outer_write():
+                self._pending = self._write_lines(self._pending + text)
+        return len(text)
+
+    @contextmanager
+    def _outer_write(self) -> t.Iterator[None]:
+        """Mark a write in progress; afterwards keep any partial line a re-entered write left."""
+        self._writing = True
+        try:
+            yield
+        finally:
+            self._writing = False
+            self._pending, self._reentered = self._pending + self._reentered, ""
+
+    def _write_lines(self, buffered: str) -> str:
+        """Write every completed line in ``buffered``, redacted; return the partial rest."""
+        lines, newline, rest = buffered.rpartition("\n")
+        if newline:
+            self._wrapped.write(_redact_or_unparseable(lines + newline))
+        return rest
+
+    def flush(self) -> None:
+        """Write out any partial line, redacted, unless a write is in progress; then flush the wrapped stream."""
+        if self._wrapped.closed:
+            return
+        with self._lock:
+            if self._pending and not self._writing:
+                with self._outer_write():
+                    self._wrapped.write(_redact_or_unparseable(self._pending))
+                    self._pending = ""
+        self._wrapped.flush()
+
+    def fileno(self) -> int:
+        """The wrapped stream's descriptor; child processes writing to it are not redacted."""
+        return self._wrapped.fileno()
+
+    def isatty(self) -> bool:
+        """Whether the wrapped stream is a terminal."""
+        return self._wrapped.isatty()
+
+
+def install_redaction() -> None:
+    """Redact everything this process writes to stdout and stderr; safe to call twice."""
+    wrapped_by_original: t.Dict[int, RedactingStream] = {}
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            continue
+        if not isinstance(stream, RedactingStream):
+            stream = RedactingStream(stream)
+            setattr(sys, name, stream)
+        wrapped_by_original[id(stream.wrapped)] = stream
+
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler):
+            rewired = wrapped_by_original.get(id(handler.stream))
+            if rewired is not None:
+                handler.setStream(rewired)
+        if not any(isinstance(f, RedactingFilter) for f in handler.filters):
+            handler.addFilter(RedactingFilter())

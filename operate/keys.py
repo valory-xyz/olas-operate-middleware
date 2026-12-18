@@ -31,6 +31,7 @@ from aea_ledger_ethereum.ethereum import EthereumCrypto
 from web3 import Web3
 
 from operate.operate_types import LedgerType
+from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.utils import unrecoverable_delete
 
@@ -45,11 +46,12 @@ class Key(LocalResource):
 
     def get_decrypted_json(self, password: str) -> dict:
         """Get decrypted key json."""
+        private_key = "0x" + EthereumCrypto.decrypt(self.private_key, password=password)
+        register_held_value(private_key, PRIVATE_KEY_KIND)
         return {
             "ledger": self.ledger.value,
             "address": self.address,
-            "private_key": "0x"
-            + EthereumCrypto.decrypt(self.private_key, password=password),
+            "private_key": private_key,
         }
 
     @classmethod
@@ -95,7 +97,9 @@ class KeysManager:
             temp_file.flush()
             temp_file.close()
             os.chmod(temp_file_name, 0o600)
-            return EthereumCrypto(private_key_path=temp_file_name, password=password)
+            crypto = EthereumCrypto(private_key_path=temp_file_name, password=password)
+            register_held_value(crypto.private_key, PRIVATE_KEY_KIND)
+            return crypto
         finally:
             self._delete_temp_key_file(Path(temp_file_name))
 
@@ -169,6 +173,7 @@ class KeysManager:
         """Creates new key."""
         self.path.mkdir(exist_ok=True, parents=True)
         crypto = EthereumCrypto(password=self.password)
+        register_held_value(crypto.private_key, PRIVATE_KEY_KIND)
         key = Key(
             ledger=LedgerType.ETHEREUM,
             address=crypto.address,

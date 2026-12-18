@@ -204,6 +204,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - Daemon, CLI entrypoint, HTTP API routes and request handling: `operate/cli.py`
 - Launch config, the launch token and the JSON-write rule: `operate/operate_http/launch.py`
 - Per-route account, login and password checks (`declares()`): `operate/operate_http/route_checks.py`
+- Redaction of the middleware's stdout, stderr and root log handlers: `operate/redaction.py`
 - Service lifecycle and deployment logic: `operate/services/` - especially `manage.py`, `service.py`, `protocol.py`
 - Wallet and recovery workflows: `operate/wallet/`
 - Chain profiles and bridge logic: `operate/ledger/`, `operate/bridge/`
@@ -241,7 +242,18 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
   - Bridge operations for cross-chain transfers
 - `launch.py`: reads the launch config from stdin, and the middleware that requires its token on every request and a JSON `Content-Type` on every write
 - `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
+- `request_log.py`: `RequestSummaryMiddleware`, one `<METHOD> <route template> <status> <ms>ms` line per write or failed request (uvicorn's access log is off; no body is logged)
 - See `docs/api.md` for comprehensive API documentation
+
+**Redaction (`operate/redaction.py`)**
+- `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler through `redact()`; child processes writing to the inherited descriptors are not covered
+- `register_held_value(value, kind)`: call it wherever a secret first becomes known, so it is redacted wherever it appears; `register_user_env_value(name, value)` does it for a user env value
+- Seed phrases: any run of 12 or more whitespace-separated BIP-39 words is redacted whole, not only runs of a valid mnemonic length, because ordinary words before a phrase ("seed", "phrase", "word") are on the list
+- `redact()` runs seed phrases before held values, so a held value that is a word of a phrase cannot split it, and a marker never joins a run (each log line is redacted twice, by the filter and then the stream, and must come out the same). A phrase span that overlaps a held value's match (for a short value, its name too) or a labelled key or secret-name value (`key`, `token`, `secret` are BIP-39 words) grows to cover it, so no part of the value is left in clear. Seed phrases run once more after held values, since a held value glued to a phrase's edge word hides that word until its marker goes in. Overlapping held matches become one marker; short values' name-anchored rules then run on that output. A quoted name needs no boundary before its quote (`password=x'token': y`); a quoted value runs to its closing quote past escaped ones (`\"`), and a held value is also matched JSON-escaped
+- A redactor failure writes `[REDACTED:unparseable]` and, once per exception type and innermost frame, a notice on the raw stderr naming them (file name and line, read without the source), never the text; building or writing the notice never raises, and a notice whose write fails is tried again by the next failure there
+- A bare integer under a name containing `token` (`chain_data.token=42`, `token_id=7`) is an id and kept; under `password`, `secret` or `api_key` names, or quoted, it is redacted
+- Secret names, key labels and `Bearer` values are matched with `re.ASCII` (no Unicode case folding, ASCII `\b`), but their whitespace is Python's Unicode `\s`, spelled out as `_SPACE_CHARS`; Pearl's JS redactor uses the same classes, so keep the two identical
+- The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 
 **Bridge Management (`operate/bridge/`)**
 - `bridge_manager.py`: Orchestrates cross-chain token transfers; `quote_requests` quotes without touching the cached Transak/bridge bundle

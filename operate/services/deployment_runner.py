@@ -811,8 +811,8 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             )
         except (OSError, subprocess.SubprocessError) as e:
             self.logger.warning(
-                f"Could not probe agent binary for {PASSWORD_STDIN_ARG} support, "
-                f"falling back to the argv password: {e}"
+                f"Could not probe agent binary for {PASSWORD_STDIN_ARG} support "
+                f"({e}); falling back to passing the password in argv"
             )
             return False
         if PASSWORD_STDIN_ARG in result.stdout.decode(errors="replace"):

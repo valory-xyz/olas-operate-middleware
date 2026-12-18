@@ -70,6 +70,7 @@ from operate.quickstart.utils import (
     print_title,
     wei_to_token,
 )
+from operate.redaction import register_user_env_value
 from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
@@ -224,6 +225,15 @@ def _staking_menu_program_ids(home_chain: Chain, template_name: str) -> t.List[s
         ]
         + [CUSTOM_PROGRAM_ID]
     )
+
+
+def set_user_env_value(
+    template: ServiceTemplate, env_var_name: str, value: t.Any
+) -> None:
+    """Store a user-provided env value in ``template`` as text, and hold it so it is redacted."""
+    text = str(value)
+    template["env_variables"][env_var_name]["value"] = text
+    register_user_env_value(env_var_name, text)
 
 
 def configure_local_config(  # pragma: no cover
@@ -471,8 +481,8 @@ def configure_local_config(  # pragma: no cover
 
                 print()
 
-            template["env_variables"][env_var_name]["value"] = str(
-                config.user_provided_args[env_var_name]
+            set_user_env_value(
+                template, env_var_name, config.user_provided_args[env_var_name]
             )
 
         # TODO: Handle it in a more generic way
@@ -552,6 +562,7 @@ def get_service(manager: ServiceManager, template: ServiceTemplate) -> Service:
                 ):
                     service.env_variables[env_var_name]["value"] = env_var_data["value"]
 
+            service.register_user_env_values()
             service.update_user_params_from_template(service_template=template)
             service.store()
             break
