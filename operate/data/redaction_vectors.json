@@ -414,6 +414,11 @@
       "expected": "{\"api_key\": [REDACTED:token]}"
     },
     {
+      "name": "bare integer under a secret name redacted",
+      "input": "client_secret=123456",
+      "expected": "client_secret=[REDACTED:token]"
+    },
+    {
       "name": "bare integer under a token id name kept",
       "input": "token_id=7",
       "expected": "token_id=7"
