@@ -88,6 +88,14 @@
     {
       "kind": "password",
       "value": "yellow-able"
+    },
+    {
+      "kind": "env:FAKE_QUOTE",
+      "value": "a\"b"
+    },
+    {
+      "kind": "password",
+      "value": "zoo#"
     }
   ],
   "cases": [
@@ -614,6 +622,16 @@
     {
       "name": "two phrases joined by a held value become one marker",
       "input": "legal winner thank year wave sausage worth useful legal winner thank yellow-able legal winner thank year wave sausage worth useful legal winner thank",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "a short held value with a quote redacted after its name as JSON writes it",
+      "input": "{\"FAKE_QUOTE\": \"a\\\"b\"}",
+      "expected": "{\"FAKE_QUOTE\": \"[REDACTED:env:FAKE_QUOTE]\"}"
+    },
+    {
+      "name": "two phrases that touch at a held value become one marker",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank zoo#able legal winner thank year wave sausage worth useful legal winner thank",
       "expected": "[REDACTED:seed_phrase]"
     }
   ]

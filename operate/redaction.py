@@ -280,11 +280,11 @@ def register_user_env_value(name: str, value: t.Any) -> None:
 
 
 def _widen(
-    spans: t.List[t.Tuple[int, int]], held: t.Sequence[t.Tuple[int, int]]
+    spans: t.List[t.Tuple[int, int]], held_ranges: t.Sequence[t.Tuple[int, int]]
 ) -> t.List[t.Tuple[int, int]]:
-    """Grow each span over every held span it overlaps, then merge spans that overlap; one sweep, so linear."""
+    """Grow each span over every held range it overlaps, then merge overlapping spans."""
     groups: t.List[t.List[int]] = []
-    for start, end in sorted(held):
+    for start, end in sorted(held_ranges):
         if groups and start < groups[-1][1]:
             groups[-1][1] = max(groups[-1][1], end)
         else:
