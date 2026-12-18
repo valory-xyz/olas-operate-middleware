@@ -371,6 +371,10 @@ class TestRules:
             ("{'password': \"pa'ss123\"}", f"{{'password': \"{TOKEN_MARKER}\"}}"),
             ("{'api_key': 'ab\"cd1234'}", f"{{'api_key': '{TOKEN_MARKER}'}}"),
             (
+                "password=\"abc', \"api_key\": 'sk-live-123'",
+                f'password="{TOKEN_MARKER}"api_key": \'{TOKEN_MARKER}\'',
+            ),
+            (
                 'password="abc\\", token="secretvalue123"',
                 f'password="{TOKEN_MARKER}"{TOKEN_MARKER}"',
             ),
@@ -394,6 +398,11 @@ class TestRules:
         assert redact(text) == (
             '{"v": "[REDACTED:password]", "QUOTED": "[REDACTED:env:QUOTED]"}'
         )
+
+    def test_value_holding_a_held_value_redacted_whole(self) -> None:
+        """A secret value that only starts with a marker is not already redacted."""
+        register_held_value("fake-pass-0001", PASSWORD_KIND)
+        assert redact('password="fake-pass-0001-tail"') == f'password="{TOKEN_MARKER}"'
 
     def test_short_env_value_with_no_name_not_held(self) -> None:
         """An env kind with no name gives a short value no name to follow, so it is not held."""
