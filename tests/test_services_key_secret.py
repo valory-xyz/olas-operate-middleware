@@ -767,6 +767,24 @@ def test_host_build_removes_keys_file(tmp_path: Path) -> None:
     assert not keys_file.exists()
 
 
+@pytest.mark.skipif(platform.system() == "Windows", reason="POSIX permission bits")
+def test_host_build_keys_file_is_owner_only_while_it_exists(tmp_path: Path) -> None:
+    """The keys JSON a host build reads is readable by its owner only, however permissive the umask."""
+    modes: t.List[int] = []
+
+    def _from_dir(keys_file: Path, **_: t.Any) -> MagicMock:
+        modes.append(stat.S_IMODE(keys_file.stat().st_mode))
+        return MagicMock()
+
+    previous = os.umask(0)
+    try:
+        _host_build(tmp_path, _from_dir)
+    finally:
+        os.umask(previous)
+
+    assert modes == [0o600]
+
+
 def test_failed_host_build_removes_keys_file(tmp_path: Path) -> None:
     """A host build that fails leaves no keys JSON either."""
 

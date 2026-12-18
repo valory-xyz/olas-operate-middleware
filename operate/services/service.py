@@ -61,7 +61,6 @@ from autonomy.deploy.base import ServiceBuilder as BaseServiceBuilder
 from autonomy.deploy.constants import (
     AGENT_KEYS_DIR,
     BENCHMARKS_DIR,
-    DEFAULT_ENCODING,
     LOG_DIR,
     PERSISTENT_DATA_DIR,
     TM_STATE_DIR,
@@ -137,6 +136,7 @@ from operate.utils import (
     iter_lines_backwards,
     secure_copy_private_key,
     unrecoverable_delete,
+    write_private_file,
 )
 from operate.utils.gnosis import get_asset_balance
 from operate.utils.ssl import create_ssl_certificate
@@ -442,8 +442,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         kp, *_ = t.cast(t.List[t.Dict[str, str]], self.service_builder.keys)
         key = kp[PRIVATE_KEY]
         keys_file = self.build_dir / KEY_COPY_FILE
-        keys_file.write_text(key, encoding=DEFAULT_ENCODING)
-        os.chmod(keys_file, 0o600)
+        write_private_file(keys_file, key)
 
     def _populate_keys_multiledger(self) -> None:
         """Populate the keys directory with multiple set of keys"""
@@ -852,7 +851,7 @@ class Deployment(LocalResource):
         chain_data = chain_config.chain_data
 
         keys_file, built_key_file, agent_key_file = key_copy_paths(self.path)
-        keys_file.write_text(json.dumps(keys, indent=4), encoding="utf-8")
+        write_private_file(keys_file, json.dumps(keys, indent=4))
         try:
             builder = ServiceBuilder.from_dir(
                 path=service.package_absolute_path,

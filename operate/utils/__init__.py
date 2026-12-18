@@ -140,6 +140,19 @@ def safe_file_operation(operation: t.Callable, *args: t.Any, **kwargs: t.Any) ->
                 time.sleep(0.1)
 
 
+def write_private_file(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` with owner-only permissions (0o600) from the moment the file exists."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            fd = -1
+            file.write(text)
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def secure_copy_private_key(src: Path, dst: Path) -> None:
     """
     Securely copy a private key file with strict permissions (0o600).
