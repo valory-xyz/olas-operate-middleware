@@ -93,21 +93,28 @@ def _marker(kind: str) -> str:
 UNPARSEABLE = _marker("unparseable")
 
 
-def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
-    """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
-    return re.compile(
-        rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
-        r"(?:(?P<q2>[\"'])(?P<quoted>(?:\\.|[^\"'\\\n])*)(?P=q2)"
-        rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
-        flags,
+#: A quoted value read past backslash-escaped characters, as JSON writes it, and read raw.
+_QUOTED_READINGS = (r"(?:\\.|[^\"'\\\n])*", r"[^\"'\n]*")
+
+
+def _named_value_patterns(name: str, flags: int = 0) -> t.Tuple[t.Pattern[str], ...]:
+    """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted, once per quoted reading."""
+    return tuple(
+        re.compile(
+            rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
+            rf"(?:(?P<q2>[\"'])(?P<quoted>{quoted})(?P=q2)"
+            rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
+            flags,
+        )
+        for quoted in _QUOTED_READINGS
     )
 
 
-_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE | re.ASCII)
+_SECRET_NAMED_VALUES = _named_value_patterns(_SECRET_NAME, re.IGNORECASE | re.ASCII)
 
 
 def _json_escaped(value: str) -> str:
-    """``value`` as it reads inside a JSON string: backslashes and double quotes escaped."""
+    """``value`` with its backslashes and double quotes backslash-escaped, as JSON writes them."""
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -187,7 +194,6 @@ class HeldValueRegistry:
         name = kind[len(ENV_KIND_PREFIX) :]
         if not name:
             return []
-        after_name = _named_value_pattern(re.escape(name))
         return [
             (
                 after_name,
@@ -198,6 +204,7 @@ class HeldValueRegistry:
                 ),
                 kind,
             )
+            for after_name in _named_value_patterns(re.escape(name))
         ]
 
     def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
@@ -244,7 +251,7 @@ class HeldValueRegistry:
         return text
 
     def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
-        """The spans of ``text`` that ``redact`` replaces, a short value's with its name."""
+        """The spans of ``text`` that ``redact`` replaces, a short value's with its name, in order."""
         plain, segments = self._redact_plain(text)
         new_starts = [segment[2] for segment in segments]
         named = [
@@ -254,7 +261,7 @@ class HeldValueRegistry:
             )
             for start, end, _, _ in self._matches(plain, named=True)
         ]
-        return [(start, end) for start, end, _, _ in segments] + named
+        return sorted({(start, end) for start, end, _, _ in segments} | set(named))
 
     def redact(self, text: str) -> str:
         """Replace every held value in ``text``."""
@@ -280,11 +287,11 @@ def register_user_env_value(name: str, value: t.Any) -> None:
 
 
 def _widen(
-    spans: t.List[t.Tuple[int, int]], held_ranges: t.Sequence[t.Tuple[int, int]]
+    spans: t.List[t.Tuple[int, int]], covered: t.Sequence[t.Tuple[int, int]]
 ) -> t.List[t.Tuple[int, int]]:
-    """Grow each span over every held range it overlaps, then merge overlapping spans."""
+    """Grow each span over every held or label span it overlaps, then merge overlapping spans."""
     groups: t.List[t.List[int]] = []
-    for start, end in sorted(held_ranges):
+    for start, end in sorted(covered):
         if groups and start < groups[-1][1]:
             groups[-1][1] = max(groups[-1][1], end)
         else:
@@ -309,12 +316,18 @@ def _widen(
 def _label_spans(text: str) -> t.List[t.Tuple[int, int]]:
     """The spans of labelled keys and secret-name values that the later rules replace."""
     spans = [match.span() for match in _LABELLED_KEY.finditer(text)]
-    spans += [
-        match.span()
-        for match in _SECRET_NAMED_VALUE.finditer(text)
+    spans += [match.span() for match in _secret_value_matches(text)]
+    return spans
+
+
+def _secret_value_matches(text: str) -> t.List[t.Match[str]]:
+    """The secret-name matches in ``text`` whose value is redacted, under either quoted reading."""
+    return [
+        match
+        for pattern in _SECRET_NAMED_VALUES
+        for match in pattern.finditer(text)
         if _replace_secret_value(match) != match.group(0)
     ]
-    return spans
 
 
 def _redact_seed_phrases(text: str) -> str:
@@ -358,7 +371,22 @@ def _redact_private_keys(text: str) -> str:
 def _redact_tokens(text: str) -> str:
     text = _BEARER.sub(_keep_label(TOKEN_KIND), text)
     text = _JWT.sub(_marker(TOKEN_KIND), text)
-    return _SECRET_NAMED_VALUE.sub(_replace_secret_value, text)
+    return _redact_secret_values(text)
+
+
+def _redact_secret_values(text: str) -> str:
+    """Replace the union of the value spans both quoted readings find, so a raw value ending in a backslash cannot swallow the next one's name."""
+    merged: t.List[t.List[int]] = []
+    for start, end in sorted(
+        match.span("quoted" if match.group("q2") else "bare")
+        for match in _secret_value_matches(text)
+    ):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    marker = _marker(TOKEN_KIND)
+    return _splice(text, [(start, end, marker) for start, end in merged])
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
