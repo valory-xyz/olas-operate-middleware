@@ -81,7 +81,7 @@ def registry(fresh_redaction_registry: HeldValueRegistry) -> HeldValueRegistry:
 
 
 def _grows_linearly(build: t.Callable[[int], str], size: int) -> bool:
-    """Redacting 8x the input takes well under the 64x a quadratic step would (about 8x is linear); best of three runs each, so any machine."""
+    """Redaction time grows with the input's size, not its square; best of three runs each, so any machine."""
 
     def best(text: str) -> float:
         times = []
@@ -853,6 +853,38 @@ class TestFilterAndStreams:
             f"Output redaction failed (RuntimeError at test_log_redaction.py:{elsewhere}",
         ]
 
+    def test_failure_place_read_without_the_source_file(self) -> None:
+        """The notice names the failing line without reading the source file."""
+        raw_stderr = io.StringIO()
+        with (
+            patch.object(sys, "__stderr__", raw_stderr),
+            patch("linecache.getline", side_effect=AssertionError) as getline,
+        ):
+            try:
+                raise RuntimeError("bad text")
+            except RuntimeError as e:
+                redaction._report_redaction_failure(  # pylint: disable=protected-access
+                    e
+                )
+        getline.assert_not_called()
+        assert raw_stderr.getvalue().startswith(
+            "Output redaction failed (RuntimeError at test_log_redaction.py:"
+        )
+
+    def test_failure_notice_retried_after_a_failed_write(self) -> None:
+        """A notice whose write fails is written by the next failure from the same place."""
+        raw_stderr = MagicMock()
+        raw_stderr.write.side_effect = [BlockingIOError, None]
+        error = RuntimeError("bad text")
+        with patch.object(sys, "__stderr__", raw_stderr):
+            redaction._report_redaction_failure(  # pylint: disable=protected-access
+                error
+            )
+            redaction._report_redaction_failure(  # pylint: disable=protected-access
+                error
+            )
+        assert raw_stderr.write.call_count == 2
+
     def test_failure_with_no_traceback_reported_at_an_unknown_place(self) -> None:
         """An exception that was never raised has no frame to name."""
         raw_stderr = io.StringIO()
@@ -869,7 +901,7 @@ class TestFilterAndStreams:
         raw_stderr = io.StringIO()
         with (
             patch.object(sys, "__stderr__", raw_stderr),
-            patch("operate.redaction._innermost_frame", side_effect=MemoryError),
+            patch("operate.redaction._innermost_location", side_effect=MemoryError),
         ):
             redaction._report_redaction_failure(  # pylint: disable=protected-access
                 RuntimeError("bad text")
