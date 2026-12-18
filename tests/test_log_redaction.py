@@ -293,8 +293,8 @@ class TestRules:
         """A short value found after the plain values are replaced is mapped back to where it is in the original."""
         registry.register("hunter2pw", PASSWORD_KIND)
         registry.register("abc", env_kind("FOO"))
-        assert sorted(registry.spans("FOO=abchunter2pw x")) == [(0, 7), (7, 16)]
-        assert sorted(registry.spans("hunter2pw x FOO=abc")) == [(0, 9), (12, 19)]
+        assert registry.spans("FOO=abchunter2pw x") == [(0, 7), (7, 16)]
+        assert registry.spans("hunter2pw x FOO=abc") == [(0, 9), (12, 19)]
         assert registry.spans("x FOO=abc") == [(2, 9)]
 
     def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
@@ -367,6 +367,11 @@ class TestRules:
             ('{"api_key": "fake-api"}', f'{{"api_key": "{TOKEN_MARKER}"}}'),
             ("password=fake-pass", f"password={TOKEN_MARKER}"),
             ('{"password":"abc\\"defgh"}', f'{{"password":"{TOKEN_MARKER}"}}'),
+            ('password="abc\\"', f'password="{TOKEN_MARKER}"'),
+            (
+                'password="abc\\", token="secretvalue123"',
+                f'password="{TOKEN_MARKER}"{TOKEN_MARKER}"',
+            ),
         ],
     )
     def test_token_shapes_redacted(self, text: str, expected: str) -> None:
