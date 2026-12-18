@@ -231,6 +231,24 @@ class TestRules:
         eleven = " ".join(SEED_12.split()[:11])
         assert redact(f"{eleven} ocean=abc") == SEED_PHRASE_MARKER
 
+    def test_held_values_near_a_phrase_keep_their_own_markers(self) -> None:
+        """Held values a phrase does not touch, overlapping ones included, keep their own markers."""
+        register_held_value("fake-pass-0011", "password")
+        register_held_value("pass-0011-tail", "password")
+        register_held_value("true", "env:USE_X402")
+        text = f"a fake-pass-0011-tail b USE_X402=no1 {SEED_12}"
+        assert redact(text) == (
+            f"a [REDACTED:password]-tail b USE_X402=no1 {SEED_PHRASE_MARKER}"
+        )
+
+    def test_phrases_among_many_held_matches_stay_linear(self) -> None:
+        """Growing phrases over held values is one sweep; checking every pair took 8.7 s here."""
+        register_held_value("q", "password")
+        text = f"{SEED_12} {'q,' * 200} " * 1000
+        start = time.monotonic()
+        redact(text)
+        assert time.monotonic() - start < 5
+
     def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
         """A held value that both runs touch joins them into one redacted span."""
         register_held_value("yellow-able", "password")
