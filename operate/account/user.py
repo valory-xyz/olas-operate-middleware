@@ -20,18 +20,21 @@
 """User account implementation."""
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import argon2
 
+from operate.constants import PASSWORD_HASHER
 from operate.resource import LocalResource
+
+logger = logging.getLogger(__name__)
 
 
 def argon2id(password: str) -> str:
     """Get Argon2id digest of a password."""
-    ph = argon2.PasswordHasher()  # Defaults to Argon2id
-    return ph.hash(password)
+    return PASSWORD_HASHER.hash(password)
 
 
 @dataclass
@@ -59,12 +62,10 @@ class UserAccount(LocalResource):
     def is_valid(self, password: str) -> bool:
         """Check if a password string is valid."""
         try:
-            ph = argon2.PasswordHasher()
-            valid = ph.verify(self.password_hash, password)
+            valid = PASSWORD_HASHER.verify(self.password_hash, password)
 
-            if valid and ph.check_needs_rehash(self.password_hash):
-                self.password_hash = argon2id(password)
-                self.store()
+            if valid and PASSWORD_HASHER.check_needs_rehash(self.password_hash):
+                self._rehash(password)
 
             return valid
         except argon2.exceptions.VerificationError:
@@ -74,11 +75,22 @@ class UserAccount(LocalResource):
             sha256 = hashlib.sha256()
             sha256.update(password.encode())
             if sha256.hexdigest() == self.password_hash:
-                self.password_hash = argon2id(password=password)
-                self.store()
+                self._rehash(password)
                 return True
 
             return False
+
+    def _rehash(self, password: str) -> None:
+        """Store the hash with the current parameters; the old hash still verifies, so a failed write is only logged."""
+        self.password_hash = argon2id(password=password)
+        try:
+            self.store_confirmed()
+        except OSError:
+            logger.error(
+                "Could not store the re-hashed password at %s.",
+                self.path,
+                exc_info=True,
+            )
 
     def update(self, old_password: str, new_password: str) -> None:
         """Update current password."""

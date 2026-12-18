@@ -39,6 +39,7 @@ from operate.constants import (
     DEFAULT_TIMEOUT,
     IPFS_ADDRESS,
     NO_STAKING_PROGRAM_ID,
+    OPERATE_PASSWORD_ENV_VAR,
     USER_JSON,
 )
 from operate.data import DATA_DIR
@@ -151,10 +152,12 @@ def ask_confirm_password() -> str:
     """Ask for password confirmation."""
     while True:
         password = ask_or_get_from_env(
-            "Please input your password (or press enter): ", True, "OPERATE_PASSWORD"
+            "Please input your password (or press enter): ",
+            True,
+            OPERATE_PASSWORD_ENV_VAR,
         )
         confirm_password = ask_or_get_from_env(
-            "Please confirm your password: ", True, "OPERATE_PASSWORD"
+            "Please confirm your password: ", True, OPERATE_PASSWORD_ENV_VAR
         )
 
         if password == confirm_password:
@@ -506,7 +509,7 @@ def ask_password_if_needed(operate: "OperateApp") -> None:
             _password = ask_or_get_from_env(
                 "\nEnter local user account password [hidden input]: ",
                 True,
-                "OPERATE_PASSWORD",
+                OPERATE_PASSWORD_ENV_VAR,
             )
             if operate.user_account.is_valid(password=_password):
                 break

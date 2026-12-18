@@ -32,7 +32,7 @@ from web3 import Web3
 
 from operate.operate_types import LedgerType
 from operate.resource import LocalResource
-from operate.utils import unrecoverable_delete
+from operate.utils import delete_key_file
 
 
 @dataclass
@@ -97,39 +97,7 @@ class KeysManager:
             os.chmod(temp_file_name, 0o600)
             return EthereumCrypto(private_key_path=temp_file_name, password=password)
         finally:
-            self._delete_temp_key_file(Path(temp_file_name))
-
-    def _delete_temp_key_file(self, path: Path) -> None:
-        """Best-effort wipe of a scratch private-key file.
-
-        Prefer ``unrecoverable_delete`` so the bytes are overwritten before
-        the inode is freed. If that step raises, fall back to ``os.remove``
-        — leaving plaintext key material on disk is worse than skipping
-        the overwrite. Both attempts log the path and full exception so an
-        operator can act on a stranded scratch file.
-        """
-        try:
-            unrecoverable_delete(path)
-            return
-        except (OSError, ValueError) as exc:
-            self.logger.error(
-                "Secure delete of temp key file %s failed (%s: %s); "
-                "falling back to os.remove to avoid leaving plaintext "
-                "key material on disk.",
-                path,
-                type(exc).__name__,
-                exc,
-            )
-        try:
-            os.remove(path)
-        except OSError as fallback_exc:
-            self.logger.error(
-                "Fallback os.remove of %s also failed (%s: %s); "
-                "plaintext private key may remain on disk.",
-                path,
-                type(fallback_exc).__name__,
-                fallback_exc,
-            )
+            delete_key_file(Path(temp_file_name), self.logger)
 
     def get(self, key: str) -> Key:
         """Get key object."""
@@ -146,6 +114,14 @@ class KeysManager:
         if self.password is not None:
             return self.get(key).get_decrypted_json(self.password)
         return self.get(key).json
+
+    def get_encrypted_with(self, address: str, secret: str) -> dict:
+        """The key JSON with its private key encrypted with ``secret`` instead of the account password."""
+        crypto = self.get_crypto_instance(address)
+        return {
+            **self.get(address).json,
+            "private_key": crypto.encrypt(password=secret),
+        }
 
     def get_private_key_file(self, address: str) -> Path:
         """Get the path to the private key file for the given address."""

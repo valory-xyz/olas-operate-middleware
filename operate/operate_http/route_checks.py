@@ -28,15 +28,10 @@ from fastapi.params import Depends as DependsParam
 from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse
 
-from operate.constants import MSG_INVALID_PASSWORD
+from operate.account.password_limiter import PasswordLimiter, TooManyAttempts
+from operate.account.user import UserAccount
+from operate.constants import MSG_INVALID_PASSWORD, MSG_TOO_MANY_ATTEMPTS
 from operate.operate_http.exceptions import RouteCheckFailed
-
-
-class Account(t.Protocol):  # pylint: disable=too-few-public-methods
-    """What the checks read from ``UserAccount``."""
-
-    def is_valid(self, password: str) -> bool:
-        """Whether ``password`` is the account's password."""
 
 
 class Operate(t.Protocol):
@@ -47,8 +42,12 @@ class Operate(t.Protocol):
         """The password given at login, if logged in."""
 
     @property
-    def user_account(self) -> t.Optional[Account]:
+    def user_account(self) -> t.Optional[UserAccount]:
         """The account, if one exists."""
+
+    @property
+    def password_limiter(self) -> PasswordLimiter:
+        """The limiter every user-facing password check goes through."""
 
 
 USER_NOT_LOGGED_IN_ERROR = JSONResponse(
@@ -105,12 +104,9 @@ async def _password_in_body(request: Request) -> None:
     except ValueError:
         data = None
     password = data.get("password") if isinstance(data, dict) else None
-    account = _operate(request).user_account
-    if (
-        not isinstance(password, str)
-        or account is None
-        or not account.is_valid(password=password)
-    ):
+    if not isinstance(password, str) or not await _operate(
+        request
+    ).password_limiter.check(password):
         raise RouteCheckFailed(INVALID_PASSWORD_ERROR)
 
 
@@ -169,3 +165,25 @@ def add_route_check_handler(app: FastAPI) -> None:
         return t.cast(RouteCheckFailed, exc).response
 
     app.add_exception_handler(RouteCheckFailed, _handler)
+
+
+def add_too_many_attempts_handler(app: FastAPI) -> None:
+    """Answer a password try the limiter refuses with a 429."""
+
+    async def _handler(_request: Request, exc: Exception) -> JSONResponse:
+        refusal = t.cast(TooManyAttempts, exc)
+        return JSONResponse(
+            content={
+                "error": MSG_TOO_MANY_ATTEMPTS,
+                "state": refusal.state.value,
+                "retry_after": refusal.retry_after,
+            },
+            status_code=HTTPStatus.TOO_MANY_REQUESTS,
+            headers=(
+                {"Retry-After": str(refusal.retry_after)}
+                if refusal.retry_after is not None
+                else None
+            ),
+        )
+
+    app.add_exception_handler(TooManyAttempts, _handler)

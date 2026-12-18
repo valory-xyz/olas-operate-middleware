@@ -95,7 +95,7 @@ def test_setup_agent_uses_zip(tmp_path: Path) -> None:
         # Also mock _run_cmd to avoid actual aea install command
         with patch.object(runner, "_run_cmd"):
             # Act
-            runner._setup_agent(password="test")  # nosec B106
+            runner._setup_agent(key_secret="test")  # nosec B106
 
             # Assert
             # 1. get_agent_code_path called with service_dir (check keyword argument)
@@ -237,7 +237,7 @@ class TestRealGitHubDownload:
             mock_prepare_env.return_value = {"AEA_AGENT": "valory/trader:0.1.0"}
 
             # Act - this will do real GitHub download and extraction
-            runner._setup_agent(password="test")  # nosec B106
+            runner._setup_agent(key_secret="test")  # nosec B106
 
             # Assert
             # 1. Check agent.zip was downloaded
