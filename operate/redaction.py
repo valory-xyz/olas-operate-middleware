@@ -26,7 +26,7 @@ import os
 import re
 import sys
 import threading
-import traceback
+import types
 import typing as t
 from contextlib import contextmanager, suppress
 
@@ -96,7 +96,7 @@ UNPARSEABLE = _marker("unparseable")
 def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
     return re.compile(
-        rf"(?P<label>(?<![{_NAME_CHARS}])(?P<q1>[\"']?){name}(?P=q1){_SPACE}*[:=]{_SPACE}*)"
+        rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
         r"(?:(?P<q2>[\"'])(?P<quoted>[^\"'\n]*)(?P=q2)"
         rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
         flags,
@@ -177,7 +177,10 @@ class HeldValueRegistry:
             return [(pattern, lambda _: marker, kind)]
         if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
             return [(re.compile(re.escape(value)), lambda _: marker, kind)]
-        after_name = _named_value_pattern(re.escape(kind[len(ENV_KIND_PREFIX) :]))
+        name = kind[len(ENV_KIND_PREFIX) :]
+        if not name:
+            return []
+        after_name = _named_value_pattern(re.escape(name))
         return [
             (
                 after_name,
@@ -205,7 +208,7 @@ class HeldValueRegistry:
         return sorted(found, key=lambda item: (item[0], -item[1]))
 
     def _redact_plain(self, text: str) -> t.Tuple[str, t.List[_Segment]]:
-        """``text`` with plain held values replaced, overlapping ones as one marker of the earliest match's kind, and where each replacement went."""
+        """``text`` with plain held values replaced, and where each replacement went."""
         groups: t.List[t.Tuple[int, int, str, str]] = []
         for start, end, replaced, kind in self._matches(text, named=False):
             if groups and start < groups[-1][1]:
@@ -244,10 +247,10 @@ class HeldValueRegistry:
             )
             for start, end, _, _ in self._matches(plain, named=True)
         ]
-        return [(s, e) for s, e, _, _ in self._matches(text, named=False)] + named
+        return [(start, end) for start, end, _, _ in segments] + named
 
     def redact(self, text: str) -> str:
-        """Replace every held value in ``text``: plain values first, then short values after their name."""
+        """Replace every held value in ``text``."""
         return self._redact_named(self._redact_plain(text)[0])
 
 
@@ -262,6 +265,11 @@ _REGISTRY = HeldValueRegistry()
 def register_held_value(value: str, kind: str) -> None:
     """Hold ``value`` in the process-wide registry; see ``HeldValueRegistry.register``."""
     _REGISTRY.register(value, kind)
+
+
+def register_user_env_value(name: str, value: t.Any) -> None:
+    """Hold the user env variable ``name``'s ``value``, as text."""
+    register_held_value(str(value), env_kind(name))
 
 
 def _widen(
@@ -292,7 +300,7 @@ def _widen(
 
 
 def _label_spans(text: str) -> t.List[t.Tuple[int, int]]:
-    """Labelled keys and secret-name values the later rules replace; their labels (``key``, ``token``, ``secret``) are BIP-39 words."""
+    """The spans of labelled keys and secret-name values that the later rules replace."""
     spans = [match.span() for match in _LABELLED_KEY.finditer(text)]
     spans += [
         match.span()
@@ -376,20 +384,23 @@ def _redact_or_unparseable(text: str) -> str:
         return UNPARSEABLE + ("\n" if text.endswith("\n") else "")
 
 
+def _innermost_frame(tb: t.Optional[types.TracebackType]) -> t.Tuple[str, int]:
+    """The file name and line of ``tb``'s innermost frame, without reading its source."""
+    if tb is None:
+        return ("<unknown>", 0)
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return (os.path.basename(tb.tb_frame.f_code.co_filename), tb.tb_lineno)
+
+
 def _report_redaction_failure(error: Exception) -> None:
-    """Say on the raw stderr, once per failing place, that the redactor failed: type and innermost frame only, never the text or message."""
-    frames = traceback.extract_tb(error.__traceback__)
-    where = (
-        (os.path.basename(frames[-1].filename), frames[-1].lineno or 0)
-        if frames
-        else ("<unknown>", 0)
-    )
-    key = (type(error).__name__, *where)
-    if key in _reported_failures or sys.__stderr__ is None:
-        return
-    _reported_failures.add(key)
+    """Write a notice of ``error`` on the raw stderr unless one was written for its type and innermost frame."""
     # A last-resort notice must never break the fallback that called it.
-    with suppress(OSError, ValueError):
+    with suppress(Exception):
+        key = (type(error).__name__, *_innermost_frame(error.__traceback__))
+        if key in _reported_failures or sys.__stderr__ is None:
+            return
+        _reported_failures.add(key)
         sys.__stderr__.write(
             f"Output redaction failed ({key[0]} at {key[1]}:{key[2]}); "
             f"affected output is written as {UNPARSEABLE}\n"

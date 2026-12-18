@@ -123,7 +123,7 @@ from operate.operate_types import (
     ServiceEnvProvisionType,
     ServiceTemplate,
 )
-from operate.redaction import env_kind, register_held_value
+from operate.redaction import register_user_env_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.deployment_runner import run_host_deployment, stop_host_deployment
@@ -1142,7 +1142,7 @@ class Service(LocalResource):
                 attributes.get("provision_type") == ServiceEnvProvisionType.USER
                 and value is not None
             ):
-                register_held_value(str(value), env_kind(name))
+                register_user_env_value(name, value)
 
     @property
     def helper(self) -> ServiceHelper:

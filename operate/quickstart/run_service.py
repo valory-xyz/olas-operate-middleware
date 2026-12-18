@@ -70,7 +70,7 @@ from operate.quickstart.utils import (
     print_title,
     wei_to_token,
 )
-from operate.redaction import env_kind, register_held_value
+from operate.redaction import register_user_env_value
 from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
@@ -233,7 +233,7 @@ def set_user_env_value(
     """Store a user-provided env value in ``template`` as text, and hold it so it is redacted."""
     text = str(value)
     template["env_variables"][env_var_name]["value"] = text
-    register_held_value(text, env_kind(env_var_name))
+    register_user_env_value(env_var_name, text)
 
 
 def configure_local_config(  # pragma: no cover
