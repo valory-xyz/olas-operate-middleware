@@ -41,7 +41,8 @@ _MARKER_PREFIX = "[REDACTED:"
 MIN_ENV_VALUE_LENGTH = 8
 
 _BIP39_WORDS = frozenset(get_wordlist("english"))
-_SEED_PHRASE_LENGTHS = frozenset(VALID_WORD_COUNTS)
+#: Shortest valid mnemonic; any longer run is redacted too, so a list word before a phrase cannot expose it.
+_MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
 _HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
@@ -171,12 +172,12 @@ def register_held_value(value: str, kind: str, name: t.Optional[str] = None) -> 
 
 
 def _redact_seed_phrases(text: str) -> str:
-    """Replace runs of whitespace-separated BIP-39 words of a valid mnemonic length."""
+    """Replace every run of at least 12 whitespace-separated BIP-39 words."""
     spans: t.List[t.Tuple[int, int]] = []
     run: t.List[t.Match[str]] = []
 
     def close_run() -> None:
-        if len(run) in _SEED_PHRASE_LENGTHS:
+        if len(run) >= _MIN_SEED_PHRASE_WORDS:
             spans.append((run[0].start(), run[-1].end()))
         run.clear()
 

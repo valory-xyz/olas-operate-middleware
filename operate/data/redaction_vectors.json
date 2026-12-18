@@ -89,9 +89,14 @@
       "expected": "legal winner thank year wave sausage worth useful legal winner thank"
     },
     {
-      "name": "13 BIP-39 words kept",
+      "name": "13 BIP-39 words redacted whole",
       "input": "legal winner thank year wave sausage worth useful legal winner thank yellow zoo",
-      "expected": "legal winner thank year wave sausage worth useful legal winner thank yellow zoo"
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase after list words redacted with them",
+      "input": "seed phrase legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "[REDACTED:seed_phrase]"
     },
     {
       "name": "12 words with one not on the list kept",

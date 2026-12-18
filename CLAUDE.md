@@ -248,6 +248,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 **Redaction (`operate/redaction.py`)**
 - `install_redaction()`, called first by the `operate` command group (so before every command and its first log line), wraps stdout/stderr and filters every root log handler through `redact()`; child processes writing to the inherited descriptors are not covered
 - `register_held_value(value, kind)`: call it wherever a secret first becomes known, so it is redacted wherever it appears
+- Seed phrases: any run of 12 or more whitespace-separated BIP-39 words is redacted whole, not only runs of a valid mnemonic length, because ordinary words before a phrase ("seed", "phrase", "word") are on the list
 - The rules' cases live in `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`); Pearl's export redactor is tested against the same file, so change both together
 
 **Bridge Management (`operate/bridge/`)**

@@ -162,17 +162,31 @@ class TestRules:
         assert redact(f"words: {phrase}.") == f"words: {SEED_PHRASE_MARKER}."
 
     @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (f"{SEED_12} zoo", SEED_PHRASE_MARKER),
+            (f"seed phrase {SEED_12}", SEED_PHRASE_MARKER),
+            (
+                f"words: {' '.join(SEED_24.split()[:13])}.",
+                f"words: {SEED_PHRASE_MARKER}.",
+            ),
+        ],
+    )
+    def test_seed_phrase_longer_run_redacted(self, text: str, expected: str) -> None:
+        """A run longer than 12 BIP-39 words, e.g. list words right before the phrase, is replaced whole."""
+        assert redact(text) == expected
+
+    @pytest.mark.parametrize(
         "text",
         [
             " ".join(SEED_12.split()[:11]),
-            f"{SEED_12} zoo",
             SEED_12.replace("sausage", "sausages"),
             SEED_12.replace("wave ", "wave, "),
             "The agent could not reach the RPC, retrying in five seconds",
         ],
     )
     def test_seed_phrase_near_misses_kept(self, text: str) -> None:
-        """11 or 13 BIP-39 words, an off-list word, a run broken by punctuation, or ordinary text are kept."""
+        """11 BIP-39 words, an off-list word, a run broken by punctuation, or ordinary text are kept."""
         assert redact(text) == text
 
     @pytest.mark.parametrize("phrase", [SEED_12.capitalize(), SEED_12.upper()])
