@@ -238,13 +238,50 @@ class TestRules:
         register_held_value("true", "env:USE_X402")
         text = f"a fake-pass-0011-tail b USE_X402=no1 {SEED_12}"
         assert redact(text) == (
-            f"a [REDACTED:password]-tail b USE_X402=no1 {SEED_PHRASE_MARKER}"
+            f"a [REDACTED:password] b USE_X402=no1 {SEED_PHRASE_MARKER}"
         )
 
     def test_phrases_among_many_held_matches_stay_linear(self) -> None:
-        """Growing phrases over held values is one sweep; checking every pair took 8.7 s here."""
+        """Growing phrases over many held matches stays linear."""
         register_held_value("q", "password")
         text = f"{SEED_12} {'q,' * 200} " * 1000
+        start = time.monotonic()
+        redact(text)
+        assert time.monotonic() - start < 5
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                f"{SEED_12}0x{'ab' * 32}",
+                f"{SEED_PHRASE_MARKER}{PRIVATE_KEY_MARKER}",
+            ),
+            (f"hunter2pw{SEED_12}", f"[REDACTED:password]{SEED_PHRASE_MARKER}"),
+        ],
+    )
+    def test_seed_phrase_glued_to_a_held_value_redacted_in_one_pass(
+        self, text: str, expected: str
+    ) -> None:
+        """A held value glued to a phrase's edge word hides it until its marker goes in, so phrases run again."""
+        register_held_value(f"0x{'ab' * 32}", "private_key")
+        register_held_value("hunter2pw", "password")
+        assert redact(text) == expected
+        assert redact(expected) == expected
+
+    def test_held_spans_computed_only_for_a_line_with_a_phrase(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Lines with no phrase skip the held-span scan."""
+        spans = MagicMock(return_value=[])
+        monkeypatch.setattr(redaction._REGISTRY, "spans", spans)
+        redact("no phrase here")
+        spans.assert_not_called()
+        redact(SEED_12)
+        spans.assert_called_once()
+
+    def test_phrases_over_a_long_line_stay_linear(self) -> None:
+        """Building the output once per line, not once per phrase, keeps a long line linear."""
+        text = f"{SEED_12}, " * 50000
         start = time.monotonic()
         redact(text)
         assert time.monotonic() - start < 5

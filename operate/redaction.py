@@ -70,7 +70,8 @@ _BEARER = re.compile(
 _JWT = re.compile(
     r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
 )
-_Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
+#: A held value's pattern, its replacement for a match (the match itself when it is not the value), and its kind.
+_Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str], str]
 # Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
 _SECRET_NAME = (
     rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
@@ -147,11 +148,11 @@ class HeldValueRegistry:
             pattern = re.compile(
                 rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
             )
-            return [(pattern, lambda _: marker)]
+            return [(pattern, lambda _: marker, kind)]
         rules: t.List[_Rule] = []
         is_env = kind.startswith(ENV_KIND_PREFIX)
         if not is_env or len(value) >= MIN_ENV_VALUE_LENGTH:
-            rules.append((re.compile(re.escape(value)), lambda _: marker))
+            rules.append((re.compile(re.escape(value)), lambda _: marker, kind))
         elif name:
             after_name = _named_value_pattern(re.escape(name))
             rules.append(
@@ -162,29 +163,48 @@ class HeldValueRegistry:
                         if (m.group("quoted") or m.group("bare")) == value
                         else m.group(0)
                     ),
+                    kind,
                 )
             )
         return rules
 
-    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
-        """Where in ``text`` a held value would be replaced, with the name before it for a short value."""
+    def _matches(self, text: str) -> t.List[t.Tuple[int, int, str, str]]:
+        """Each held-value match in ``text`` as (start, end, replacement, kind), earliest and longest first."""
         with self._lock:
             rules = self._ordered
         found = []
-        for pattern, replacement in rules:
+        for pattern, replacement, kind in rules:
             for match in pattern.finditer(text):
-                if replacement(match) == match.group(0):
-                    continue
-                found.append(match.span())
-        return found
+                replaced = replacement(match)
+                if replaced != match.group(0):
+                    found.append((match.start(), match.end(), replaced, kind))
+        return sorted(found, key=lambda item: (item[0], -item[1]))
+
+    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
+        """Where in ``text`` a held value would be replaced, with the name before it for a short value."""
+        return [(start, end) for start, end, _, _ in self._matches(text)]
 
     def redact(self, text: str) -> str:
-        """Replace every held value in ``text`` with its marker."""
-        with self._lock:
-            rules = self._ordered
-        for pattern, replacement in rules:
-            text = pattern.sub(replacement, text)
-        return text
+        """Replace every held value in ``text``; overlapping matches become one marker, of the earliest match's kind, so no part is left."""
+        groups: t.List[t.Tuple[int, int, str, str]] = []
+        for start, end, replaced, kind in self._matches(text):
+            if groups and start < groups[-1][1]:
+                group_start, group_end, _, group_kind = groups[-1]
+                groups[-1] = (
+                    group_start,
+                    max(group_end, end),
+                    _marker(group_kind),
+                    group_kind,
+                )
+            else:
+                groups.append((start, end, replaced, kind))
+        parts: t.List[str] = []
+        copied = 0
+        for start, end, replaced, _ in groups:
+            parts += [text[copied:start], replaced]
+            copied = end
+        parts.append(text[copied:])
+        return "".join(parts)
 
 
 _REGISTRY = HeldValueRegistry()
@@ -222,10 +242,7 @@ def _widen(
     return merged
 
 
-def _redact_seed_phrases(
-    text: str,
-    held_spans: t.Callable[[], t.Sequence[t.Tuple[int, int]]] = lambda: (),
-) -> str:
+def _redact_seed_phrases(text: str) -> str:
     """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic, with any held value it touches."""
     spans: t.List[t.Tuple[int, int]] = []
     run: t.List[t.Match[str]] = []
@@ -246,9 +263,13 @@ def _redact_seed_phrases(
 
     if not spans:
         return text
-    for start, end in reversed(_widen(spans, held_spans())):
-        text = f"{text[:start]}{_marker(SEED_PHRASE_KIND)}{text[end:]}"
-    return text
+    parts: t.List[str] = []
+    copied = 0
+    for start, end in _widen(spans, _REGISTRY.spans(text)):
+        parts += [text[copied:start], _marker(SEED_PHRASE_KIND)]
+        copied = end
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
@@ -280,8 +301,10 @@ def _replace_secret_value(match: t.Match[str]) -> str:
 def redact(text: str) -> str:
     """Apply every redaction rule to ``text``, in order."""
     # Order: see CLAUDE.md *Redaction*.
-    text = _redact_seed_phrases(text, lambda: _REGISTRY.spans(text))
+    text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
+    # Again: a held value glued to a phrase's edge word hid that word until its marker went in.
+    text = _redact_seed_phrases(text)
     text = _redact_private_keys(text)
     return _redact_tokens(text)
 

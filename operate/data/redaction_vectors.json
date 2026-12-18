@@ -3,6 +3,26 @@
   "held": [
     {
       "kind": "password",
+      "value": "hunter2pw"
+    },
+    {
+      "kind": "password",
+      "value": "fake-pass-0011"
+    },
+    {
+      "kind": "password",
+      "value": "pass-0011-tail"
+    },
+    {
+      "kind": "password",
+      "value": "adj-0001#"
+    },
+    {
+      "kind": "password",
+      "value": "#adj-0002"
+    },
+    {
+      "kind": "password",
       "value": "able-Xy9#pass"
     },
     {
@@ -417,6 +437,41 @@
       "name": "bare integer under a token id name kept",
       "input": "token_id=7",
       "expected": "token_id=7"
+    },
+    {
+      "name": "seed phrase glued to a held private key redacted in one pass",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank yellow0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected": "[REDACTED:seed_phrase][REDACTED:private_key]"
+    },
+    {
+      "name": "held password glued to a seed phrase redacted in one pass",
+      "input": "hunter2pwlegal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "[REDACTED:password][REDACTED:seed_phrase]"
+    },
+    {
+      "name": "overlapping held values redacted as one marker",
+      "input": "a fake-pass-0011-tail b",
+      "expected": "a [REDACTED:password] b"
+    },
+    {
+      "name": "seed phrase starting inside overlapping held values takes both",
+      "input": "fake-pass-0011-tail legal winner thank year wave sausage worth useful legal winner thank",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "short value's name before another value is not a held match",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank ocean=xyz",
+      "expected": "[REDACTED:seed_phrase]=xyz"
+    },
+    {
+      "name": "held value directly before a seed phrase keeps its own marker",
+      "input": "adj-0001#legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "[REDACTED:password][REDACTED:seed_phrase]"
+    },
+    {
+      "name": "held value directly after a seed phrase keeps its own marker",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank yellow#adj-0002",
+      "expected": "[REDACTED:seed_phrase][REDACTED:password]"
     }
   ]
 }
