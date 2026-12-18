@@ -482,6 +482,26 @@ class TestFilterAndStreams:
         stream.flush()
         assert out.getvalue() == "outer\nabtail\n"
 
+    def test_stream_wrapper_flush_keeps_line_when_write_fails(self) -> None:
+        """A flush whose write fails keeps the partial line for the next flush."""
+
+        class FailsOnce(io.StringIO):
+            failed = False
+
+            def write(self, text: str) -> int:
+                if not self.failed:
+                    self.failed = True
+                    raise OSError("pipe closed")
+                return super().write(text)
+
+        out = FailsOnce()
+        stream = RedactingStream(out)
+        stream.write("partial")
+        with pytest.raises(OSError):
+            stream.flush()
+        stream.flush()
+        assert out.getvalue() == "partial"
+
     def test_stream_wrapper_reentry_during_flush(self) -> None:
         """A handler writing while flush() writes the partial line neither repeats nor drops text."""
         out = io.StringIO()
