@@ -70,6 +70,7 @@ from operate.quickstart.utils import (
     print_title,
     wei_to_token,
 )
+from operate.redaction import ENV_KIND_PREFIX, register_held_value
 from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
@@ -474,6 +475,10 @@ def configure_local_config(  # pragma: no cover
             template["env_variables"][env_var_name]["value"] = str(
                 config.user_provided_args[env_var_name]
             )
+            register_held_value(
+                template["env_variables"][env_var_name]["value"],
+                f"{ENV_KIND_PREFIX}{env_var_name}",
+            )
 
         # TODO: Handle it in a more generic way
         if (
@@ -552,6 +557,7 @@ def get_service(manager: ServiceManager, template: ServiceTemplate) -> Service:
                 ):
                     service.env_variables[env_var_name]["value"] = env_var_data["value"]
 
+            service.register_user_env_values()
             service.update_user_params_from_template(service_template=template)
             service.store()
             break

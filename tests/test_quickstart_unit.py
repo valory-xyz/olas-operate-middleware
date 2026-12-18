@@ -25,7 +25,7 @@ import typing as t
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
 import requests
@@ -691,6 +691,30 @@ class TestGetService:
         get_service(manager, template)
 
         assert "MY_VAR" in mock_service.env_variables
+
+    def test_loaded_service_holds_user_env_values(self) -> None:
+        """A loaded service's user env values, written back from the template, are held."""
+        template = self._make_template()
+        manager = MagicMock()
+        mock_service = MagicMock()
+        manager.json = [
+            {
+                "name": "Test Service",
+                "hash": "abc123",
+                "service_config_id": "svc-001",
+                "agent_release": {"repository": {"version": "1.0.0"}},
+            }
+        ]
+        manager.load.return_value = mock_service
+        mock_service.env_variables = {}
+
+        get_service(manager, template)
+
+        manager.load.assert_called_once_with(service_config_id="svc-001")
+        mock_service.register_user_env_values.assert_called_once_with()
+        assert mock_service.mock_calls.index(
+            call.register_user_env_values()
+        ) < mock_service.mock_calls.index(call.store())
 
 
 class TestAskFundsFromRequirements:
