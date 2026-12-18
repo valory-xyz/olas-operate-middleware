@@ -63,6 +63,7 @@ from operate.quickstart.run_service import (
 from operate.quickstart.stop_service import stop_service
 from operate.quickstart.terminate_on_chain_service import terminate_service
 from operate.quickstart.utils import (
+    PASSWORDS_FROM_ENV,
     QuickstartConfig,
     ask_or_get_from_env,
     ask_yes_or_no,
@@ -201,8 +202,10 @@ class TestAskOrGetFromEnv:
     """Tests for ask_or_get_from_env."""
 
     @pytest.fixture(autouse=True)
-    def _no_password_read_yet(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("operate.quickstart.utils._PASSWORDS_FROM_ENV", {})
+    def _no_password_read_yet(self) -> t.Iterator[None]:
+        PASSWORDS_FROM_ENV.clear()
+        yield
+        PASSWORDS_FROM_ENV.clear()
 
     def test_attended_with_pass(self) -> None:
         """Attended mode with is_pass uses getpass."""
@@ -251,6 +254,13 @@ class TestAskOrGetFromEnv:
             assert "QS_HIDDEN_INPUT" not in os.environ
             second = ask_or_get_from_env("Confirm: ", True, "QS_HIDDEN_INPUT")
         assert first == second == "pw"
+
+    def test_unattended_missing_password_raises(self) -> None:
+        """A password variable that was never set is required in unattended mode."""
+        with patch.dict(os.environ, {"ATTENDED": "false"}):
+            os.environ.pop("QS_HIDDEN_INPUT", None)
+            with pytest.raises(ValueError, match="QS_HIDDEN_INPUT"):
+                ask_or_get_from_env("Enter: ", True, "QS_HIDDEN_INPUT")
 
     def test_unattended_password_set_again_replaces_the_one_read(self) -> None:
         """A password set again in the environment is the one read next."""
