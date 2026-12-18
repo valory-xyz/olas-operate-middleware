@@ -4,94 +4,6 @@
       "agent_release": {
         "is_aea": true,
         "repository": {
-          "name": "trader",
-          "owner": "valory-xyz",
-          "version": "v0.43.1"
-        }
-      },
-      "env_variables": {
-        "ACC_INFO_FIELDS_REQUESTS": {
-          "provision_type": "fixed",
-          "value": "total_requests"
-        },
-        "DELIVERY_RATE_CAPS": {
-          "provision_type": "fixed",
-          "value": "{\"token_usdc\":80000}"
-        },
-        "DISABLE_TRADING": {
-          "provision_type": "user"
-        },
-        "GENAI_API_KEY": {
-          "provision_type": "user"
-        },
-        "LOG_DIR": {
-          "provision_type": "computed"
-        },
-        "MECH_ACTIVITY_CHECKER_CONTRACT": {
-          "provision_type": "computed"
-        },
-        "MECH_ANALYTICS_URL": {
-          "provision_type": "fixed",
-          "value": "https://mech-analytics-api.autonolas.tech"
-        },
-        "MECH_CONTRACT_ADDRESS": {
-          "provision_type": "computed"
-        },
-        "MECH_INTERACT_ROUND_TIMEOUT_SECONDS": {
-          "provision_type": "fixed",
-          "value": "900"
-        },
-        "MECH_MARKETPLACE_CONFIG": {
-          "provision_type": "computed"
-        },
-        "MECH_REQUEST_PRICE": {
-          "provision_type": "computed"
-        },
-        "OFFCHAIN_DEPOSIT_TARGET_CALLS": {
-          "provision_type": "fixed",
-          "value": "5"
-        },
-        "POLYGON_LEDGER_RPC": {
-          "provision_type": "computed"
-        },
-        "SAFE_CONTRACT_ADDRESSES": {
-          "provision_type": "computed"
-        },
-        "STAKING_CONTRACT_ADDRESS": {
-          "provision_type": "computed"
-        },
-        "STORE_PATH": {
-          "provision_type": "computed"
-        },
-        "TOOLS_ACCURACY_HASH": {
-          "provision_type": "fixed",
-          "value": "QmaLiU5Pf9MadAA8nhuYRpNXUc1tkq1w8BhAHdGmeEMmA9"
-        },
-        "USE_MECH_ANALYTICS": {
-          "provision_type": "fixed",
-          "value": "true"
-        },
-        "USE_MECH_FACILITATOR": {
-          "provision_type": "fixed",
-          "value": "true"
-        },
-        "USE_MECH_MARKETPLACE": {
-          "provision_type": "computed"
-        },
-        "USE_OFFCHAIN": {
-          "provision_type": "computed"
-        },
-        "USE_X402": {
-          "provision_type": "fixed",
-          "value": "true"
-        }
-      },
-      "hash": "bafybeiablzywboj2mrbfkmclrmllcruvac52kgjdd7dmkfegnkcr4yhnyq"
-    },
-    {
-      "agent_release": {
-        "is_aea": true,
-        "repository": {
           "name": "optimus",
           "owner": "valory-xyz",
           "version": "v0.13.13"
@@ -435,7 +347,95 @@
         "repository": {
           "name": "trader",
           "owner": "valory-xyz",
-          "version": "v0.43.1"
+          "version": "v0.44.0"
+        }
+      },
+      "env_variables": {
+        "ACC_INFO_FIELDS_REQUESTS": {
+          "provision_type": "fixed",
+          "value": "total_requests"
+        },
+        "DELIVERY_RATE_CAPS": {
+          "provision_type": "fixed",
+          "value": "{\"token_usdc\":80000}"
+        },
+        "DISABLE_TRADING": {
+          "provision_type": "user"
+        },
+        "GENAI_API_KEY": {
+          "provision_type": "user"
+        },
+        "LOG_DIR": {
+          "provision_type": "computed"
+        },
+        "MECH_ACTIVITY_CHECKER_CONTRACT": {
+          "provision_type": "computed"
+        },
+        "MECH_ANALYTICS_URL": {
+          "provision_type": "fixed",
+          "value": "https://mech-analytics-api.autonolas.tech"
+        },
+        "MECH_CONTRACT_ADDRESS": {
+          "provision_type": "computed"
+        },
+        "MECH_INTERACT_ROUND_TIMEOUT_SECONDS": {
+          "provision_type": "fixed",
+          "value": "900"
+        },
+        "MECH_MARKETPLACE_CONFIG": {
+          "provision_type": "computed"
+        },
+        "MECH_REQUEST_PRICE": {
+          "provision_type": "computed"
+        },
+        "OFFCHAIN_DEPOSIT_TARGET_CALLS": {
+          "provision_type": "fixed",
+          "value": "5"
+        },
+        "POLYGON_LEDGER_RPC": {
+          "provision_type": "computed"
+        },
+        "SAFE_CONTRACT_ADDRESSES": {
+          "provision_type": "computed"
+        },
+        "STAKING_CONTRACT_ADDRESS": {
+          "provision_type": "computed"
+        },
+        "STORE_PATH": {
+          "provision_type": "computed"
+        },
+        "TOOLS_ACCURACY_HASH": {
+          "provision_type": "fixed",
+          "value": "QmaLiU5Pf9MadAA8nhuYRpNXUc1tkq1w8BhAHdGmeEMmA9"
+        },
+        "USE_MECH_ANALYTICS": {
+          "provision_type": "fixed",
+          "value": "true"
+        },
+        "USE_MECH_FACILITATOR": {
+          "provision_type": "fixed",
+          "value": "true"
+        },
+        "USE_MECH_MARKETPLACE": {
+          "provision_type": "computed"
+        },
+        "USE_OFFCHAIN": {
+          "provision_type": "computed"
+        },
+        "USE_X402": {
+          "provision_type": "fixed",
+          "value": "true"
+        }
+      },
+      "hash": "bafybeie53t7jfxtey64mjahextboth3lsl7uuvroh2ggdeu4cesj73gkfy"
+    },
+    {
+      "agent_release": {
+        "is_aea": true,
+        "repository": {
+          "name": "trader",
+          "owner": "valory-xyz",
+          "version": "v0.44.0"
         }
       },
       "env_variables": {
@@ -516,7 +516,7 @@
           "value": "true"
         }
       },
-      "hash": "bafybeieoktxkvuyih37jud4cq7jpdtkzjtzmn53agkx4qyw2paxtbpfazy"
+      "hash": "bafybeif53n3z53csta2ehsp6qq5fkdtwkb5dsjaqlwrq64px4pdcjo3bni"
     },
     {
       "agent_release": {
