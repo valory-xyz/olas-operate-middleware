@@ -39,6 +39,8 @@ KEY_SECRET_KIND = "key_secret"  # nosec B105
 ENV_KIND_PREFIX = "env:"
 SEED_PHRASE_KIND = "seed_phrase"
 _MARKER_PREFIX = "[REDACTED:"
+#: One redaction marker; a value that is exactly one is already redacted.
+_MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 
 #: User env values shorter than this are redacted only after their own name.
 MIN_ENV_VALUE_LENGTH = 8
@@ -93,8 +95,13 @@ def _marker(kind: str) -> str:
 UNPARSEABLE = _marker("unparseable")
 
 
-#: A quoted value read past backslash-escaped characters, as JSON writes it, and read raw.
-_QUOTED_READINGS = (r"(?:\\.|(?!(?P=q2))[^\\\n])*", r"(?:(?!(?P=q2))[^\n])*")
+#: A quoted value ending at its own quote, read past backslash-escaped characters (as JSON
+#: writes it) and raw; and one ending at either quote, so a label it would run over is still found.
+_QUOTED_READINGS = (
+    r"(?:\\.|(?!(?P=q2))[^\\\n])*",
+    r"(?:(?!(?P=q2))[^\n])*",
+    r"[^\"'\n]*",
+)
 
 
 def _named_value_patterns(name: str, flags: int = 0) -> t.Tuple[t.Pattern[str], ...]:
@@ -121,7 +128,7 @@ def _json_escaped(value: str) -> str:
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
     """Replace the value of a named-value match, keeping its name and quotes."""
     value = match.group("quoted") or match.group("bare")
-    if not value or value.startswith(_MARKER_PREFIX) or _ADDRESS.fullmatch(value):
+    if not value or _MARKER.fullmatch(value) or _ADDRESS.fullmatch(value):
         return match.group(0)
     quote = match.group("q2") or ""
     return f"{match.group('label')}{quote}{replacement}{quote}"
