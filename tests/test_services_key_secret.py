@@ -291,6 +291,8 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
             return_value=Path("/fake/runner"),
         ),
         patch("operate.services.deployment_runner.write_pid_file"),
+        # The POSIX runner names os.setpgrp, which Windows lacks; Popen is mocked, so it never runs.
+        patch("operate.services.deployment_runner.os.setpgrp", create=True),
         patch.object(runner, "_open_agent_runner_log_file"),
         patch.object(runner, "_open_tendermint_log_file"),
     ):
