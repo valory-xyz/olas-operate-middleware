@@ -356,7 +356,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             )
 
     @staticmethod
-    def _call_aea_command(  # pragma: no cover
+    def _call_aea_command(
         cwd: str | Path, args: List[str], env: Dict[str, str]
     ) -> None:
         import os  # pylint: disable=redefined-outer-name,reimported,import-outside-toplevel

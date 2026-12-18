@@ -322,7 +322,7 @@ class PasswordsFromEnv:
         """Initialize with no password read."""
         self._passwords: Dict[str, str] = {}
 
-    def get(self, name: str) -> Optional[str]:
+    def take(self, name: str) -> Optional[str]:
         """Return the password in variable ``name``, popping it from the environment whenever it is set there."""
         if name in os.environ:
             self._passwords[name] = os.environ.pop(name)
@@ -345,7 +345,7 @@ def ask_or_get_from_env(
             return getpass.getpass(prompt).strip()
         return input(prompt).strip()
     if is_pass:
-        password = PASSWORDS_FROM_ENV.get(env_var_name)
+        password = PASSWORDS_FROM_ENV.take(env_var_name)
         if password is not None:
             return password.strip()
     elif env_var_name in os.environ:

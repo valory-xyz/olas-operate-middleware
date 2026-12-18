@@ -319,6 +319,7 @@ def test_agent_setup_installs_and_aea_commands_never_inherit_account_password_va
     work_dir = tmp_path / "service" / DEPLOYMENT_DIR
     _write_key_copy(operate, work_dir, KEY_SECRET)
     _set_account_password_variables(monkeypatch)
+    monkeypatch.setenv("KEPT_VAR", "1")
     runner = HostPythonHostDeploymentRunner(work_dir, is_aea=True)
 
     with (
@@ -339,6 +340,29 @@ def test_agent_setup_installs_and_aea_commands_never_inherit_account_password_va
     assert len(aea_envs) == 4  # init, add-key twice, issue-certificates
     for env in [*install_envs, *aea_envs]:
         _assert_no_account_password(env)
+        assert env["KEPT_VAR"] == "1"
+
+
+def test_aea_command_runs_with_the_environment_it_is_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The aea child replaces the environment it inherited with the one it is given before running the aea CLI."""
+    _set_account_password_variables(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    seen: t.Dict[str, str] = {}
+
+    def _aea_cli(*_: t.Any, **__: t.Any) -> None:
+        seen.update(os.environ)
+
+    with (
+        patch.dict(os.environ),
+        patch("aea.cli.core.cli", side_effect=_aea_cli),
+        patch("os._exit") as exit_,
+    ):
+        BaseDeploymentRunner._call_aea_command(tmp_path, ["init"], {"KEPT_VAR": "1"})
+
+    assert seen == {"KEPT_VAR": "1"}
+    exit_.assert_called_once_with(0)
 
 
 def test_agent_help_never_inherits_account_password_variables(
