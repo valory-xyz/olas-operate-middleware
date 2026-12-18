@@ -368,6 +368,8 @@ class TestRules:
             ("password=fake-pass", f"password={TOKEN_MARKER}"),
             ('{"password":"abc\\"defgh"}', f'{{"password":"{TOKEN_MARKER}"}}'),
             ('password="abc\\"', f'password="{TOKEN_MARKER}"'),
+            ("{'password': \"pa'ss123\"}", f"{{'password': \"{TOKEN_MARKER}\"}}"),
+            ("{'api_key': 'ab\"cd1234'}", f"{{'api_key': '{TOKEN_MARKER}'}}"),
             (
                 'password="abc\\", token="secretvalue123"',
                 f'password="{TOKEN_MARKER}"{TOKEN_MARKER}"',
