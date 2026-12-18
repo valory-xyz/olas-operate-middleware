@@ -406,8 +406,7 @@ class RedactingFilter(logging.Filter):
         try:
             message = record.getMessage()
         except Exception as e:  # pylint: disable=broad-except
-            # The caller's format error, not the redactor's: no failure notice, but
-            # name the call site (file name only, so no home path) to find and fix it.
+            # The caller's format error: no failure notice; the call site's file name only, no home path.
             record.msg = (
                 f"{UNPARSEABLE} ({type(e).__name__} at "
                 f"{record.filename}:{record.lineno})"
