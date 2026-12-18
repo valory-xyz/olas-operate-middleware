@@ -108,8 +108,8 @@ class PasswordLimiter:
             if self._failures >= self.LOCK_AFTER:
                 self._locked = True
                 logger.warning(
-                    "Password checks locked after %d wrong passwords; restart or "
-                    "reset with the seed phrase to clear.",
+                    "Password checks locked after %d wrong passwords; restart, reset "
+                    "with the seed phrase or complete wallet recovery to clear.",
                     self._failures,
                 )
             elif self._failures >= self.SLOW_AFTER:
@@ -122,10 +122,11 @@ class PasswordLimiter:
             self._raise_if_refused()
             return False
 
-    async def run_exclusive(self, change: t.Callable[[], None]) -> None:
-        """Run ``change`` on the event loop once no check or change holds the lock, so no other request runs meanwhile; the count is left as it was."""
+    async def run_exclusive_then_reset(self, change: t.Callable[[], None]) -> None:
+        """Run ``change`` on the event loop once no check or change holds the lock, so no other request runs meanwhile, then clear the count."""
         async with self._lock:
             change()
+            self.reset()
 
     async def run_then_reset(self, change: t.Callable[[], None]) -> None:
         """Run ``change`` before any other check can start, then clear the count."""

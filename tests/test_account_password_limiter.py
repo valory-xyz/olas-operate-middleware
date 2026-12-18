@@ -441,8 +441,8 @@ def test_missing_account_is_a_wrong_password() -> None:
     asyncio.run(_run())
 
 
-def test_run_exclusive_waits_for_a_change_and_keeps_the_count() -> None:
-    """Work run exclusively waits for a change under way, and leaves the lock and the count as they were."""
+def test_run_exclusive_then_reset_waits_for_a_change_then_clears_the_lock() -> None:
+    """Work run exclusively waits for a change under way, and clears the lock once it succeeds."""
     account = _account()
     limiter, clock = _limiter(account)
     changing = threading.Event()
@@ -461,7 +461,7 @@ def test_run_exclusive_waits_for_a_change_and_keeps_the_count() -> None:
         while not changing.is_set():
             await asyncio.sleep(0.001)
         exclusive = asyncio.ensure_future(
-            limiter.run_exclusive(lambda: order.append("exclusive"))
+            limiter.run_exclusive_then_reset(lambda: order.append("exclusive"))
         )
         await asyncio.sleep(0.01)
         assert not exclusive.done()
@@ -470,8 +470,25 @@ def test_run_exclusive_waits_for_a_change_and_keeps_the_count() -> None:
         await exclusive
 
         await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER)
-        await limiter.run_exclusive(lambda: None)
-        assert limiter.status() == (PasswordState.LOCKED, None)
+        await limiter.run_exclusive_then_reset(lambda: None)
+        assert limiter.status() == (PasswordState.OPEN, None)
 
     asyncio.run(_run())
     assert order == ["change", "exclusive"]
+
+
+def test_run_exclusive_then_reset_keeps_the_lock_when_the_work_fails() -> None:
+    """A failed change leaves the lock and the count as they were."""
+    account = _account()
+    limiter, clock = _limiter(account)
+
+    def _fails() -> None:
+        raise ValueError("recovery not complete")
+
+    async def _run() -> None:
+        await _fail_after_each_wait(limiter, clock, PasswordLimiter.LOCK_AFTER)
+        with pytest.raises(ValueError, match="recovery not complete"):
+            await limiter.run_exclusive_then_reset(_fails)
+        assert limiter.status() == (PasswordState.LOCKED, None)
+
+    asyncio.run(_run())

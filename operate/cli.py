@@ -2747,7 +2747,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         try:
             # Replaces the account password, so it waits for any password check or change under way.
-            await operate.password_limiter.run_exclusive(
+            await operate.password_limiter.run_exclusive_then_reset(
                 functools.partial(
                     operate.wallet_recovery_manager.complete_recovery,
                     raise_if_inconsistent_owners=raise_if_inconsistent_owners,

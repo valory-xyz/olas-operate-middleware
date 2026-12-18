@@ -39,10 +39,10 @@ Each write route declares its preconditions with `declares()` (`operate/operate_
 Every route that checks the account password goes through one limiter: `POST /api/account/login`, the `password_in_body` routes, `PUT /api/wallet/safe` and `PUT /api/account` with `old_password`. Wrong passwords are counted across all of them; the middleware's own re-checks are not counted.
 
 - 5 wrong passwords in a row start a 5 second wait; each further wrong password starts it again
-- 20 wrong passwords lock every password check until the middleware restarts or `PUT /api/account` with `mnemonic` succeeds
+- 20 wrong passwords lock every password check until the middleware restarts, `PUT /api/account` with `mnemonic` succeeds, or `POST /api/wallet/recovery/complete` succeeds
 - A correct password clears the count
 - A try during the wait, or while locked, is refused without checking the password and is not counted
-- `POST /api/wallet/recovery/complete` waits for any password check or change under way before it sets the new password, and leaves the count, the wait and the lock as they were
+- `POST /api/wallet/recovery/complete` waits for any password check or change under way before it sets the new password, and clears the count, the wait and the lock once it succeeds
 
 The count is held in memory only. A refused try, and the wrong password that starts a wait or the lock, answer:
 

@@ -277,10 +277,10 @@ def test_wrong_mnemonic_keeps_lock(pearl: t.Tuple[_Pearl, TestClient]) -> None:
     assert client.get(STATUS_ROUTE).json() == {"state": "locked", "retry_after": None}
 
 
-def test_wallet_recovery_completes_under_the_lock_and_keeps_the_count(
+def test_wallet_recovery_completes_under_the_lock_and_clears_it(
     pearl: t.Tuple[_Pearl, TestClient],
 ) -> None:
-    """Completing wallet recovery replaces the password under the limiter's lock, and leaves the lock in place."""
+    """Completing wallet recovery replaces the password under the limiter's lock, then clears the count and the lock."""
     app, client = pearl
     _fail_after_each_wait(app, client, PasswordLimiter.LOCK_AFTER)
     app.operate.password = None
@@ -294,7 +294,7 @@ def test_wallet_recovery_completes_under_the_lock_and_keeps_the_count(
 
     assert response.status_code == HTTPStatus.OK
     assert under_the_limiter_lock == [True]
-    assert client.get(STATUS_ROUTE).json() == {"state": "locked", "retry_after": None}
+    assert client.get(STATUS_ROUTE).json() == {"state": "open", "retry_after": None}
 
 
 def test_update_password_with_wrong_old_password_answers_as_before(
