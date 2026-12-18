@@ -2,6 +2,18 @@
   "version": 1,
   "held": [
     {
+      "kind": "password",
+      "value": "able-Xy9#pass"
+    },
+    {
+      "kind": "env:FAKE_EDGE",
+      "value": "ocean tiger 77"
+    },
+    {
+      "kind": "env:ocean",
+      "value": "abc"
+    },
+    {
       "kind": "env:FAKE_LONG",
       "value": "fake-long-value-0001"
     },
@@ -370,6 +382,26 @@
       "name": "decimal under a token name redacted",
       "input": "token=4.2",
       "expected": "token=[REDACTED:token]"
+    },
+    {
+      "name": "held value whose last word starts a seed phrase redacted whole",
+      "input": "able-Xy9#pass legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "held value whose first word ends a seed phrase redacted whole",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank yellow able-Xy9#pass",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "held value whose words complete a seed phrase redacted whole",
+      "input": "legal winner thank year wave sausage worth useful legal winner ocean tiger 77",
+      "expected": "[REDACTED:seed_phrase]"
+    },
+    {
+      "name": "seed phrase ending in a short held value's name takes the value",
+      "input": "legal winner thank year wave sausage worth useful legal winner thank ocean=abc",
+      "expected": "[REDACTED:seed_phrase]"
     }
   ]
 }

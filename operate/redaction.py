@@ -166,6 +166,18 @@ class HeldValueRegistry:
             )
         return rules
 
+    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
+        """Where in ``text`` a held value would be replaced, with the name before it for a short value."""
+        with self._lock:
+            rules = self._ordered
+        found = []
+        for pattern, replacement in rules:
+            for match in pattern.finditer(text):
+                if replacement(match) == match.group(0):
+                    continue
+                found.append(match.span())
+        return found
+
     def redact(self, text: str) -> str:
         """Replace every held value in ``text`` with its marker."""
         with self._lock:
@@ -183,8 +195,32 @@ def register_held_value(value: str, kind: str, name: t.Optional[str] = None) -> 
     _REGISTRY.register(value, kind, name)
 
 
-def _redact_seed_phrases(text: str) -> str:
-    """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic."""
+def _widen(
+    spans: t.List[t.Tuple[int, int]], held: t.Sequence[t.Tuple[int, int]]
+) -> t.List[t.Tuple[int, int]]:
+    """Grow each span over every held value it touches, then merge spans that overlap."""
+    widened = []
+    for start, end in spans:
+        grown = True
+        while grown:
+            grown = False
+            for held_start, held_end in held:
+                touches = held_start < end and held_end > start
+                if touches and (held_start < start or held_end > end):
+                    start, end = min(start, held_start), max(end, held_end)
+                    grown = True
+        widened.append((start, end))
+    merged: t.List[t.Tuple[int, int]] = []
+    for start, end in sorted(widened):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _redact_seed_phrases(text: str, held: t.Sequence[t.Tuple[int, int]] = ()) -> str:
+    """Replace every run of whitespace-separated BIP-39 words at least as long as the shortest mnemonic, with any held value it touches."""
     spans: t.List[t.Tuple[int, int]] = []
     run: t.List[t.Match[str]] = []
 
@@ -202,7 +238,7 @@ def _redact_seed_phrases(text: str) -> str:
         run.append(word)
     close_run()
 
-    for start, end in reversed(spans):
+    for start, end in reversed(_widen(spans, held)):
         text = f"{text[:start]}{_marker(SEED_PHRASE_KIND)}{text[end:]}"
     return text
 
@@ -235,7 +271,7 @@ def _replace_secret_value(match: t.Match[str]) -> str:
 def redact(text: str) -> str:
     """Apply every redaction rule to ``text``, in order."""
     # Order: see CLAUDE.md *Redaction*.
-    text = _redact_seed_phrases(text)
+    text = _redact_seed_phrases(text, _REGISTRY.spans(text))
     text = _REGISTRY.redact(text)
     text = _redact_private_keys(text)
     return _redact_tokens(text)

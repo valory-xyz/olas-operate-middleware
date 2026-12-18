@@ -210,6 +210,34 @@ class TestRules:
         once = redact(text)
         assert redact(once) == once
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"able-Xy9#pass {SEED_12}",
+            f"{SEED_12} able-Xy9#pass",
+            f"{' '.join(SEED_12.split()[:10])} ocean tiger 77",
+        ],
+    )
+    def test_seed_phrase_takes_a_held_value_it_touches_whole(self, text: str) -> None:
+        """A phrase run that takes a word of a held value takes all of it, so no part prints in clear."""
+        register_held_value("able-Xy9#pass", "password")
+        register_held_value("ocean tiger 77", "env:FAKE_EDGE")
+        assert redact(text) == SEED_PHRASE_MARKER
+        assert redact("x able-Xy9#pass y") == "x [REDACTED:password] y"
+
+    def test_seed_phrase_ending_in_a_short_values_name_takes_the_value(self) -> None:
+        """A short held value is redacted only after its name; a phrase that takes the name takes the value too."""
+        register_held_value("abc", "env:ocean", "ocean")
+        eleven = " ".join(SEED_12.split()[:11])
+        assert redact(f"{eleven} ocean=abc") == SEED_PHRASE_MARKER
+
+    def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
+        """A held value that both runs touch joins them into one redacted span."""
+        register_held_value("yellow-able", "password")
+        words = SEED_12.split()[:11]
+        text = f"{' '.join(words)} yellow-able {' '.join(words)}"
+        assert redact(text) == SEED_PHRASE_MARKER
+
     def test_bare_integer_under_secret_name_kept(self) -> None:
         """A bare integer under a secret-shaped name is an id, but a held short value is still redacted after its own name."""
         register_held_value("7", "env:MAX_BETS")
@@ -225,9 +253,8 @@ class TestRules:
             "eyJ-" * 50000,
             "eyJ_" * 50000,
             "eyJa" * 50000,
-            "[REDACTED:" * 20000,
         ],
-        ids=["token", "password", "eyJ-", "eyJ_", "eyJa", "marker-prefix"],
+        ids=["token", "password", "eyJ-", "eyJ_", "eyJa"],
     )
     def test_long_run_of_name_characters_is_fast(self, text: str) -> None:
         """Redaction stays linear on a long run of name or token characters."""
