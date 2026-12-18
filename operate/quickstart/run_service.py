@@ -70,7 +70,7 @@ from operate.quickstart.utils import (
     print_title,
     wei_to_token,
 )
-from operate.redaction import ENV_KIND_PREFIX, register_held_value
+from operate.redaction import env_kind, register_held_value
 from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
@@ -477,7 +477,7 @@ def configure_local_config(  # pragma: no cover
             )
             register_held_value(
                 template["env_variables"][env_var_name]["value"],
-                f"{ENV_KIND_PREFIX}{env_var_name}",
+                env_kind(env_var_name),
             )
 
         # TODO: Handle it in a more generic way

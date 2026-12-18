@@ -705,13 +705,22 @@ class TestGetService:
                 "agent_release": {"repository": {"version": "1.0.0"}},
             }
         ]
+        template["env_variables"] = {
+            "API_KEY": {"provision_type": "user", "value": "fake-new-0001"}
+        }
         manager.load.return_value = mock_service
-        mock_service.env_variables = {}
+        mock_service.env_variables = {
+            "API_KEY": {"provision_type": "user", "value": "fake-old-0001"}
+        }
+        held_at_call: t.List[str] = []
+        mock_service.register_user_env_values.side_effect = lambda: held_at_call.append(
+            mock_service.env_variables["API_KEY"]["value"]
+        )
 
         get_service(manager, template)
 
         manager.load.assert_called_once_with(service_config_id="svc-001")
-        mock_service.register_user_env_values.assert_called_once_with()
+        assert held_at_call == ["fake-new-0001"]
         assert mock_service.mock_calls.index(
             call.register_user_env_values()
         ) < mock_service.mock_calls.index(call.store())

@@ -211,7 +211,7 @@ class TestRules:
         assert redact(once) == once
 
     def test_bare_integer_under_secret_name_kept(self) -> None:
-        """A bare integer under a secret-shaped name is an id, not a secret; a quoted one or a held short value is still redacted."""
+        """A bare integer under a secret-shaped name is an id, but a held short value is still redacted after its own name."""
         register_held_value("7", "env:MAX_BETS")
         assert redact("chain_data.token=42") == "chain_data.token=42"
         assert redact('{"token": "42"}') == f'{{"token": "{TOKEN_MARKER}"}}'

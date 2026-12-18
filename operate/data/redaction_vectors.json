@@ -360,6 +360,16 @@
       "name": "quoted integer under a token name redacted",
       "input": "{\"token\": \"42\"}",
       "expected": "{\"token\": \"[REDACTED:token]\"}"
+    },
+    {
+      "name": "value starting with digits under a secret name redacted",
+      "input": "password=123abc",
+      "expected": "password=[REDACTED:token]"
+    },
+    {
+      "name": "decimal under a token name redacted",
+      "input": "token=4.2",
+      "expected": "token=[REDACTED:token]"
     }
   ]
 }

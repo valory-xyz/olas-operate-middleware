@@ -52,7 +52,6 @@ _SPACE = rf"[{_SPACE_CHARS}]"
 _HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
 _ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
-#: A word, or a marker a held value left, which stands in for its word inside a phrase.
 _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
 _LABELLED_KEY = re.compile(
@@ -76,6 +75,11 @@ _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str]]
 _SECRET_NAME = (
     rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
 )
+
+
+def env_kind(name: str) -> str:
+    """The held-value kind of the user env variable ``name``."""
+    return f"{ENV_KIND_PREFIX}{name}"
 
 
 def _marker(kind: str) -> str:
@@ -222,7 +226,7 @@ def _redact_tokens(text: str) -> str:
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
-    """A bare integer under a secret-shaped name is an id (``chain_data.token=42``), not a secret."""
+    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
     if _BARE_INTEGER.fullmatch(match.group("bare") or ""):
         return match.group(0)
     return _replace_named_value(match, _marker(TOKEN_KIND))
@@ -230,7 +234,7 @@ def _replace_secret_value(match: t.Match[str]) -> str:
 
 def redact(text: str) -> str:
     """Apply every redaction rule to ``text``, in order."""
-    # Seed phrases first: a held value's marker would otherwise split a phrase it is a word of.
+    # Order: see CLAUDE.md *Redaction*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
     text = _redact_private_keys(text)
