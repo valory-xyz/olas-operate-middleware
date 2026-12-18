@@ -227,6 +227,15 @@ def _staking_menu_program_ids(home_chain: Chain, template_name: str) -> t.List[s
     )
 
 
+def set_user_env_value(
+    template: ServiceTemplate, env_var_name: str, value: t.Any
+) -> None:
+    """Store a user-provided env value in ``template`` as text, and hold it so it is redacted."""
+    text = str(value)
+    template["env_variables"][env_var_name]["value"] = text
+    register_held_value(text, env_kind(env_var_name))
+
+
 def configure_local_config(  # pragma: no cover
     template: ServiceTemplate, operate: "OperateApp"
 ) -> QuickstartConfig:
@@ -472,12 +481,8 @@ def configure_local_config(  # pragma: no cover
 
                 print()
 
-            template["env_variables"][env_var_name]["value"] = str(
-                config.user_provided_args[env_var_name]
-            )
-            register_held_value(
-                template["env_variables"][env_var_name]["value"],
-                env_kind(env_var_name),
+            set_user_env_value(
+                template, env_var_name, config.user_provided_args[env_var_name]
             )
 
         # TODO: Handle it in a more generic way

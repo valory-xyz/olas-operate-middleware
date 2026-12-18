@@ -59,6 +59,7 @@ from operate.quickstart.run_service import (
     get_service,
     load_local_config,
     run_service,
+    set_user_env_value,
 )
 from operate.quickstart.stop_service import stop_service
 from operate.quickstart.terminate_on_chain_service import terminate_service
@@ -70,6 +71,7 @@ from operate.quickstart.utils import (
     wei_to_token,
     wei_to_unit,
 )
+from operate.redaction import redact
 from operate.services.protocol import StakingState
 
 # ============================================================
@@ -593,6 +595,20 @@ class TestAskPasswordIfNeeded:
         ask_password_if_needed(operate)
 
         assert operate.password == "rightpass"  # nosec B105
+
+
+@pytest.mark.usefixtures("fresh_redaction_registry")
+class TestSetUserEnvValue:
+    """Tests for set_user_env_value."""
+
+    def test_stores_text_and_holds_it(self) -> None:
+        """The value is stored as text and redacted wherever it is logged after."""
+        template: Dict[str, Any] = {"env_variables": {"API_KEY": {"value": None}}}
+
+        set_user_env_value(template, "API_KEY", "fake-quick-0001")  # type: ignore[arg-type]
+
+        assert template["env_variables"]["API_KEY"]["value"] == "fake-quick-0001"
+        assert redact("key fake-quick-0001") == "key [REDACTED:env:API_KEY]"
 
 
 class TestGetService:

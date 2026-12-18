@@ -424,38 +424,6 @@ class TestBridgeManagerGetUpdatedBundle:
         assert result.id != existing_bundle.id
         assert result.requests_params == new_params
 
-    def test_bridge_bundle_params_case_insensitive(self, tmp_path: Path) -> None:
-        """Params differing from the stored bundle's only in address case reuse the bundle."""
-        manager = _make_bridge_manager(tmp_path)
-
-        def params(address: str, token: str) -> t.List[t.Dict]:
-            return [
-                {
-                    "from": {"chain": "gnosis", "address": address, "token": token},
-                    "to": {
-                        "chain": "base",
-                        "address": address,
-                        "token": token,
-                        "amount": 999,
-                    },
-                }
-            ]
-
-        stored = params("0xABCDEF" + "a" * 34, "0xC0FFEE" + "b" * 34)
-        existing_bundle = _make_real_bundle(requests_params=stored)
-        manager.data.last_requested_bundle = existing_bundle
-
-        with (
-            patch.object(manager, "quote_bundle"),
-            patch.object(manager, "_store_data"),
-        ):
-            result = manager._get_updated_bundle(  # pylint: disable=protected-access
-                params("0xabcdef" + "a" * 34, "0xc0ffee" + "b" * 34),
-                force_update=False,
-            )
-
-        assert result is existing_bundle
-
 
 # ---------------------------------------------------------------------------
 # TestBridgeManagerRaiseIfInvalid

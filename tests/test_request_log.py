@@ -91,6 +91,19 @@ class TestRequestSummary:
         assert "sc-1234" not in line
         assert "fake-body-0001" not in caplog.text
 
+    def test_request_line_duration_in_milliseconds(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The line gives the time from the request's start to its response, in milliseconds."""
+        with (
+            patch("operate.operate_http.request_log.time") as clock,
+            caplog.at_level(logging.INFO),
+        ):
+            clock.monotonic.side_effect = [10.0, 10.25]
+            client.post("/items/sc-1234", json={})
+        (line,) = self._lines(caplog)
+        assert line == "POST /items/{item_id} 200 250ms"
+
     def test_no_line_for_successful_get(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:

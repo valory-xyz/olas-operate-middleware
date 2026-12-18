@@ -343,7 +343,7 @@ class BridgeManager:
         if not bundle:
             self.logger.info("[BRIDGE MANAGER] No last bundle.")
             create_new_bundle = True
-        elif DeepDiff(requests_params, bundle.requests_params, ignore_string_case=True):
+        elif DeepDiff(requests_params, bundle.requests_params):
             self.logger.info("[BRIDGE MANAGER] Different requests params.")
             create_new_bundle = True
         elif force_update:

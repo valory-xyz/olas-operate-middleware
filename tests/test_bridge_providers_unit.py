@@ -2878,8 +2878,6 @@ class TestOptimismContractAdaptorCoverage:
 
     def test_native_bridge_l1_token_case_insensitive(self) -> None:
         """can_handle_request() accepts an l1_token that differs from from_token only in case."""
-        from web3 import Web3  # pylint: disable=import-outside-toplevel
-
         adaptor = _make_optimism_adaptor()
         adaptor._optimism_mintable_erc20_contract = MagicMock()  # type: ignore[assignment]
         from_addr = Web3.to_checksum_address("0x" + "d" * 40)

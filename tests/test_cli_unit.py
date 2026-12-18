@@ -2906,6 +2906,22 @@ class TestCliCommands:
         mock_server.run.assert_called_once()
         assert mock_config_cls.call_args.kwargs["access_log"] is False
 
+    def test_command_group_installs_redaction_before_first_log(self) -> None:
+        """The command group installs redaction before its first log line."""
+        calls: list = []
+        with (
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch(
+                "operate.cli.logger.info", side_effect=lambda *_: calls.append("log")
+            ),
+        ):
+            cli._operate()  # pylint: disable=protected-access
+
+        assert calls == ["install", "log"]
+
     def test_daemon_runs_after_group_installs_redaction(self) -> None:
         """Dispatching `operate daemon` installs redaction before the launch token is read."""
         calls: list = []
