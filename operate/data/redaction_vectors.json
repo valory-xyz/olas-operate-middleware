@@ -168,6 +168,21 @@
       "expected": "Authorization: Bearer [REDACTED:token]"
     },
     {
+      "name": "non-ASCII letter after a secret name kept",
+      "input": "passwordſ=ſlegaltruezoo=",
+      "expected": "passwordſ=ſlegaltruezoo="
+    },
+    {
+      "name": "non-ASCII bearer value kept",
+      "input": "Bearer İ winner",
+      "expected": "Bearer İ winner"
+    },
+    {
+      "name": "secret name followed by a no-break space redacted",
+      "input": "password:\u00a0fake-pass",
+      "expected": "password:\u00a0[REDACTED:token]"
+    },
+    {
       "name": "JWT",
       "input": "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU issued",
       "expected": "session [REDACTED:token] issued"

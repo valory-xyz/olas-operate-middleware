@@ -44,6 +44,11 @@ _BIP39_WORDS = frozenset(get_wordlist("english"))
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
+# Unicode `\s`, spelled out for the re.ASCII patterns: ASCII only in case folding and `\b`, as the app's redactor is.
+_SPACE_CHARS = (
+    r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+_SPACE = rf"[{_SPACE_CHARS}]"
 _HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
 _ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
@@ -52,14 +57,16 @@ _RUN_TOKEN = re.compile(rf"{re.escape(_MARKER_PREFIX)}[^\]\s]*\]|{_WORD.pattern}
 _GAP = re.compile(r"\s+")
 _LABELLED_KEY = re.compile(
     r"(?P<label>"
-    rf"(?<![{_NAME_CHARS}])private_?key[\"']?\s*[:=]\s*[\"']?"
-    rf"|(?<![{_NAME_CHARS}])key\s*=\s*[\"']?"
-    r"|[\"']key[\"']\s*:\s*[\"']?"
+    rf"(?<![{_NAME_CHARS}])private_?key[\"']?{_SPACE}*[:=]{_SPACE}*[\"']?"
+    rf"|(?<![{_NAME_CHARS}])key{_SPACE}*={_SPACE}*[\"']?"
+    rf"|[\"']key[\"']{_SPACE}*:{_SPACE}*[\"']?"
     rf"){_HEX64}",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
-_BEARER = re.compile(r"(?P<label>\bBearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+_BEARER = re.compile(
+    rf"(?P<label>\bBearer{_SPACE}+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE | re.ASCII
+)
 # Starts only at the start of a run: a `\b` start backtracks quadratically on `eyJ-eyJ-…`.
 _JWT = re.compile(
     r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
@@ -81,14 +88,14 @@ UNPARSEABLE = _marker("unparseable")
 def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
     return re.compile(
-        rf"(?P<label>(?<![{_NAME_CHARS}])(?P<q1>[\"']?){name}(?P=q1)\s*[:=]\s*)"
+        rf"(?P<label>(?<![{_NAME_CHARS}])(?P<q1>[\"']?){name}(?P=q1){_SPACE}*[:=]{_SPACE}*)"
         r"(?:(?P<q2>[\"'])(?P<quoted>[^\"'\n]*)(?P=q2)"
-        r"|(?P<bare>[^\s\"',;&(){}\[\]]+))",
+        rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
         flags,
     )
 
 
-_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE)
+_SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE | re.ASCII)
 
 
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
