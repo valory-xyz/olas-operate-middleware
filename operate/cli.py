@@ -2998,7 +2998,13 @@ def qs_start(
         str, params.String(help="Run in attended/unattended mode (default: true")
     ] = "true",
     build_only: Annotated[
-        bool, params.Boolean(help="Only build the service without running it")
+        bool,
+        params.Boolean(
+            help=(
+                "Only build the service without running it; a host build can "
+                "then be started only by the middleware"
+            )
+        ),
     ] = False,
     skip_dependency_check: Annotated[
         bool,

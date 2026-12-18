@@ -2833,7 +2833,7 @@ class ServiceManager:
         :param chain: Chain to set runtime parameters on the deployment (home_chain if not provided).
         :param use_docker: Use a Docker Compose deployment (True) or Host deployment (False).
         :param use_kubernetes: Use Kubernetes for deployment
-        :param build_only: Only build the deployment without starting it
+        :param build_only: Only build the deployment without starting it; a host build's key copy is encrypted with a secret that is not kept, so only a later deploy, which rebuilds, can start it
         :return: Deployment instance
         """
         service = self.load(service_config_id=service_config_id)
