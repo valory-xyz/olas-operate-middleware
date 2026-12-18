@@ -876,13 +876,11 @@ class TestFilterAndStreams:
         raw_stderr = MagicMock()
         raw_stderr.write.side_effect = [BlockingIOError, None]
         error = RuntimeError("bad text")
+        # pylint: disable-next=protected-access
+        report_failure = redaction._report_redaction_failure
         with patch.object(sys, "__stderr__", raw_stderr):
-            redaction._report_redaction_failure(  # pylint: disable=protected-access
-                error
-            )
-            redaction._report_redaction_failure(  # pylint: disable=protected-access
-                error
-            )
+            report_failure(error)
+            report_failure(error)
         assert raw_stderr.write.call_count == 2
 
     def test_failure_with_no_traceback_reported_at_an_unknown_place(self) -> None:
