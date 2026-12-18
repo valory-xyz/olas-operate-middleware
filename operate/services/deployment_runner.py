@@ -346,7 +346,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         )
         p = multiprocessing.Process(
             target=self.__class__._call_aea_command,  # pylint: disable=protected-access
-            args=(cwd, args),
+            args=(cwd, args, without_account_password(os.environ)),
         )
         p.start()
         p.join()
@@ -356,9 +356,13 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             )
 
     @staticmethod
-    def _call_aea_command(cwd: str | Path, args: List[str]) -> None:  # pragma: no cover
+    def _call_aea_command(  # pragma: no cover
+        cwd: str | Path, args: List[str], env: Dict[str, str]
+    ) -> None:
         import os  # pylint: disable=redefined-outer-name,reimported,import-outside-toplevel
 
+        os.environ.clear()
+        os.environ.update(env)
         os.chdir(cwd)
         # pylint: disable-next=import-outside-toplevel
         from aea.cli.core import cli as call_aea
@@ -378,6 +382,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         result = subprocess.run(  # pylint: disable=subprocess-run-check # nosec
             args=args,
             cwd=cwd,
+            env=without_account_password(os.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )

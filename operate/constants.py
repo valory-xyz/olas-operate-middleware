@@ -55,7 +55,7 @@ SETTINGS_JSON = "settings.json"
 OPERATE_USER_PASSWORD_ENV_VAR = "OPERATE_USER_PASSWORD"  # nosec B105
 OPERATE_PASSWORD_ENV_VAR = "OPERATE_PASSWORD"  # nosec B105
 OLD_OPERATE_PASSWORD_ENV_VAR = "OLD_OPERATE_PASSWORD"  # nosec B105
-# Dropped from the environment of the agent, its checks and tendermint.
+# Dropped from the environment of the agent, its build, checks and installs, and tendermint.
 ACCOUNT_PASSWORD_ENV_VARS = (
     OPERATE_USER_PASSWORD_ENV_VAR,
     OPERATE_PASSWORD_ENV_VAR,

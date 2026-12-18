@@ -34,7 +34,7 @@ from aea_ledger_ethereum.ethereum import EthereumCrypto
 from autonomy.constants import DEFAULT_KEYS_FILE
 
 from operate.cli import OperateApp
-from operate.constants import ACCOUNT_PASSWORD_ENV_VARS, DEPLOYMENT_DIR, OPERATE
+from operate.constants import DEPLOYMENT_DIR, OPERATE
 from operate.operate_types import DeployedNodes, DeploymentStatus
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
@@ -44,11 +44,11 @@ from operate.services.deployment_runner import (
     agent_runner_help,
 )
 from operate.services.manage import ServiceManager
+from operate.services.prestart_check import run_prestart_check
 from operate.services.service import (
     Deployment,
     HostDeploymentGenerator,
     SERVICE_CONFIG_PREFIX,
-    agent_environment,
     key_copy_paths,
     remove_key_copies,
 )
@@ -272,8 +272,7 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
     work_dir = tmp_path / "service" / DEPLOYMENT_DIR
     _write_key_copy(operate, work_dir, KEY_SECRET)
     (work_dir / "tendermint.json").write_text("{}", encoding="utf-8")
-    for name in ACCOUNT_PASSWORD_ENV_VARS:
-        monkeypatch.setenv(name, ACCOUNT_PASSWORD)
+    _set_account_password_variables(monkeypatch)
     runner = runner_class(work_dir, is_aea=False)
     envs: t.List[t.Dict[str, str]] = []
 
@@ -300,18 +299,53 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
 
     assert len(envs) == 2
     for env in envs:
-        assert not set(ACCOUNT_PASSWORD_VARIABLES) & env.keys()
-        assert ACCOUNT_PASSWORD not in env.values()
+        _assert_no_account_password(env)
 
 
-def test_agent_help_and_checks_never_inherit_account_password_variables(
+def _set_account_password_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ACCOUNT_PASSWORD_VARIABLES:
+        monkeypatch.setenv(name, ACCOUNT_PASSWORD)
+
+
+def _assert_no_account_password(env: t.Mapping[str, str]) -> None:
+    assert not set(ACCOUNT_PASSWORD_VARIABLES) & env.keys()
+    assert ACCOUNT_PASSWORD not in env.values()
+
+
+def test_agent_setup_installs_and_aea_commands_never_inherit_account_password_variables(
+    operate: OperateApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pip and agent dependency installs and every aea setup command run without the account password variables."""
+    work_dir = tmp_path / "service" / DEPLOYMENT_DIR
+    _write_key_copy(operate, work_dir, KEY_SECRET)
+    _set_account_password_variables(monkeypatch)
+    runner = HostPythonHostDeploymentRunner(work_dir, is_aea=True)
+
+    with (
+        patch(
+            "operate.services.deployment_runner.subprocess.run",
+            return_value=MagicMock(returncode=0),
+        ) as run,
+        patch("operate.services.deployment_runner.multiprocessing") as mp,
+        patch("operate.services.deployment_runner.venv_cli"),
+        patch.object(runner, "prepare_agent_sources"),
+    ):
+        mp.Process.return_value.exitcode = 0
+        runner._setup_agent(key_secret=KEY_SECRET)
+
+    install_envs = [call.kwargs["env"] for call in run.call_args_list]
+    aea_envs = [call.kwargs["args"][2] for call in mp.Process.call_args_list]
+    assert len(install_envs) == 2  # pip install, <runner> install
+    assert len(aea_envs) == 4  # init, add-key twice, issue-certificates
+    for env in [*install_envs, *aea_envs]:
+        _assert_no_account_password(env)
+
+
+def test_agent_help_never_inherits_account_password_variables(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The agent's --help probe and the environment its build and prestart check use carry no account password variable."""
-    for name in ACCOUNT_PASSWORD_ENV_VARS:
-        monkeypatch.setenv(name, ACCOUNT_PASSWORD)
-    service = MagicMock()
-    service.env_variables_as_environment.return_value = {"SERVICE_VAR": "1"}
+    """The agent's --help probe runs without the account password variables."""
+    _set_account_password_variables(monkeypatch)
 
     with patch(
         "operate.services.deployment_runner.subprocess.run",
@@ -319,9 +353,64 @@ def test_agent_help_and_checks_never_inherit_account_password_variables(
     ) as run:
         agent_runner_help(str(tmp_path / "missing_runner"), timeout=1)
 
-    for env in (run.call_args.kwargs["env"], agent_environment(service, os.environ)):
-        assert not set(ACCOUNT_PASSWORD_VARIABLES) & env.keys()
-        assert ACCOUNT_PASSWORD not in env.values()
+    _assert_no_account_password(run.call_args.kwargs["env"])
+
+
+def test_prestart_check_never_inherits_account_password_variables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The prestart check runs without the account password variables."""
+    _set_account_password_variables(monkeypatch)
+    service = MagicMock(path=tmp_path, agent_release={"is_aea": False})
+    service.env_variables_as_environment.return_value = {"SERVICE_VAR": "1"}
+
+    with (
+        patch(
+            "operate.services.prestart_check.get_agent_runner_path",
+            return_value="/fake/runner",
+        ),
+        patch(
+            "operate.services.prestart_check.agent_runner_help",
+            return_value=MagicMock(returncode=0, stdout=b"prestart-check"),
+        ),
+        patch(
+            "operate.services.prestart_check.subprocess.run",
+            return_value=MagicMock(returncode=0, stdout=b"{}", stderr=b""),
+        ) as run,
+    ):
+        run_prestart_check(service)
+
+    env = run.call_args.kwargs["env"]
+    _assert_no_account_password(env)
+    assert env["SERVICE_VAR"] == "1"
+
+
+def test_host_build_never_inherits_account_password_variables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The host build's child process gets no account password variable."""
+    _set_account_password_variables(monkeypatch)
+    deployment = Deployment.new(path=tmp_path)
+    service = MagicMock(
+        path=tmp_path, agent_release={"is_aea": False}, env_variables={}
+    )
+    service.agent_addresses = []
+    service.env_variables_as_environment.return_value = {"SERVICE_VAR": "1"}
+
+    with (
+        patch("operate.services.service.Service.load", return_value=service),
+        patch(
+            "operate.services.service.create_ssl_certificate",
+            return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
+        ),
+        patch.object(deployment, "_clear_host_build", return_value=True),
+        patch.object(deployment, "_build_host_in_child_process") as build_in_child,
+    ):
+        deployment.build(keys_manager=MagicMock(), key_secret=KEY_SECRET)
+
+    env = build_in_child.call_args.kwargs["env"]
+    _assert_no_account_password(env)
+    assert env["SERVICE_VAR"] == "1"
 
 
 def _planted_key_copies(path: Path) -> t.Tuple[Path, Path, Path]:
