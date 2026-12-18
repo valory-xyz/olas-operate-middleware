@@ -253,20 +253,6 @@ class TestRules:
         """Bearer tokens, JWTs and values under secret names are redacted."""
         assert redact(text) == expected
 
-    @pytest.mark.parametrize(
-        ("text", "expected"),
-        [
-            ("passwordſ=ſlegaltruezoo=", "passwordſ=ſlegaltruezoo="),
-            ("Bearer İ winner", "Bearer İ winner"),
-            ("PASSWORDſ:fake-pass", "PASSWORDſ:fake-pass"),
-            ("password:\u00a0fake-pass", f"password:\u00a0{TOKEN_MARKER}"),
-            ("Bearer\u00a0fake.bearer-01", f"Bearer\u00a0{TOKEN_MARKER}"),
-        ],
-    )
-    def test_names_and_tokens_ascii_only(self, text: str, expected: str) -> None:
-        """Names and token values match ASCII letters only, as the app's redactor does; Unicode spaces still separate."""
-        assert redact(text) == expected
-
     @pytest.mark.parametrize("value", ["", None, 42])
     def test_empty_or_non_text_value_not_held(self, value: t.Any) -> None:
         """Registering an empty or non-text value holds nothing and does not raise."""

@@ -183,6 +183,36 @@
       "expected": "password:\u00a0[REDACTED:token]"
     },
     {
+      "name": "upper-case secret name with a non-ASCII letter kept",
+      "input": "PASSWORDſ:fake-pass",
+      "expected": "PASSWORDſ:fake-pass"
+    },
+    {
+      "name": "no-break space ends a bare secret value",
+      "input": "password=fake\u00a0rest",
+      "expected": "password=[REDACTED:token]\u00a0rest"
+    },
+    {
+      "name": "bearer token after a no-break space",
+      "input": "Bearer\u00a0fake.bearer-01",
+      "expected": "Bearer\u00a0[REDACTED:token]"
+    },
+    {
+      "name": "bearer token right after a non-ASCII letter",
+      "input": "éBearer fake.bearer-01",
+      "expected": "éBearer [REDACTED:token]"
+    },
+    {
+      "name": "labelled private key after a no-break space",
+      "input": "private_key:\u00a0fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe",
+      "expected": "private_key:\u00a0[REDACTED:private_key]"
+    },
+    {
+      "name": "key label with a Kelvin sign kept",
+      "input": "Key=fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe",
+      "expected": "Key=fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe"
+    },
+    {
       "name": "JWT",
       "input": "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU issued",
       "expected": "session [REDACTED:token] issued"

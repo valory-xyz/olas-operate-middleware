@@ -44,7 +44,7 @@ _BIP39_WORDS = frozenset(get_wordlist("english"))
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
-# Unicode `\s`, spelled out for the re.ASCII patterns: ASCII only in case folding and `\b`, as the app's redactor is.
+# Unicode `\s` for the re.ASCII patterns; see CLAUDE.md *Redaction*.
 _SPACE_CHARS = (
     r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 )
