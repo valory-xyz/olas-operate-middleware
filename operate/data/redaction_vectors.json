@@ -383,7 +383,7 @@
       "expected": "password=[REDACTED:token]"
     },
     {
-      "name": "bare integer under a secret-shaped name kept",
+      "name": "bare integer under a token name kept",
       "input": "chain_data.token=42",
       "expected": "chain_data.token=42"
     },
@@ -491,6 +491,16 @@
       "name": "short held value glued to a held value after it",
       "input": "FAKE_SHORT=abchunter2pw",
       "expected": "FAKE_SHORT=[REDACTED:env:FAKE_SHORT][REDACTED:password]"
+    },
+    {
+      "name": "bare integer under an upper-case token name kept",
+      "input": "TOKEN_ID=7",
+      "expected": "TOKEN_ID=7"
+    },
+    {
+      "name": "bare integer in JSON under a capitalised token name kept",
+      "input": "{\"Token\": 42}",
+      "expected": "{\"Token\": 42}"
     }
   ]
 }
