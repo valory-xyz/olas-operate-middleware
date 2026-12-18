@@ -97,13 +97,18 @@ def _named_value_pattern(name: str, flags: int = 0) -> t.Pattern[str]:
     """``name=value``, ``name: value`` and ``"name": "value"``, value optionally quoted."""
     return re.compile(
         rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
-        r"(?:(?P<q2>[\"'])(?P<quoted>[^\"'\n]*)(?P=q2)"
+        r"(?:(?P<q2>[\"'])(?P<quoted>(?:\\.|[^\"'\\\n])*)(?P=q2)"
         rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
         flags,
     )
 
 
 _SECRET_NAMED_VALUE = _named_value_pattern(_SECRET_NAME, re.IGNORECASE | re.ASCII)
+
+
+def _json_escaped(value: str) -> str:
+    """``value`` as it reads inside a JSON string: backslashes and double quotes escaped."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
@@ -175,8 +180,10 @@ class HeldValueRegistry:
                 rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
             )
             return [(pattern, lambda _: marker, kind)]
+        escaped = _json_escaped(value)
         if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
-            return [(re.compile(re.escape(value)), lambda _: marker, kind)]
+            pattern = re.compile(f"{re.escape(escaped)}|{re.escape(value)}")
+            return [(pattern, lambda _: marker, kind)]
         name = kind[len(ENV_KIND_PREFIX) :]
         if not name:
             return []
@@ -186,7 +193,7 @@ class HeldValueRegistry:
                 after_name,
                 lambda m: (
                     _replace_named_value(m, marker)
-                    if (m.group("quoted") or m.group("bare")) == value
+                    if (m.group("quoted") or m.group("bare")) in (value, escaped)
                     else m.group(0)
                 ),
                 kind,
