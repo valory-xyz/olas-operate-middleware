@@ -696,6 +696,16 @@
       "name": "an escape before a carriage return stays inside a quoted value",
       "input": "password=\"ab\\\rcd\"",
       "expected": "password=\"[REDACTED:token]\""
+    },
+    {
+      "name": "an escape before U+2029 and an escaped quote stay inside a quoted value",
+      "input": "token=\"ab\\\u2029c\\\"def\"",
+      "expected": "token=\"[REDACTED:token]\""
+    },
+    {
+      "name": "an escape before a carriage return and an escaped quote stay inside a quoted value",
+      "input": "password=\"ab\\\rc\\\"def\"",
+      "expected": "password=\"[REDACTED:token]\""
     }
   ]
 }
