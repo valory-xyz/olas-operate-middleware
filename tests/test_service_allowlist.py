@@ -925,7 +925,10 @@ class TestApi:
         )
 
         assert response.status_code == 400
-        assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        assert response.json() == {
+            "error": "The service package and its agent release must be in the service allowlist.",
+            "error_code": "SERVICE_PACKAGE_NOT_ALLOWED",
+        }
         client.manager.create.assert_not_called()
 
     def test_create_env_refusal_names_variable(self, client: t.Any) -> None:
@@ -936,9 +939,11 @@ class TestApi:
         response = client.post("/api/v2/service", json=template)
 
         assert response.status_code == 400
-        body = response.json()
-        assert body["error_code"] == "ENV_VARIABLE_NOT_ALLOWED"
-        assert body["variable"] == "PATH"
+        assert response.json() == {
+            "error": "A service env variable is not allowed; 'variable' names it.",
+            "error_code": "ENV_VARIABLE_NOT_ALLOWED",
+            "variable": "PATH",
+        }
         client.manager.create.assert_not_called()
 
     def test_create_listed_package_is_created(self, client: t.Any) -> None:

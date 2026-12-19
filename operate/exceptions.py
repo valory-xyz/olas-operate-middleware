@@ -80,6 +80,9 @@ class ServicePackageNotAllowedError(Exception):
     """The service package, or its agent release, is not in the allowlist."""
 
     error_code: t.ClassVar[str] = "SERVICE_PACKAGE_NOT_ALLOWED"
+    public_message: t.ClassVar[str] = (
+        "The service package and its agent release must be in the service allowlist."
+    )
 
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""
@@ -90,6 +93,9 @@ class EnvVariableNotAllowedError(Exception):
     """A service env variable is not allowed: its name is forbidden, or it does not match what its package declares."""
 
     error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
+    public_message: t.ClassVar[str] = (
+        "A service env variable is not allowed; 'variable' names it."
+    )
 
     def __init__(self, variable: str, reason: str) -> None:
         """Initialize the error."""

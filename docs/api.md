@@ -77,7 +77,7 @@ The API uses appropriate HTTP status codes:
 - `409 Conflict`: Request conflicts with the current state of the resource
 - `415 Unsupported Media Type`: A write without `Content-Type: application/json`
 - `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
-- `500 Internal Server Error`: Server-side errors
+- `500 Internal Server Error`: Server-side errors. An error no route handles returns `{"error": "Internal server error. Please check the logs."}`; the detail is only logged
 
 ## General API Information
 
@@ -2340,7 +2340,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "The service package <hash> and its agent release must be a listed pair.",
+  "error": "The service package and its agent release must be in the service allowlist.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
@@ -2349,7 +2349,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "Environment variable 'NAME' is not declared by the package.",
+  "error": "A service env variable is not allowed; 'variable' names it.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }

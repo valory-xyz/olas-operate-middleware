@@ -825,7 +825,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except Exception as e:  # pylint: disable=broad-except
             logger.error(f"Error {str(e)}\n{traceback.format_exc()}")
             return JSONResponse(
-                content={"error": str(e)},
+                content={"error": "Internal server error. Please check the logs."},
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
         return response
@@ -1882,7 +1882,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
             logger.warning(f"Service request refused ({service_config_id=}): {e}")
             return JSONResponse(
-                content={"error": str(e), **e.to_error_fields()},
+                content={"error": e.public_message, **e.to_error_fields()},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
         return None
