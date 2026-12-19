@@ -2349,7 +2349,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "Environment variable 'NAME' is not allowed.",
+  "error": "A service env variable is not allowed; 'variable' names it.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }

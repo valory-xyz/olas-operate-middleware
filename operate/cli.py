@@ -1882,7 +1882,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except (ServicePackageNotAllowedError, EnvVariableNotAllowedError) as e:
             logger.warning(f"Service request refused ({service_config_id=}): {e}")
             return JSONResponse(
-                content={"error": e.public_message(), **e.to_error_fields()},
+                content={"error": e.public_message, **e.to_error_fields()},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
         return None
