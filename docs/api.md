@@ -2340,7 +2340,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "The service package <hash> and its agent release must be a listed pair.",
+  "error": "The service package and its agent release must be in the service allowlist.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
@@ -2349,7 +2349,7 @@ Returned when the service package cannot be downloaded from the IPFS registry (c
 
 ```json
 {
-  "error": "Environment variable 'NAME' is not declared by the package.",
+  "error": "Environment variable 'NAME' is not allowed.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }

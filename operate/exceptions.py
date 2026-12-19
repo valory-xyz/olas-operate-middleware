@@ -81,6 +81,10 @@ class ServicePackageNotAllowedError(Exception):
 
     error_code: t.ClassVar[str] = "SERVICE_PACKAGE_NOT_ALLOWED"
 
+    def public_message(self) -> str:
+        """Return the message an HTTP response may carry; the full one is logged."""
+        return "The service package and its agent release must be in the service allowlist."
+
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""
         return {"error_code": self.error_code}
@@ -99,6 +103,10 @@ class EnvVariableNotAllowedError(Exception):
     def __str__(self) -> str:
         """Return the message naming the variable."""
         return f"Environment variable '{self.args[0]}' {self.args[1]}."
+
+    def public_message(self) -> str:
+        """Return the message an HTTP response may carry; the full one is logged."""
+        return f"Environment variable '{self.variable}' is not allowed."
 
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""
