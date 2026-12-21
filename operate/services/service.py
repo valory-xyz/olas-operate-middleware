@@ -92,6 +92,7 @@ from operate.exceptions import (
     PackageCidMismatchError,
     PackageFilesOutsideCidError,
     PackageOutsideTargetDirError,
+    PackageServiceConfigError,
     ServicePackageDownloadError,
 )
 from operate.keys import KeysManager
@@ -1621,8 +1622,12 @@ class Service(LocalResource):
         )
         check_package = _env_check(service_template) if check_env else None
         if check_package is not None and resulting_hash == self.hash:
-            check_package(self.package_absolute_path)
-            check_package = None
+            try:
+                check_package(self.package_absolute_path)
+                check_package = None
+            except PackageServiceConfigError:
+                # The stored copy is unreadable: check the fresh download, which replaces it.
+                pass
 
         target_hash = service_template.get("hash")
         if target_hash:

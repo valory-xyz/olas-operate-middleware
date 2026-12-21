@@ -342,6 +342,43 @@ class TestServiceEnvCheck:
 
         assert Service.load(service.path).env_variables["GENAI_API_KEY"] == _var("new")
 
+    def test_unreadable_stored_package_checks_the_download(
+        self, tmp_path: Path, ipfs: t.Any
+    ) -> None:
+        """An update keeping the hash, whose stored service.yaml is unreadable, applies the rule to the fresh download that replaces it."""
+        service = _make_service(
+            tmp_path, package_path="trader_pearl", hash=TRADER_PEARL_CID
+        )
+        shutil.copytree(TRADER_PEARL, service.path / "trader_pearl")
+        (service.path / "trader_pearl" / "service.yaml").write_text("", "utf-8")
+        template: t.Dict[str, t.Any] = {"env_variables": {"UNDECLARED": _var("1")}}
+
+        with pytest.raises(EnvVariableNotAllowedError, match="UNDECLARED"):
+            service.update(template, partial_update=True)  # type: ignore[arg-type]
+        ipfs.return_value.download.assert_called_once()
+
+        template["env_variables"] = {"GENAI_API_KEY": _var("new")}
+        with patch.object(ServiceHelper, "ledger_configs", return_value={}):
+            service.update(template, partial_update=True)  # type: ignore[arg-type]
+
+        assert declared_env_names(service.path / "trader_pearl")
+
+    def test_service_applies_env_rule_by_default(self, tmp_path: Path) -> None:
+        """Service.new and Service.update without `check_env` refuse an undeclared variable."""
+        with pytest.raises(EnvVariableNotAllowedError, match="MECH_REQUEST_PRICE"):
+            Service.new(
+                agent_addresses=[],
+                service_template=_template(MECH_REQUEST_PRICE=_var("1")),  # type: ignore[arg-type]
+                storage=tmp_path,
+            )
+        service = _make_service(
+            tmp_path, package_path="trader_pearl", hash=TRADER_PEARL_CID
+        )
+        shutil.copytree(TRADER_PEARL, service.path / "trader_pearl")
+
+        with pytest.raises(EnvVariableNotAllowedError, match="UNDECLARED"):
+            service.update({"env_variables": {"UNDECLARED": _var("1")}}, partial_update=True)  # type: ignore[arg-type,typeddict-item]
+
     def test_manager_create_forwards_check_env(self, tmp_path: Path) -> None:
         """ServiceManager.create with check_env refuses an undeclared variable and leaves no service folder."""
         manager = _make_manager(tmp_path)

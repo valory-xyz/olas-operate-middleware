@@ -168,7 +168,7 @@ def _fetch_json(url: str) -> Any:
 
 
 def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
-    """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release."""
+    """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release; AgentReleaseLookupError when the lookup fails."""
     name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
     repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
     if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_TAG.fullmatch(

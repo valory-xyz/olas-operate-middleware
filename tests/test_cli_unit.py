@@ -4854,6 +4854,35 @@ class TestAgentReleaseShape:
         get.assert_not_called()
         m.service_manager.return_value.create.assert_not_called()
 
+    @pytest.mark.parametrize("method", ["post", "put"])
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
+            pytest.param(_release(name="trader/x"), id="name-slash"),
+            pytest.param(_release(name=".."), id="name-dots-only"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-multi-segment",
+            ),
+            pytest.param(_release(version=".hidden"), id="version-leading-dot"),
+            pytest.param(_release(version="v1 "), id="version-space"),
+        ],
+    )
+    def test_release_check_alone_refuses_unusable_strings(
+        self, method: str, template: dict
+    ) -> None:
+        """A release of well-formed strings reaches the release check, whose refusal it answers."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        path = "/api/v2/service" if method == "post" else "/api/v2/service/svc1"
+        with stack, patch("operate.services.agent_assets.requests.get") as get:
+            with launch_client(app) as c:
+                resp = getattr(c, method)(path, json={"hash": "bafy", **template})
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        assert resp.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        get.assert_not_called()
+
     def test_create_refuses_non_object_template(self) -> None:
         """A template that is not a JSON object is refused."""
         m = self._operate()

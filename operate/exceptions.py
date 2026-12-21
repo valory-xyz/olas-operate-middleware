@@ -53,7 +53,7 @@ class InsufficientFundsException(Exception):
 
 
 class ServicePackageDownloadError(Exception):
-    """The service package could not be downloaded from the IPFS registry."""
+    """The service package could not be downloaded from the IPFS registry, verified or read."""
 
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""

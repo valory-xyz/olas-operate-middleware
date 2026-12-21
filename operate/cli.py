@@ -1884,9 +1884,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         )
 
     def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
-        """Return the 502 response for a service package that failed to download or verify, or whose agent release lookup failed."""
+        """Return the 502 response for a service package that failed to download, verify or read, or whose agent release lookup failed."""
         logger.error(
-            f"Failed to download the service package: {e}\n{traceback.format_exc()}"
+            f"Service package failed to download, verify or read: {e}\n{traceback.format_exc()}"
         )
         return JSONResponse(
             content={
