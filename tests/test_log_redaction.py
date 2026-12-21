@@ -301,6 +301,13 @@ class TestRules:
         assert registry.spans("hunter2pw x FOO=abc") == [(0, 9), (12, 19)]
         assert registry.spans("x FOO=abc") == [(2, 9)]
 
+    def test_held_value_running_past_a_marker_end_redacted(self) -> None:
+        """Only a match wholly inside a marker is skipped; one that runs past its end is redacted."""
+        register_held_value("password] tail-0001", PASSWORD_KIND)
+        assert (
+            redact("[REDACTED:password] tail-0001") == "[REDACTED:[REDACTED:password]"
+        )
+
     def test_two_phrases_joined_by_a_held_value_become_one_marker(self) -> None:
         """A held value that both runs touch joins them into one redacted span."""
         register_held_value("yellow-able", PASSWORD_KIND)
@@ -1300,6 +1307,30 @@ class TestStreamFlushAndThreads:
                 SEED_12[29:] + "\n",
                 "got ",
                 f"got {SEED_PHRASE_MARKER}\n",
+            ),
+            (
+                "cfg client_secr",
+                "et=fakevalue1\n",
+                "cfg ",
+                f"cfg client_secret={TOKEN_MARKER}\n",
+            ),
+            (
+                "cfg auth_tok",
+                "en=fakevalue1\n",
+                "cfg ",
+                f"cfg auth_token={TOKEN_MARKER}\n",
+            ),
+            (
+                "cfg my_api_k",
+                "ey=fakevalue1\n",
+                "cfg ",
+                f"cfg my_api_key={TOKEN_MARKER}\n",
+            ),
+            (
+                "x privatek",
+                f"ey=0x{'1f' * 32}\n",
+                "x ",
+                f"x privatekey={PRIVATE_KEY_MARKER}\n",
             ),
         ],
     )
