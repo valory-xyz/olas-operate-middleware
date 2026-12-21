@@ -358,9 +358,24 @@ class TestRules:
         assert redact(f"tx sent: {TX_HASH}") == f"tx sent: {TX_HASH}"
 
     def test_address_kept(self) -> None:
-        """A wallet address is kept, also under a token name."""
-        for text in (f"Master Safe {ADDRESS}", f"staking_token={ADDRESS}"):
-            assert redact(text) == text
+        """A wallet address is kept."""
+        assert redact(f"Master Safe {ADDRESS}") == f"Master Safe {ADDRESS}"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (f"password={'9a' * 20}", f"password={TOKEN_MARKER}"),
+            (f'"api_key": "{"9a" * 20}"', f'"api_key": "{TOKEN_MARKER}"'),
+            (f"token={'9a' * 20}", f"token={TOKEN_MARKER}"),
+            (f"password={ADDRESS}", f"password={TOKEN_MARKER}"),
+            (f"staking_token={ADDRESS}", f"staking_token={TOKEN_MARKER}"),
+        ],
+    )
+    def test_40_hex_under_a_secret_name_redacted(
+        self, text: str, expected: str
+    ) -> None:
+        """A 40-hex value under a secret name is redacted, with or without 0x."""
+        assert redact(text) == expected
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -433,6 +448,11 @@ class TestRules:
         """A user env value that is an address stays visible."""
         register_held_value(ADDRESS, "env:PRIORITY_MECH_ADDRESS")
         assert redact(f"mech {ADDRESS}") == f"mech {ADDRESS}"
+
+    def test_env_value_of_40_hex_without_0x_held(self) -> None:
+        """Only a 0x-prefixed env value is taken for an address; 40 bare hex digits are held."""
+        register_held_value("9a" * 20, "env:FAKE_HEX")
+        assert redact(f"v {'9a' * 20}") == "v [REDACTED:env:FAKE_HEX]"
 
     def test_key_secret_registered(self) -> None:
         """A registered key secret is redacted as such."""

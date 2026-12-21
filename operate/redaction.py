@@ -56,7 +56,7 @@ _SPACE_CHARS = (
 )
 _SPACE = rf"[{_SPACE_CHARS}]"
 _HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
-_ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
+_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
 _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
@@ -129,7 +129,7 @@ def _json_escaped(value: str) -> str:
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
     """Replace the value of a named-value match, keeping its name and quotes."""
     value = match.group("quoted") or match.group("bare")
-    if not value or _MARKER.fullmatch(value) or _ADDRESS.fullmatch(value):
+    if not value or _MARKER.fullmatch(value):
         return match.group(0)
     quote = match.group("q2") or ""
     return f"{match.group('label')}{quote}{replacement}{quote}"

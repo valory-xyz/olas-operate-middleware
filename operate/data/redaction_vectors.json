@@ -104,6 +104,10 @@
     {
       "kind": "env:FAKE_BS",
       "value": "ab\\"
+    },
+    {
+      "kind": "env:FAKE_HEX40",
+      "value": "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
     }
   ],
   "cases": [
@@ -238,9 +242,9 @@
       "expected": "Master Safe 0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb funded"
     },
     {
-      "name": "address under a token name kept",
+      "name": "address under a token name redacted",
       "input": "staking_token=0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb",
-      "expected": "staking_token=0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb"
+      "expected": "staking_token=[REDACTED:token]"
     },
     {
       "name": "bearer token",
@@ -726,6 +730,31 @@
       "name": "a quoted value running over the other quote does not hide a later secret",
       "input": "password=\"abc', \"api_key\": 'sk-live-123'",
       "expected": "password=\"[REDACTED:token]\"api_key\": '[REDACTED:token]'"
+    },
+    {
+      "name": "40 hex under password= redacted",
+      "input": "password=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a",
+      "expected": "password=[REDACTED:token]"
+    },
+    {
+      "name": "40 hex under \"api_key\": redacted",
+      "input": "{\"api_key\": \"9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a\"}",
+      "expected": "{\"api_key\": \"[REDACTED:token]\"}"
+    },
+    {
+      "name": "40 hex under token= redacted",
+      "input": "token=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a",
+      "expected": "token=[REDACTED:token]"
+    },
+    {
+      "name": "address under password= redacted",
+      "input": "password=0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a",
+      "expected": "password=[REDACTED:token]"
+    },
+    {
+      "name": "user env value of 40 hex without 0x held",
+      "input": "value 9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b set",
+      "expected": "value [REDACTED:env:FAKE_HEX40] set"
     }
   ]
 }
