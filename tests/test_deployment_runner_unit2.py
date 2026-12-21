@@ -33,6 +33,7 @@ import psutil
 import pytest
 
 from operate import constants
+from operate.redaction import redact
 from operate.services.agent_assets import AgentAssetManager
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
@@ -1856,6 +1857,22 @@ class TestPasswordStdinProbe:
                 )
                 is False
             )
+
+    @pytest.mark.usefixtures("fresh_redaction_registry")
+    def test_probe_failure_warning_keeps_its_error(self, tmp_path: Path) -> None:
+        """The error text does not follow `password:`, so redaction keeps it readable."""
+        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
+        with (
+            patch(
+                "operate.services.deployment_runner.subprocess.run",
+                side_effect=OSError("no such file"),
+            ),
+            patch.object(runner.logger, "warning") as mock_warning,
+        ):
+            runner._agent_runner_supports_password_stdin(binary="/fake/agent_runner")
+        message = mock_warning.call_args.args[0]
+        assert "(no such file)" in message
+        assert redact(message) == message
 
 
 # ---------------------------------------------------------------------------

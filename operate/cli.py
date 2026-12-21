@@ -107,6 +107,7 @@ from operate.operate_http.launch import (
     read_launch_config,
     require_token,
 )
+from operate.operate_http.request_log import RequestSummaryMiddleware
 from operate.operate_http.route_checks import (
     ACCOUNT_NOT_FOUND_ERROR,
     INVALID_PASSWORD_ERROR,
@@ -135,6 +136,7 @@ from operate.quickstart.reset_staking import reset_staking
 from operate.quickstart.run_service import run_service
 from operate.quickstart.stop_service import stop_service
 from operate.quickstart.terminate_on_chain_service import terminate_service
+from operate.redaction import PASSWORD_KIND, install_redaction, register_held_value
 from operate.services.agent_assets import AgentRelease, check_agent_release
 from operate.services.deployment_runner import (
     PortInUseError,
@@ -301,6 +303,8 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._password: t.Optional[str] = os.environ.pop(
             OPERATE_USER_PASSWORD_ENV_VAR, None
         )
+        if self._password is not None:
+            register_held_value(self._password, PASSWORD_KIND)
         self._password_limiter = PasswordLimiter(load_account=lambda: self.user_account)
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,
@@ -346,6 +350,8 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
     @password.setter
     def password(self, value: t.Optional[str]) -> None:
         """Set the password."""
+        if value is not None:
+            register_held_value(value, PASSWORD_KIND)
         self._password = value
         self._keys_manager.password = value
         self._wallet_manager.password = value
@@ -809,7 +815,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
 
-    # Starlette runs the last-added middleware first: CORS, then the token, then the JSON rule.
+    # Starlette runs the last-added middleware first; the request summary is added last so it sees the final status.
     app.add_middleware(JsonWritesMiddleware)
     app.add_middleware(
         LaunchTokenMiddleware,
@@ -834,6 +840,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
         return response
+
+    app.add_middleware(
+        RequestSummaryMiddleware,
+        logger=logger,
+        hidden_paths=frozenset({kill_endpoint}),
+    )
 
     @app.get(
         kill_endpoint,
@@ -1232,8 +1244,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 },
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-
-        logger.info(f"POST /api/wallet/safe {data=}")
 
         chain = Chain(data["chain"])
         ledger_type = chain.ledger_type
@@ -2948,6 +2958,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 @group(name="operate")
 def _operate() -> None:
     """Operate - deploy autonomous services."""
+    install_redaction()
     logger.info(f"Operate version: {__version__}")  # pragma: no cover
 
 
@@ -3011,6 +3022,7 @@ def _daemon(
         "app": app,
         "host": host,
         "port": port,
+        "access_log": False,
     }
 
     # Use SSL certificates if ssl_keyfile and ssl_certfile are provided

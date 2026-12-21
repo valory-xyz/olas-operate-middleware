@@ -123,6 +123,7 @@ from operate.operate_types import (
     ServiceEnvProvisionType,
     ServiceTemplate,
 )
+from operate.redaction import register_user_env_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.deployment_runner import (
@@ -1229,7 +1230,19 @@ class Service(LocalResource):
     @classmethod
     def load(cls, path: Path) -> "Service":
         """Load a service"""
-        return super().load(path)  # type: ignore
+        service: Service = super().load(path)  # type: ignore
+        service.register_user_env_values()
+        return service
+
+    def register_user_env_values(self) -> None:
+        """Hold every user-entered env value, so it is redacted from the output."""
+        for name, attributes in self.env_variables.items():
+            value = attributes.get("value")
+            if (
+                attributes.get("provision_type") == ServiceEnvProvisionType.USER
+                and value is not None
+            ):
+                register_user_env_value(name, value)
 
     @property
     def helper(self) -> ServiceHelper:
@@ -1286,6 +1299,7 @@ class Service(LocalResource):
                 service_template=service_template,
                 check_env=check_env,
             )
+            service.register_user_env_values()
             service.store()
         except Exception:
             # deepcode ignore PT: target is storage/sc-<uuid4>
@@ -1673,6 +1687,7 @@ class Service(LocalResource):
                 self.env_variables.setdefault(var, {}).update(attrs)
         else:
             self.env_variables = service_template["env_variables"]
+        self.register_user_env_values()
 
         # chain_configs
         # TODO support remove chains for non-partial updates

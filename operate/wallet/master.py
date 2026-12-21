@@ -77,6 +77,7 @@ from operate.ledger.profiles import (
     format_asset_amount,
 )
 from operate.operate_types import Chain, EncryptedData, LedgerType
+from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.utils import create_backup, subtract_dicts
@@ -176,6 +177,7 @@ class MasterWallet(LocalResource):
         """Load crypto object."""
         if self._crypto is None:
             self._crypto = self._crypto_cls(self.path / self._key, self.password)
+            register_held_value(self._crypto.private_key, PRIVATE_KEY_KIND)
         return self._crypto
 
     @property
@@ -1036,6 +1038,7 @@ class EthereumMasterWallet(
         account = Account()
         account.enable_unaudited_hdwallet_features()
         crypto, mnemonic = account.create_with_mnemonic()
+        register_held_value(crypto.key.hex(), PRIVATE_KEY_KIND)
         encrypted_mnemonic = EncryptedData.new(
             path=eoa_mnemonic_path, password=password, plaintext_bytes=mnemonic.encode()
         )
@@ -1083,6 +1086,7 @@ class EthereumMasterWallet(
         w3 = Web3()
         w3.eth.account.enable_unaudited_hdwallet_features()
         account = w3.eth.account.from_mnemonic(mnemonic)
+        register_held_value(account.key.hex(), PRIVATE_KEY_KIND)
 
         encrypted_mnemonic = EncryptedData.new(
             path=eoa_mnemonic_path,
@@ -1238,6 +1242,7 @@ class EthereumMasterWallet(
         w3 = Web3()
         w3.eth.account.enable_unaudited_hdwallet_features()
         crypto = Web3().eth.account.from_mnemonic(mnemonic)
+        register_held_value(crypto.key.hex(), PRIVATE_KEY_KIND)
         (path).write_text(
             data=json.dumps(
                 Account.encrypt(

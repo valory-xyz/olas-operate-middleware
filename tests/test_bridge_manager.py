@@ -463,6 +463,34 @@ class TestBridgeManagerRaiseIfInvalid:
                 requests_params
             )  # pylint: disable=protected-access
 
+    def test_bridge_owner_check_case_insensitive(self, tmp_path: Path) -> None:
+        """'from' and 'to' in another letter case than the stored Signer or Safe are accepted."""
+        manager = _make_bridge_manager(tmp_path)
+        signer = "0xAbCdEf" + "1" * 34
+        safe = "0x12aB34" + "c" * 34
+        mock_wallet = MagicMock()
+        mock_wallet.address = signer
+        mock_wallet.safes = {Chain.GNOSIS: safe, Chain.BASE: safe}
+        manager.wallet_manager.load.return_value = mock_wallet
+
+        requests_params = [
+            {
+                "from": {
+                    "chain": "gnosis",
+                    "address": safe.lower(),
+                    "token": "0x" + "0" * 40,
+                },
+                "to": {
+                    "chain": "base",
+                    "address": signer.upper().replace("0X", "0x"),
+                    "token": "0x" + "0" * 40,
+                    "amount": 100,
+                },
+            }
+        ]
+
+        manager._raise_if_invalid(requests_params)  # pylint: disable=protected-access
+
     @staticmethod
     def _bridge_params(to_address: t.Optional[str]) -> t.List[t.Dict]:
         return [

@@ -37,6 +37,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import psutil
 import pytest
 from aiohttp import web
+from clea import run
 from web3 import Web3
 
 from operate import __version__, cli, constants
@@ -2906,6 +2907,72 @@ class TestCliCommands:
             )
 
         mock_server.run.assert_called_once()
+        assert mock_config_cls.call_args.kwargs["access_log"] is False
+
+    def test_command_group_installs_redaction_before_first_log(self) -> None:
+        """The command group installs redaction before its first log line."""
+        calls: list = []
+        with (
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch(
+                "operate.cli.logger.info", side_effect=lambda *_: calls.append("log")
+            ),
+        ):
+            cli._operate()  # pylint: disable=protected-access
+
+        assert calls == ["install", "log"]
+
+    def test_daemon_runs_after_group_installs_redaction(self) -> None:
+        """Dispatching `operate daemon` installs redaction before the launch token is read."""
+        calls: list = []
+
+        def read_launch(_: Any) -> Any:
+            calls.append("launch")
+            return TEST_LAUNCH_CONFIG
+
+        with (
+            patch("operate.cli.create_app"),
+            patch("operate.cli.Server"),
+            patch("operate.cli._SelectorLoopServer"),
+            patch("operate.cli.Config"),
+            patch("operate.cli.AppSingleInstance"),
+            patch("operate.cli.read_launch_config", side_effect=read_launch),
+            patch("operate.cli.detach_stdin"),
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            run(cli=cli._operate, argv=["daemon"])  # pylint: disable=protected-access
+
+        assert exit_info.value.code == 0
+        assert calls == ["install", "launch"]
+
+    def test_quickstart_installs_redaction(self) -> None:
+        """Dispatching `operate quickstart` installs redaction before the command runs."""
+        calls: list = []
+        with (
+            patch(
+                "operate.cli.install_redaction",
+                side_effect=lambda: calls.append("install"),
+            ),
+            patch("operate.cli.OperateApp"),
+            patch(
+                "operate.cli.run_service",
+                side_effect=lambda **_: calls.append("quickstart"),
+            ),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            run(
+                cli=cli._operate, argv=["quickstart", "qs.json"]
+            )  # pylint: disable=protected-access
+
+        assert exit_info.value.code == 0
+        assert calls == ["install", "quickstart"]
 
     def test_daemon_command_with_ssl(self) -> None:
         """Cover lines 1806-1814: _daemon with SSL config."""

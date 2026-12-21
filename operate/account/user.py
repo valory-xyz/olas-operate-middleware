@@ -27,6 +27,7 @@ from pathlib import Path
 import argon2
 
 from operate.constants import PASSWORD_HASHER
+from operate.redaction import PASSWORD_KIND, register_held_value
 from operate.resource import LocalResource
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ class UserAccount(LocalResource):
     @classmethod
     def new(cls, password: str, path: Path) -> "UserAccount":
         """Create a new user."""
+        register_held_value(password, PASSWORD_KIND)
         user = UserAccount(
             password_hash=argon2id(password=password),
             path=path,
@@ -96,10 +98,12 @@ class UserAccount(LocalResource):
         """Update current password."""
         if not self.is_valid(password=old_password):
             raise ValueError("Old password is not valid")
+        register_held_value(new_password, PASSWORD_KIND)
         self.password_hash = argon2id(password=new_password)
         self.store()
 
     def force_update(self, new_password: str) -> None:
         """Force update current password."""
+        register_held_value(new_password, PASSWORD_KIND)
         self.password_hash = argon2id(password=new_password)
         self.store()

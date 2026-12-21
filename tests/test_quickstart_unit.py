@@ -25,7 +25,7 @@ import typing as t
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
 import requests
@@ -59,6 +59,7 @@ from operate.quickstart.run_service import (
     get_service,
     load_local_config,
     run_service,
+    set_user_env_value,
 )
 from operate.quickstart.stop_service import stop_service
 from operate.quickstart.terminate_on_chain_service import terminate_service
@@ -71,6 +72,7 @@ from operate.quickstart.utils import (
     wei_to_token,
     wei_to_unit,
 )
+from operate.redaction import redact
 from operate.services.protocol import StakingState
 
 # ============================================================
@@ -625,6 +627,30 @@ class TestAskPasswordIfNeeded:
         assert operate.password == "rightpass"  # nosec B105
 
 
+@pytest.mark.usefixtures("fresh_redaction_registry")
+class TestSetUserEnvValue:
+    """Tests for set_user_env_value."""
+
+    def test_stores_text_and_holds_it(self) -> None:
+        """The value is stored as text and redacted wherever it is logged after."""
+        template: Dict[str, Any] = {"env_variables": {"API_KEY": {"value": None}}}
+
+        set_user_env_value(template, "API_KEY", "fake-quick-0001")  # type: ignore[arg-type]
+
+        assert template["env_variables"]["API_KEY"]["value"] == "fake-quick-0001"
+        assert redact("key fake-quick-0001") == "key [REDACTED:env:API_KEY]"
+
+    @pytest.mark.parametrize(("value", "text"), [(42, "42"), (True, "True")])
+    def test_stores_a_template_default_as_text(self, value: Any, text: str) -> None:
+        """A non-text default, such as a JSON number or bool, is stored and held as its text."""
+        template: Dict[str, Any] = {"env_variables": {"MAX_BET": {"value": None}}}
+
+        set_user_env_value(template, "MAX_BET", value)  # type: ignore[arg-type]
+
+        assert template["env_variables"]["MAX_BET"]["value"] == text
+        assert redact(f"MAX_BET={text}") == "MAX_BET=[REDACTED:env:MAX_BET]"
+
+
 class TestGetService:
     """Tests for get_service."""
 
@@ -722,6 +748,39 @@ class TestGetService:
         get_service(manager, template)
 
         assert "MY_VAR" in mock_service.env_variables
+
+    def test_loaded_service_holds_user_env_values(self) -> None:
+        """A loaded service's user env values, written back from the template, are held."""
+        template = self._make_template()
+        manager = MagicMock()
+        mock_service = MagicMock()
+        manager.json = [
+            {
+                "name": "Test Service",
+                "hash": "abc123",
+                "service_config_id": "svc-001",
+                "agent_release": {"repository": {"version": "1.0.0"}},
+            }
+        ]
+        template["env_variables"] = {
+            "API_KEY": {"provision_type": "user", "value": "fake-new-0001"}
+        }
+        manager.load.return_value = mock_service
+        mock_service.env_variables = {
+            "API_KEY": {"provision_type": "user", "value": "fake-old-0001"}
+        }
+        held_at_call: t.List[str] = []
+        mock_service.register_user_env_values.side_effect = lambda: held_at_call.append(
+            mock_service.env_variables["API_KEY"]["value"]
+        )
+
+        get_service(manager, template)
+
+        manager.load.assert_called_once_with(service_config_id="svc-001")
+        assert held_at_call == ["fake-new-0001"]
+        assert mock_service.mock_calls.index(
+            call.register_user_env_values()
+        ) < mock_service.mock_calls.index(call.store())
 
 
 class TestAskFundsFromRequirements:
