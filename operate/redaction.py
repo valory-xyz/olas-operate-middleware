@@ -50,7 +50,7 @@ _BIP39_WORDS = frozenset(get_wordlist("english"))
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
-# Unicode `\s` for the re.ASCII patterns; see CLAUDE.md *Redaction*.
+# Python's Unicode `\s`, spelled out for the re.ASCII patterns (as the JS redactor needs it).
 _SPACE_CHARS = (
     r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 )
@@ -427,7 +427,7 @@ def _redact_secret_values(text: str) -> str:
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
-    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
+    """Redact a secret-shaped name's value; a bare integer under a token name is an id, and kept."""
     is_token_name = "token" in match.group("label").lower()
     if is_token_name and _BARE_INTEGER.fullmatch(match.group("bare") or ""):
         return match.group(0)
@@ -436,7 +436,7 @@ def _replace_secret_value(match: t.Match[str]) -> str:
 
 def redact(text: str) -> str:
     """Apply every redaction rule to ``text``, in order."""
-    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
+    # Order, and why seed phrases run twice: CLAUDE.md, "Redaction (`operate/redaction.py`)".
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
     text = _redact_private_keys(text)
