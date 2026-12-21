@@ -148,6 +148,19 @@ def safe_file_operation(operation: t.Callable, *args: t.Any, **kwargs: t.Any) ->
                 time.sleep(0.1)
 
 
+def write_private_file(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` with owner-only permissions (0o600) from the moment the file exists."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            fd = -1
+            file.write(text)
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def secure_copy_private_key(src: Path, dst: Path) -> None:
     """
     Securely copy a private key file with strict permissions (0o600).
@@ -199,6 +212,30 @@ def unrecoverable_delete(file_path: Path, passes: int = 3) -> None:
         print(f"Permission denied to securely delete file '{file_path}'.")
     except Exception as e:  # pylint: disable=broad-except
         print(f"Error during secure deletion of '{file_path}': {e}")
+
+
+def delete_key_file(path: Path, log: logging.Logger) -> None:
+    """Delete a private-key file, unrecoverably if possible, else with a plain delete; logs each step that falls short."""
+    try:
+        unrecoverable_delete(path)
+        if not path.exists():
+            return
+        # unrecoverable_delete reports its own failures only on stdout.
+        log.error(
+            f"Secure delete of {path} left it on disk; falling back to a plain delete."
+        )
+    except (OSError, ValueError):
+        log.error(
+            f"Secure delete of {path} failed; falling back to a plain delete.",
+            exc_info=True,
+        )
+    try:
+        os.remove(path)
+    except OSError:
+        log.error(
+            f"Could not remove {path}; private key material may remain on disk.",
+            exc_info=True,
+        )
 
 
 def iter_lines_backwards(file: t.BinaryIO, block_size: int) -> t.Iterator[bytes]:

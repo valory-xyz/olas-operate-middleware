@@ -21,6 +21,7 @@
 
 import asyncio
 import atexit
+import functools
 import multiprocessing
 import os
 import shutil
@@ -52,6 +53,7 @@ from uvicorn.config import Config
 from uvicorn.server import Server
 
 from operate import __version__, services
+from operate.account.password_limiter import PasswordLimiter, TooManyAttempts
 from operate.account.user import UserAccount
 from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
@@ -69,6 +71,7 @@ from operate.constants import (
     MSG_INVALID_PASSWORD,
     MSG_NEW_PASSWORD_MISSING,
     OPERATE,
+    OPERATE_USER_PASSWORD_ENV_VAR,
     SERVICES_DIR,
     USER_JSON,
     VERSION_FILE,
@@ -110,6 +113,7 @@ from operate.operate_http.route_checks import (
     RouteCheck,
     USER_NOT_LOGGED_IN_ERROR,
     add_route_check_handler,
+    add_too_many_attempts_handler,
     declares,
 )
 from operate.operate_types import (
@@ -289,7 +293,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self.setup()
         self._backup_operate_if_new_version()
 
-        self._password: t.Optional[str] = os.environ.get("OPERATE_USER_PASSWORD")
+        # Taken out of the environment so no agent or other child process inherits it.
+        self._password: t.Optional[str] = os.environ.pop(
+            OPERATE_USER_PASSWORD_ENV_VAR, None
+        )
+        self._password_limiter = PasswordLimiter(load_account=lambda: self.user_account)
         self._keys_manager: KeysManager = KeysManager(
             path=self._keys,
             logger=logger,
@@ -320,6 +328,11 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_wallets(self.wallet_manager)
         self._migration_manager.migrate_qs_configs()
         self._migration_manager.migrate_pearl_store()
+
+    @property
+    def password_limiter(self) -> PasswordLimiter:
+        """The limiter every HTTP route that checks the account password goes through."""
+        return self._password_limiter
 
     @property
     def password(self) -> t.Optional[str]:
@@ -385,19 +398,20 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             path=self._path / USER_JSON,
         )
 
-    def update_password(self, old_password: str, new_password: str) -> None:
-        """Updates current password.
+    async def update_password(self, old_password: str, new_password: str) -> None:
+        """Updates current password once the password limiter has checked ``old_password``, before any other password check can start."""
+        if not await self.password_limiter.check(
+            old_password,
+            on_valid=functools.partial(
+                self._change_password, old_password, new_password
+            ),
+        ):
+            raise ValueError(MSG_INVALID_PASSWORD)
 
-        Authentication is anchored in ``user.json``. The wallet check accepts
-        either password so a daemon left half-committed by an interrupted run
-        can converge on retry — the wallet/keys updates are idempotent.
-        """
-
+    def _change_password(self, old_password: str, new_password: str) -> None:
+        """Updates current password; ``old_password`` is already checked, and the wallet accepts either password so an interrupted change can be retried."""
         if not new_password:
             raise ValueError(MSG_NEW_PASSWORD_MISSING)
-
-        if not self.user_account.is_valid(old_password):
-            raise ValueError(MSG_INVALID_PASSWORD)
 
         if not (
             self.wallet_manager.is_password_valid(old_password)
@@ -418,7 +432,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
                 "Some agent keys cannot be decrypted with the current or the "
                 f"new password: {', '.join(broken)}"
             )
-        self.user_account.update(old_password, new_password)
+        self.user_account.force_update(new_password)
 
     def update_password_with_mnemonic(self, mnemonic: str, new_password: str) -> None:
         """Updates current password using the mnemonic.
@@ -751,6 +765,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     # on backend app started we assume there are now started agents, so we force to pause all
     pause_all_services_on_startup()
+    operate.service_manager().remove_key_copies_of_stopped_services()
 
     # stop all services at  middleware exit
     atexit.register(pause_all_services)
@@ -781,6 +796,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     app = FastAPI(lifespan=lifespan)
     app.state.operate = operate
     add_route_check_handler(app)
+    add_too_many_attempts_handler(app)
 
     # Sub-router carrying every endpoint that reads a ``service_config_id``
     # from the URL path. ``ValidatedServiceRoute`` rejects malformed values
@@ -982,12 +998,16 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         try:
             if old_password:
-                operate.update_password(old_password, new_password)
+                await operate.update_password(old_password, new_password)
                 return JSONResponse(
                     content={"error": None, "message": "Password updated successfully."}
                 )
             if mnemonic:
-                operate.update_password_with_mnemonic(mnemonic, new_password)
+                await operate.password_limiter.run_then_reset(
+                    functools.partial(
+                        operate.update_password_with_mnemonic, mnemonic, new_password
+                    )
+                )
                 return JSONResponse(
                     content={
                         "error": None,
@@ -999,6 +1019,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "Password update failed."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
+        except TooManyAttempts:
+            raise
         except ValueError as e:
             logger.error(f"Password update error: {e}\n{traceback.format_exc()}")
             return JSONResponse(
@@ -1012,14 +1034,26 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
+    @app.get(
+        "/api/account/password_limiter",
+        dependencies=declares(RouteCheck.ACCOUNT_REQUIRED),
+    )
+    async def _password_limiter_status() -> JSONResponse:
+        """Whether password checks are open, slowed or locked."""
+        state, retry_after = operate.password_limiter.status()
+        return JSONResponse(content={"state": state.value, "retry_after": retry_after})
+
     @app.post("/api/account/login", dependencies=declares(RouteCheck.ACCOUNT_REQUIRED))
     async def _validate_password(request: Request) -> t.Dict:
         """Validate password."""
         data = await request.json()
-        if not operate.user_account.is_valid(password=data["password"]):
+        if not await operate.password_limiter.check(data["password"]):
             return INVALID_PASSWORD_ERROR
 
         operate.password = data["password"]
+        await run_in_executor(
+            operate.wallet_manager.upgrade_mnemonic_encryption, data["password"]
+        )
         schedule_funding_job()
         post_login_schedule()
         return JSONResponse(
@@ -1160,7 +1194,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
+    async def _password_error(data: t.Any) -> t.Optional[JSONResponse]:
         """Return an error response unless the request carries the account password.
 
         Safe owner changes are confirmed with the account password.
@@ -1171,7 +1205,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 content={"error": "'password' is required."},
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-        if not operate.user_account.is_valid(password=password):
+        if not await operate.password_limiter.check(password):
             return INVALID_PASSWORD_ERROR
         return None
 
@@ -1244,7 +1278,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         chain_value = data["chain"]
         manager = operate.wallet_manager
 
-        error = _password_error(data)
+        error = await _password_error(data)
         if error is not None:
             return error
 
@@ -2735,8 +2769,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         raise_if_inconsistent_owners = data.get("require_consistent_owners", True)
 
         try:
-            operate.wallet_recovery_manager.complete_recovery(
-                raise_if_inconsistent_owners=raise_if_inconsistent_owners,
+            # Replaces the account password, so it waits for any password check or change under way.
+            await operate.password_limiter.run_exclusive_then_reset(
+                functools.partial(
+                    operate.wallet_recovery_manager.complete_recovery,
+                    raise_if_inconsistent_owners=raise_if_inconsistent_owners,
+                )
             )
             return JSONResponse(
                 content=operate.wallet_manager.json,
@@ -2983,7 +3021,13 @@ def qs_start(
         str, params.String(help="Run in attended/unattended mode (default: true")
     ] = "true",
     build_only: Annotated[
-        bool, params.Boolean(help="Only build the service without running it")
+        bool,
+        params.Boolean(
+            help=(
+                "Only build the service without running it; a host build can "
+                "then be started only by the middleware"
+            )
+        ),
     ] = False,
     skip_dependency_check: Annotated[
         bool,

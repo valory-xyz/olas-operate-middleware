@@ -22,6 +22,8 @@
 import re
 from pathlib import Path
 
+import argon2
+from aea.configurations.constants import DEFAULT_LEDGER, PRIVATE_KEY_PATH_SCHEMA
 from web3 import Web3
 
 from operate.serialization import BigInt
@@ -35,6 +37,9 @@ WALLETS_DIR = "wallets"
 WALLET_RECOVERY_DIR = "wallet_recovery"
 FUNDING_RUNS_DIR = "funding_runs"
 DEPLOYMENT_DIR = "deployment"
+DEPLOYMENT_AGENT_DIR = "agent"
+# The agent key file a host build writes; host deployments run on the default ledger.
+KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
 DEPLOYMENT_JSON = "deployment.json"
 CONFIG_JSON = "config.json"
 USER_JSON = "user.json"
@@ -47,6 +52,15 @@ ACHIEVEMENTS_NOTIFICATIONS_JSON = "achievements_notifications.json"
 PEARL_STORE_JSON = "pearl_store.json"
 VERSION_FILE = "operate.version"
 SETTINGS_JSON = "settings.json"
+OPERATE_USER_PASSWORD_ENV_VAR = "OPERATE_USER_PASSWORD"  # nosec B105
+OPERATE_PASSWORD_ENV_VAR = "OPERATE_PASSWORD"  # nosec B105
+OLD_OPERATE_PASSWORD_ENV_VAR = "OLD_OPERATE_PASSWORD"  # nosec B105
+# Dropped from the environment of every child process that runs agent or dependency code.
+ACCOUNT_PASSWORD_ENV_VARS = (
+    OPERATE_USER_PASSWORD_ENV_VAR,
+    OPERATE_PASSWORD_ENV_VAR,
+    OLD_OPERATE_PASSWORD_ENV_VAR,
+)
 FUNDING_REQUIREMENTS_JSON = "funding_requirements.json"
 DEFAULT_TOPUP_THRESHOLD = 0.5
 
@@ -138,6 +152,16 @@ IPFS_CHECK_URL = "https://gateway.autonolas.tech/ipfs/bafybeigcllaxn4ycjjvika3zd
 MSG_NEW_PASSWORD_MISSING = "'new_password' is required."  # nosec
 MSG_INVALID_PASSWORD = "Password is not valid."  # nosec
 MSG_INVALID_MNEMONIC = "Seed phrase is not valid."  # nosec
+# The ``error`` code of a password try the limiter refuses; clients match it exactly.
+MSG_TOO_MANY_ATTEMPTS = "too_many_attempts"
+
+# Shared by the account hash and the seed phrase file, so neither is cheaper to guess.
+PASSWORD_HASHER = argon2.PasswordHasher(
+    time_cost=3,
+    memory_cost=128 * 1024,  # KiB
+    parallelism=4,
+    type=argon2.Type.ID,
+)
 
 MSG_SAFE_CREATION_FAILED = "Failed to create Safe."
 MSG_SAFE_CREATED_TRANSFER_COMPLETED = "Safe created and funded successfully."

@@ -344,7 +344,7 @@ class TestKeysManager:
         """A ValueError from unrecoverable_delete is logged, not propagated."""
         _, sample_key = key_file
         with patch(
-            "operate.keys.unrecoverable_delete",
+            "operate.utils.unrecoverable_delete",
             side_effect=ValueError("not a file"),
         ):
             crypto = keys_manager.get_crypto_instance(sample_key.address)
@@ -396,7 +396,7 @@ class TestKeysManager:
             raise OSError("cleanup failed")
 
         with patch(
-            "operate.keys.unrecoverable_delete", side_effect=capture_then_remove
+            "operate.utils.unrecoverable_delete", side_effect=capture_then_remove
         ):
             crypto = keys_manager.get_crypto_instance(sample_key.address)
 
@@ -404,7 +404,7 @@ class TestKeysManager:
         assert crypto.address == sample_key.address
         keys_manager.logger.error.assert_called()  # type: ignore[attr-defined]
         error_msg = str(keys_manager.logger.error.call_args_list)  # type: ignore[attr-defined]
-        assert "Secure delete of temp key file" in error_msg
+        assert "Secure delete of" in error_msg
         # os.remove fallback ran — file no longer on disk.
         assert not Path(captured["path"]).exists()
 
@@ -425,17 +425,17 @@ class TestKeysManager:
 
         with (
             patch(
-                "operate.keys.unrecoverable_delete",
+                "operate.utils.unrecoverable_delete",
                 side_effect=capture_then_raise_primary,
             ),
-            patch("operate.keys.os.remove", side_effect=OSError("fallback")),
+            patch("operate.utils.os.remove", side_effect=OSError("fallback")),
         ):
             crypto = keys_manager.get_crypto_instance(sample_key.address)
 
         assert crypto is not None
         calls = str(keys_manager.logger.error.call_args_list)  # type: ignore[attr-defined]
-        assert "Secure delete of temp key file" in calls
-        assert "Fallback os.remove" in calls
+        assert "Secure delete of" in calls
+        assert "Could not remove" in calls
         # Both deletes failed; the plaintext-keyed scratch file remains.
         try:
             assert Path(captured["path"]).exists()

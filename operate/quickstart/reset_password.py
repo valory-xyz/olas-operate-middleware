@@ -21,7 +21,7 @@
 from typing import TYPE_CHECKING
 
 from operate.account.user import UserAccount
-from operate.constants import USER_JSON
+from operate.constants import OLD_OPERATE_PASSWORD_ENV_VAR, USER_JSON
 from operate.quickstart.run_service import ask_confirm_password
 from operate.quickstart.utils import ask_or_get_from_env, print_section, print_title
 
@@ -43,7 +43,7 @@ def reset_password(operate: "OperateApp") -> None:
         old_password = ask_or_get_from_env(
             "\nEnter local user account password [hidden input]: ",
             True,
-            "OLD_OPERATE_PASSWORD",
+            OLD_OPERATE_PASSWORD_ENV_VAR,
         )
         if operate.user_account.is_valid(password=old_password):
             break

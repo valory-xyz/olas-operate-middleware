@@ -19,6 +19,9 @@
 
 """Tests for utils module."""
 
+import os
+import platform
+import stat
 import time
 import typing as t
 import warnings
@@ -34,6 +37,7 @@ from operate.utils import (
     concurrent_execute,
     concurrent_execute_async,
     create_backup,
+    delete_key_file,
     iter_lines_backwards,
     merge_sum_dicts,
     safe_file_operation,
@@ -390,6 +394,38 @@ class TestUnrecoverableDeleteErrors:
         assert "Error during secure deletion" in captured.out
 
 
+class TestDeleteKeyFile:
+    """Tests for delete_key_file."""
+
+    def test_clean_delete_removes_the_file_and_logs_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """A secure delete that removes the file is not followed by a plain delete or an error."""
+        key_file = tmp_path / "key.txt"
+        key_file.write_bytes(b"private key")
+        log = MagicMock()
+
+        delete_key_file(key_file, log)
+
+        assert not key_file.exists()
+        log.error.assert_not_called()
+
+    def test_file_the_secure_delete_leaves_is_removed_plainly(
+        self, tmp_path: Path
+    ) -> None:
+        """A secure delete that leaves the file is logged once, and the plain delete removes it."""
+        key_file = tmp_path / "key.txt"
+        key_file.write_bytes(b"private key")
+        log = MagicMock()
+
+        with patch("operate.utils.unrecoverable_delete"):
+            delete_key_file(key_file, log)
+
+        assert not key_file.exists()
+        log.error.assert_called_once()
+        assert "left it on disk" in log.error.call_args.args[0]
+
+
 class TestSecureCopyPrivateKey:
     """Tests for secure_copy_private_key."""
 
@@ -507,3 +543,47 @@ class TestIterLinesBackwards:
             iterator = iter_lines_backwards(file, 8)
             assert next(iterator) == b"last"
             assert sum(bytes_read) <= 8
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="POSIX permission bits")
+@pytest.mark.parametrize("existing_mode", [None, 0o644, 0o666])
+def test_write_private_file_is_owner_only_before_anything_is_written(
+    tmp_path: Path, existing_mode: t.Optional[int]
+) -> None:
+    """The file is 0o600 before its content is written, whether it is new or already existed with looser permissions."""
+    path = tmp_path / "key.txt"
+    if existing_mode is not None:
+        path.write_text("old", encoding="utf-8")
+        os.chmod(path, existing_mode)
+    modes_at_write: t.List[int] = []
+    real_fdopen = os.fdopen
+
+    def _fdopen(fd: int, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        modes_at_write.append(stat.S_IMODE(path.stat().st_mode))
+        return real_fdopen(fd, *args, **kwargs)
+
+    previous = os.umask(0)
+    try:
+        with patch("operate.utils.os.fdopen", side_effect=_fdopen):
+            utils.write_private_file(path, "secret")
+    finally:
+        os.umask(previous)
+
+    assert modes_at_write == [0o600]
+    assert path.read_text(encoding="utf-8") == "secret"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_write_private_file_closes_the_descriptor_when_it_cannot_be_opened_as_a_file(
+    tmp_path: Path,
+) -> None:
+    """A failure between opening and wrapping the descriptor still closes it."""
+    path = tmp_path / "key.txt"
+    with (
+        patch("operate.utils.os.fdopen", side_effect=OSError("no fdopen")),
+        patch("operate.utils.os.close", wraps=os.close) as close,
+        pytest.raises(OSError, match="no fdopen"),
+    ):
+        utils.write_private_file(path, "secret")
+
+    close.assert_called_once()
