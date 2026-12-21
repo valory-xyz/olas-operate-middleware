@@ -22,12 +22,15 @@
 import io
 import json
 import logging
+import os
 import re
 import sys
 import threading
 import time
 import traceback
 import typing as t
+import weakref
+from collections import Counter
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -52,6 +55,7 @@ from operate.redaction import (
     install_redaction,
     redact,
     register_held_value,
+    register_user_env_value,
 )
 from operate.services.service import Service
 from operate.wallet.master import EthereumMasterWallet
@@ -1068,3 +1072,237 @@ class TestFilterAndStreams:
         logger = _logger_writing_to(out, "test.redaction.args")
         logger.warning("pw %s", "fake-held-0006")
         assert out.getvalue() == "test.redaction.args WARNING pw [REDACTED:password]\n"
+
+
+LONG_HELD = "fake-held-0010-longpw"
+LONG_HELD_MARKER = "[REDACTED:password]"
+FORK_DEADLINE_SECONDS = 10
+WRITER_THREADS = 8
+LINES_PER_WRITER = 40
+
+
+def _hold_locks(*locks: t.Any) -> t.Tuple[threading.Event, threading.Thread]:
+    """Acquire ``locks`` on another thread and keep them until the returned event is set."""
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        for lock in locks:
+            lock.acquire()
+        held.set()
+        release.wait()
+        for lock in reversed(locks):
+            lock.release()
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    return release, holder
+
+
+def _exit_status_within(pid: int, seconds: float) -> t.Optional[int]:
+    """The exit status of child ``pid``, or None (after killing it) if it is still running after ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status)
+        time.sleep(0.05)
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+    return None
+
+
+class TestStreamFlushAndThreads:
+    """Partial-line flushes, process exit, forked children and concurrent writers."""
+
+    def test_flush_keeps_back_a_held_value_the_line_may_still_complete(self) -> None:
+        """A flush mid-value writes only the text before it; the finished line is redacted whole."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("pw fake-held-0010-")
+        stream.flush()
+        assert out.getvalue() == "pw "
+        stream.write("longpw\n")
+        assert out.getvalue() == f"pw {LONG_HELD_MARKER}\n"
+
+    def test_flush_writes_a_partial_line_no_held_value_could_complete(self) -> None:
+        """A prompt with no held value starting at its end is written whole on flush."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("Enter password: ")
+        stream.flush()
+        assert out.getvalue() == "Enter password: "
+
+    def test_flush_does_not_split_a_finished_held_value(self) -> None:
+        """A finished held value whose end could begin another is kept back whole."""
+        register_held_value("fake-held-0012", PASSWORD_KIND)
+        register_held_value("0012-fake-held", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("pw fake-held-0012")
+        stream.flush()
+        assert out.getvalue() == "pw "
+        stream.write("\n")
+        assert out.getvalue() == f"pw {LONG_HELD_MARKER}\n"
+
+    def test_flush_keeps_back_a_private_key_in_any_case(self) -> None:
+        """A partial private key is kept back however its prefix and digits are cased."""
+        register_held_value(HELD_HEX, PRIVATE_KEY_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("k 0X" + HELD_HEX[:20].upper())
+        stream.flush()
+        assert out.getvalue() == "k "
+        stream.write(HELD_HEX[20:] + "\n")
+        assert out.getvalue() == f"k {PRIVATE_KEY_MARKER}\n"
+
+    @pytest.mark.parametrize("partial", ["FAKE_PIN=12", "FAKE_PIN: ", "FAKE_P"])
+    def test_flush_keeps_back_a_short_env_value_from_its_name(
+        self, partial: str
+    ) -> None:
+        """A short env value is matched after its name, so a partial line is kept back from the name on."""
+        register_user_env_value("FAKE_PIN", "1234")
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(f"env {partial}")
+        stream.flush()
+        assert out.getvalue() == "env "
+
+    def test_close_writes_the_whole_partial_line(self) -> None:
+        """Closing writes all of a partial line, so nothing is lost when output ends."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("pw fake-held-0010-")
+        stream.close()
+        assert out.getvalue() == "pw fake-held-0010-"
+        assert stream.closed
+
+    def test_process_exit_writes_every_partial_line(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """At exit each live stream writes its partial line in full; one failing stream does not stop the rest."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        failing = RedactingStream(
+            MagicMock(closed=False, write=MagicMock(side_effect=OSError("closed")))
+        )
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        failing.write("lost")
+        stream.write("pw fake-held-0010-")
+        live: "weakref.WeakSet[RedactingStream]" = weakref.WeakSet([failing, stream])
+        monkeypatch.setattr(redaction, "_STREAMS", live)
+        redaction._write_all_partial_lines()  # pylint: disable=protected-access
+        assert out.getvalue() == "pw fake-held-0010-"
+        assert not stream.closed
+
+    def test_flush_keeps_the_partial_line_when_the_check_fails(
+        self, registry: HeldValueRegistry
+    ) -> None:
+        """If finding the held-back tail fails, the partial line waits for the line end, and the failure is reported."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        raw_stderr = io.StringIO()
+        with (
+            patch.object(registry, "unfinished_start", side_effect=RuntimeError("x")),
+            patch.object(sys, "__stderr__", raw_stderr),
+        ):
+            stream.write("partial")
+            stream.flush()
+        assert out.getvalue() == ""
+        assert raw_stderr.getvalue().startswith("Output redaction failed (")
+        stream.write("\n")
+        assert out.getvalue() == "partial\n"
+
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+    @pytest.mark.filterwarnings("ignore::DeprecationWarning")
+    def test_child_process_writes_after_fork(self, registry: HeldValueRegistry) -> None:
+        """A child forked while another thread holds the stream and registry locks writes and exits."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        read_fd, write_fd = os.pipe()
+        wrapped = os.fdopen(write_fd, "w")
+        stream = RedactingStream(wrapped)
+        stream.write("parent partial")
+        release, holder = _hold_locks(
+            stream._lock, registry._lock  # pylint: disable=protected-access
+        )
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover
+            try:
+                stream.write(f"child {LONG_HELD}\n")
+                stream.flush()
+            finally:
+                os._exit(0)  # pylint: disable=protected-access
+        release.set()
+        holder.join(5)
+        wrapped.close()
+        status = _exit_status_within(pid, FORK_DEADLINE_SECONDS)
+        with os.fdopen(read_fd) as child_output:
+            written = child_output.read()
+        assert status == 0, "child did not exit"
+        assert written == f"child {LONG_HELD_MARKER}\n"
+
+    def test_fork_reset_frees_locks_another_thread_holds(
+        self, monkeypatch: pytest.MonkeyPatch, registry: HeldValueRegistry
+    ) -> None:
+        """After the fork reset, locks held by another thread no longer block, and the inherited partial line is dropped."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("parent partial")
+        monkeypatch.setattr(redaction, "_STREAMS", weakref.WeakSet([stream]))
+        monkeypatch.setattr(redaction, "_REGISTRIES", weakref.WeakSet([registry]))
+        release, holder = _hold_locks(
+            stream._lock, registry._lock  # pylint: disable=protected-access
+        )
+        try:
+            redaction._reset_after_fork()  # pylint: disable=protected-access
+            _finishes_within(lambda: stream.write(f"child {LONG_HELD}\n"))
+        finally:
+            release.set()
+            holder.join(5)
+        assert out.getvalue() == f"child {LONG_HELD_MARKER}\n"
+
+    def test_concurrent_writes_keep_every_character_once(self) -> None:
+        """Writers on several threads lose and repeat no text, and every held value is redacted."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+
+        class YieldingStringIO(io.StringIO):
+            """Lets other threads run inside every write."""
+
+            def write(self, text: str) -> int:
+                time.sleep(0.001)
+                return super().write(text)
+
+        out = YieldingStringIO()
+        stream = RedactingStream(out)
+        start = threading.Barrier(WRITER_THREADS)
+
+        def write_lines(writer: int) -> None:
+            start.wait()
+            for line in range(LINES_PER_WRITER):
+                for piece in (f"<{writer}.{line} ", LONG_HELD, ">", "\n"):
+                    stream.write(piece)
+
+        writers = [
+            threading.Thread(target=write_lines, args=(writer,), daemon=True)
+            for writer in range(WRITER_THREADS)
+        ]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join(30)
+        assert not any(writer.is_alive() for writer in writers)
+
+        written = out.getvalue()
+        expected = "".join(
+            f"<{writer}.{line} >\n"
+            for writer in range(WRITER_THREADS)
+            for line in range(LINES_PER_WRITER)
+        )
+        assert LONG_HELD not in written
+        assert written.count(LONG_HELD_MARKER) == WRITER_THREADS * LINES_PER_WRITER
+        assert Counter(written.replace(LONG_HELD_MARKER, "")) == Counter(expected)
