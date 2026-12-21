@@ -36,6 +36,7 @@ from autonomy.constants import DEFAULT_KEYS_FILE
 from operate.cli import OperateApp
 from operate.constants import DEPLOYMENT_DIR, OPERATE
 from operate.operate_types import DeployedNodes, DeploymentStatus
+from operate.redaction import redact
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
     HostPythonHostDeploymentRunner,
@@ -208,6 +209,22 @@ def test_key_secret_is_fresh_per_start(tmp_path: Path) -> None:
     assert all(c.kwargs["force"] for c in deployment.build.call_args_list)
     assert all(len(bytes.fromhex(secret)) >= 32 for secret in built)
     assert ACCOUNT_PASSWORD not in built
+
+
+@pytest.mark.usefixtures("fresh_redaction_registry")
+def test_key_secret_is_redacted_wherever_it_appears() -> None:
+    """The per-start key secret is a held value from the moment it is made."""
+    manager = ServiceManager.__new__(ServiceManager)
+    manager.keys_manager = MagicMock()
+    manager.wallet_manager = MagicMock(password=ACCOUNT_PASSWORD)
+    service = MagicMock()
+    service.agent_release = {"is_aea": False}
+
+    with patch.object(ServiceManager, "load", return_value=service):
+        manager.deploy_service_locally(service_config_id="sc-1")
+
+    secret = service.deployment.start.call_args.kwargs["key_secret"]
+    assert redact(f"started with {secret}") == "started with [REDACTED:key_secret]"
 
 
 def test_key_copy_opens_only_with_its_own_secret(operate: OperateApp) -> None:

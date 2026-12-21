@@ -87,6 +87,7 @@ from operate.operate_types import (
     StakingEvictionState,
     StakingReconcileOutcome,
 )
+from operate.redaction import KEY_SECRET_KIND, register_held_value
 from operate.services.funding_manager import FundingManager
 from operate.services.protocol import (
     EthSafeTxBuilder,
@@ -2839,6 +2840,7 @@ class ServiceManager:
         service = self.load(service_config_id=service_config_id)
         # Fresh per start, never the account password; hex never reads as an argv option.
         key_secret = secrets.token_hex(KEY_SECRET_BYTES)
+        register_held_value(key_secret, KEY_SECRET_KIND)
 
         deployment = service.deployment
         deployment.build(
