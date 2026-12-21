@@ -19,6 +19,7 @@
 
 """Unit tests for operate/services/agent_assets.py."""
 
+import dataclasses
 import hashlib
 import json
 import sys
@@ -707,14 +708,15 @@ def _github(
     packages: t.Any = None,
     release_status: int = 200,
     packages_status: int = 200,
-    tag: str = "v0.44.0",
+    tag: str = TRADER.release,
 ) -> t.Callable[..., t.Any]:
     """Stand in for `requests.get`, answering the release and packages.json URLs of trader's `tag`."""
+    tagged = dataclasses.replace(TRADER, release=tag)
     answers = {
-        RELEASE_URL.replace("v0.44.0", tag): _response(
+        tagged.release_url: _response(
             release_status, FULL_RELEASE if release is None else release
         ),
-        PACKAGES_URL.replace("v0.44.0", tag): _response(
+        tagged.packages_json_url: _response(
             packages_status, PACKAGES_JSON if packages is None else packages
         ),
     }
