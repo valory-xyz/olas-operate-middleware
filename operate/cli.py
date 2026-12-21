@@ -2066,12 +2066,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                     service, template
                 )
                 release = _resulting_release(resulting_release, service_config_id)
-                error = (
-                    release
-                    if isinstance(release, JSONResponse)
-                    else await _release_check_error(
-                        resulting_hash, release, service_config_id
-                    )
+                if isinstance(release, JSONResponse):
+                    return release
+                error = await _release_check_error(
+                    resulting_hash, release, service_config_id
                 )
                 if error is not None:
                     return error
