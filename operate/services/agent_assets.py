@@ -41,7 +41,7 @@ from aea.configurations.data_types import PublicId
 from aea.helpers.logging import setup_logger
 
 from operate.constants import (
-    AGENT_RELEASE_PART,
+    AGENT_RELEASE_TAG,
     AGENT_RUNNER_PREFIX,
     CONFIG_JSON,
     DEFAULT_TIMEOUT,
@@ -174,7 +174,7 @@ def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
     """
     name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
     repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
-    if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_PART.fullmatch(
+    if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_TAG.fullmatch(
         agent_release.release
     ):
         raise ServicePackageNotAllowedError(

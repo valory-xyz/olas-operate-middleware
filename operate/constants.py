@@ -144,8 +144,8 @@ TRUSTED_AGENT_REPOS: frozenset[tuple[str, str]] = frozenset(
 )
 # A file at the PyInstaller bundle root that only Pearl RC builds carry.
 RC_BUILD_MARKER = "pearl_rc_build"
-# A release's owner, repository name and tag are single path segments of plain characters.
-AGENT_RELEASE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# An agent release tag is a single path segment of plain characters.
+AGENT_RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 DEPLOYMENT_START_TRIES_NUM = 3
 IPFS_CHECK_URL = "https://gateway.autonolas.tech/ipfs/bafybeigcllaxn4ycjjvika3zd6eicksuriez2wtg67gx7pamhcazl3tv54/echo/README.md"

@@ -59,7 +59,6 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
-    AGENT_RELEASE_PART,
     AGENT_RUNNER_PREFIX,
     DEPLOYMENT_DIR,
     FEED_PAGE_LIMIT_DEFAULT,
@@ -144,7 +143,11 @@ from operate.services.fund_recovery_manager import FundRecoveryManager
 from operate.services.funding_manager import FundingInProgressError, FundingManager
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
-from operate.services.service import Service, changes_package_source
+from operate.services.service import (
+    Service,
+    changes_package_source,
+    resulting_package_source,
+)
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
@@ -1811,7 +1814,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     def _agent_release_error(
         template: t.Any, required: bool
     ) -> t.Optional[JSONResponse]:
-        """Return an error response unless the template's agent release is well formed."""
+        """Return an error response unless the template's agent release is well formed; `check_agent_release` decides whether it is trusted."""
         if not isinstance(template, dict):
             return JSONResponse(
                 content={"error": "Service template must be a JSON object."},
@@ -1830,10 +1833,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         )
         if not isinstance(agent_release, dict) or not (
             isinstance(agent_release.get("is_aea"), bool)
-            and all(
-                isinstance(part, str) and AGENT_RELEASE_PART.fullmatch(part)
-                for part in (owner, name, version)
-            )
+            and all(isinstance(part, str) for part in (owner, name, version))
         ):
             return JSONResponse(
                 content={
@@ -2048,11 +2048,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         async with service_update_locks.get(service_config_id):
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):
-                agent_release = template.get("agent_release", service.agent_release)
+                resulting_hash, agent_release = resulting_package_source(
+                    service, template
+                )
                 error = _agent_release_error(
                     {"agent_release": agent_release}, required=True
                 ) or await _release_check_error(
-                    template.get("hash", service.hash), agent_release, service_config_id
+                    resulting_hash, agent_release, service_config_id
                 )
                 if error is not None:
                     return error

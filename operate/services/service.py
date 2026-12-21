@@ -229,10 +229,22 @@ def _repository(agent_release: t.Any) -> t.Any:
     return agent_release.get("repository") if isinstance(agent_release, dict) else None
 
 
+def resulting_package_source(
+    service: "Service", service_template: t.Any
+) -> t.Tuple[t.Any, t.Any]:
+    """The package hash and `agent_release` an update with `service_template` leaves `service` on."""
+    return (
+        service_template.get("hash", service.hash),
+        service_template.get("agent_release", service.agent_release),
+    )
+
+
 def changes_package_source(service: "Service", service_template: t.Any) -> bool:
     """Whether an update moves `service` to another package hash or agent release (`is_aea` aside)."""
-    resulting_release = service_template.get("agent_release", service.agent_release)
-    return service_template.get("hash", service.hash) != service.hash or _repository(
+    resulting_hash, resulting_release = resulting_package_source(
+        service, service_template
+    )
+    return resulting_hash != service.hash or _repository(
         resulting_release
     ) != _repository(service.agent_release)
 
@@ -1604,7 +1616,9 @@ class Service(LocalResource):
     ) -> None:
         """Update service; with `check_env`, apply the env rule (`check_env_variables`) against the package it ends on."""
 
-        resulting_hash = service_template.get("hash", self.hash)
+        resulting_hash, resulting_release = resulting_package_source(
+            self, service_template
+        )
         check_package = _env_check(service_template) if check_env else None
         if check_package is not None and resulting_hash == self.hash:
             check_package(self.package_absolute_path)
@@ -1644,7 +1658,7 @@ class Service(LocalResource):
         self.description = service_template.get("description", self.description)
         self.name = service_template.get("name", self.name)
 
-        self.agent_release = service_template.get("agent_release", self.agent_release)
+        self.agent_release = resulting_release
 
         # env_variables
         if partial_update:
