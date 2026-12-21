@@ -342,7 +342,7 @@ class TestApi:
             "operate.services.agent_assets.requests.get",
             side_effect=_github(
                 packages={"dev": {"service/valory/trader_pearl/0.1.0": AGENT_HASH}},
-                tag="v0.45.0",
+                tag=NEXT_RELEASE["repository"]["version"],
             ),
         ):
             response = client.patch(
@@ -359,7 +359,7 @@ class TestApi:
             "operate.services.agent_assets.requests.get",
             side_effect=_github(
                 packages={"dev": {"service/valory/trader_pearl/0.1.0": TRADER_HASH}},
-                tag="v0.45.0",
+                tag=NEXT_RELEASE["repository"]["version"],
             ),
         ):
             response = client.put(
