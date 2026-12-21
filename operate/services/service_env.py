@@ -21,9 +21,9 @@
 import typing as t
 from pathlib import Path
 
+import yaml
 from aea.configurations.constants import DEFAULT_SERVICE_CONFIG_FILE
 from aea.helpers.env_vars import ENV_VARIABLE_RE
-import yaml
 from aea.helpers.yaml_utils import yaml_load_all
 
 from operate.exceptions import EnvVariableNotAllowedError, PackageServiceConfigError

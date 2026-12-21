@@ -93,7 +93,6 @@ class TestDeclaredEnvNames:
 
         assert declared_env_names(package) == frozenset({"IN_LIST", "PLAIN"})
 
-
     @pytest.mark.parametrize(
         "content",
         [
