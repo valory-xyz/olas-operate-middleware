@@ -357,18 +357,40 @@ class TestServiceEnvCheck:
 
         assert not list(manager.path.iterdir())
 
+    def test_manager_applies_env_rule_by_default(self, tmp_path: Path) -> None:
+        """A create or update that does not pass `check_env` refuses an undeclared variable."""
+        manager = _make_manager(tmp_path)
+        manager.path.mkdir()
+        with pytest.raises(EnvVariableNotAllowedError, match="MECH_REQUEST_PRICE"):
+            manager.create(
+                _template(MECH_REQUEST_PRICE=_var("1")),  # type: ignore[arg-type]
+                agent_addresses=["0x" + "a" * 40],
+            )
+        service = manager.create(
+            _template(),  # type: ignore[arg-type]
+            agent_addresses=["0x" + "a" * 40],
+        )
+
+        with pytest.raises(EnvVariableNotAllowedError, match="UNDECLARED"):
+            manager.update(
+                service.service_config_id,
+                {"env_variables": {"UNDECLARED": _var("2")}},  # type: ignore[typeddict-item]
+            )
+
     def test_quickstart_skips_api_env_rule(self, tmp_path: Path) -> None:
-        """Without `check_env`, as Quickstart calls them, create and update keep undeclared variables."""
+        """With `check_env=False`, as Quickstart calls them, create and update keep undeclared variables."""
         manager = _make_manager(tmp_path)
         manager.path.mkdir()
         service = manager.create(
             _template(MECH_REQUEST_PRICE=_var("1")),  # type: ignore[arg-type]
             agent_addresses=["0x" + "a" * 40],
+            check_env=False,
         )
         with patch.object(ServiceHelper, "ledger_configs", return_value={}):
             manager.update(
                 service.service_config_id,
                 {"env_variables": {"QUICKSTART_ONLY": _var("2")}},  # type: ignore[typeddict-item]
+                check_env=False,
             )
 
         assert set(Service.load(service.path).env_variables) == {

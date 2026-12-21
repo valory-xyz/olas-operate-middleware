@@ -1258,7 +1258,7 @@ class Service(LocalResource):
         agent_addresses: t.List[str],
         service_template: ServiceTemplate,
         storage: Path,
-        check_env: bool = False,
+        check_env: bool = True,
     ) -> "Service":
         """Create a new service; with `check_env`, apply the env rule (`check_env_variables`) to its env variables."""
 
@@ -1286,7 +1286,7 @@ class Service(LocalResource):
         service_config_id: str,
         agent_addresses: t.List[str],
         service_template: ServiceTemplate,
-        check_env: bool = False,
+        check_env: bool = True,
     ) -> "Service":
         """Download the service package into `path` and build the service."""
         package_absolute_path = download_verified(
@@ -1600,7 +1600,7 @@ class Service(LocalResource):
         service_template: ServiceTemplate,
         allow_different_service_public_id: bool = False,
         partial_update: bool = False,
-        check_env: bool = False,
+        check_env: bool = True,
     ) -> None:
         """Update service; with `check_env`, apply the env rule (`check_env_variables`) against the package it ends on."""
 

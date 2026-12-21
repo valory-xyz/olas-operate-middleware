@@ -362,7 +362,9 @@ class ServiceManager:
             )
 
         return self.create(
-            service_template=service_template, agent_addresses=agent_addresses
+            service_template=service_template,
+            agent_addresses=agent_addresses,
+            check_env=False,
         )
 
     def load(
@@ -386,7 +388,7 @@ class ServiceManager:
         self,
         service_template: ServiceTemplate,
         agent_addresses: t.Optional[t.List[str]] = None,
-        check_env: bool = False,
+        check_env: bool = True,
     ) -> Service:
         """
         Create a service
@@ -2912,7 +2914,7 @@ class ServiceManager:
         service_template: ServiceTemplate,
         allow_different_service_public_id: bool = False,
         partial_update: bool = True,
-        check_env: bool = False,
+        check_env: bool = True,
     ) -> Service:
         """Update a service; with `check_env`, apply the env rule (`check_env_variables`)."""
 

@@ -140,5 +140,6 @@ def reset_staking(operate: "OperateApp", config_path: str) -> None:
     manager.update(
         service_config_id=service.service_config_id,
         service_template=template,
+        check_env=False,
     )
     print("\nStaking preference has been reset successfully.")

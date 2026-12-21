@@ -1918,6 +1918,8 @@ class TestServiceUpdate:
         )
         stack.enter_context(patch("operate.services.service.shutil.rmtree"))
         stack.enter_context(patch("operate.services.service.shutil.move"))
+        # These tests cover the stored fields; the env rule has its own tests.
+        stack.enter_context(patch("operate.services.service._env_check"))
         return stack
 
     def _base_template(

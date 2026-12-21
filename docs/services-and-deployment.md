@@ -93,7 +93,7 @@ The env rule, per variable the API is sent, applied after the package has been d
 - the name is not one that changes the middleware's own process (`FORBIDDEN_ENV_NAMES` / `FORBIDDEN_ENV_PREFIXES` in `operate/services/service_env.py`, matched case-insensitively),
 - the value is a string of at most `ENV_VALUE_MAX_BYTES` (`operate/services/service_env.py`) in UTF-8. Provision types and fixed values are not compared.
 
-Quickstart calls `ServiceManager.create` and `update` directly, so the env rule does not apply to it. Every build, Quickstart included, refuses a stored service that sets one of the forbidden names, naming the variable.
+`ServiceManager.create` and `update` apply the env rule unless passed `check_env=False`, which Quickstart, `load_or_create` and fund recovery's stub services pass, so it does not apply to them. Every build, Quickstart included, refuses a stored service that sets one of the forbidden names, naming the variable.
 
 ### Agent releases
 

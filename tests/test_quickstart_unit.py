@@ -678,6 +678,7 @@ class TestGetService:
         result = get_service(manager, template)
 
         manager.update.assert_called_once()
+        assert manager.update.call_args.kwargs["check_env"] is False
         assert result == mock_service
 
     def test_service_not_found_creates(self) -> None:
@@ -2238,6 +2239,7 @@ class TestResetStaking:
         # Config should be reset and stored
         mock_cfg_conf.store.assert_called()
         assert mock_cfg_conf.staking_program_id is None
+        assert manager.update.call_args.kwargs["check_env"] is False
 
 
 class TestRobinhoodChainMetadata:
