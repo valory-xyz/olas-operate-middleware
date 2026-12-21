@@ -44,6 +44,22 @@ _MARKER_PREFIX = "[REDACTED:"
 #: One redaction marker; a value that is exactly one is already redacted.
 _MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 
+#: A marker this module writes; a held value inside one is part of that marker, not a fresh match.
+_KNOWN_MARKER = re.compile(
+    r"\[REDACTED:(?:"
+    + "|".join(
+        re.escape(kind)
+        for kind in (
+            PRIVATE_KEY_KIND,
+            PASSWORD_KIND,
+            TOKEN_KIND,
+            KEY_SECRET_KIND,
+            SEED_PHRASE_KIND,
+        )
+    )
+    + rf"|{re.escape(ENV_KIND_PREFIX)}[A-Za-z0-9_]+)\]"
+)
+
 #: User env values shorter than this are redacted only after their own name.
 MIN_ENV_VALUE_LENGTH = 8
 
@@ -256,11 +272,15 @@ class HeldValueRegistry:
         """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
         with self._lock:
             rules = self._ordered
+        markers = [m.span() for m in _KNOWN_MARKER.finditer(text)]
+        marker_starts = [start for start, _ in markers]
         found = []
         for pattern, replacement, kind in rules:
             if _is_named(pattern) != named:
                 continue
             for match in pattern.finditer(text):
+                if _inside_marker(match.span(), markers, marker_starts):
+                    continue
                 replaced = replacement(match)
                 if replaced != match.group(0):
                     found.append((match.start(), match.end(), replaced, kind))
@@ -330,6 +350,16 @@ def _starts_for(value: str, kind: str) -> _Starts:
         return _Starts((value, _json_escaped(value)), (), ())
     name = kind[len(ENV_KIND_PREFIX) :]
     return _Starts((), (), (name,) if name else ())
+
+
+def _inside_marker(
+    span: t.Tuple[int, int],
+    markers: t.Sequence[t.Tuple[int, int]],
+    marker_starts: t.Sequence[int],
+) -> bool:
+    """Whether ``span`` lies within one of ``markers``, which are in order and never overlap."""
+    index = bisect.bisect_right(marker_starts, span[0]) - 1
+    return index >= 0 and span[1] <= markers[index][1]
 
 
 def _is_proper_prefix(text: str, candidates: t.Iterable[str]) -> bool:

@@ -108,6 +108,14 @@
     {
       "kind": "env:FAKE_HEX40",
       "value": "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+    },
+    {
+      "kind": "password",
+      "value": "REDACTED"
+    },
+    {
+      "kind": "password",
+      "value": "key_secret"
     }
   ],
   "cases": [
@@ -785,6 +793,21 @@
       "name": "five labelled keys glued together redacted",
       "input": "key=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fkey=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fkey=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fkey=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fkey=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
       "expected": "key=[REDACTED:private_key]key=[REDACTED:private_key]key=[REDACTED:private_key]key=[REDACTED:private_key]key=[REDACTED:private_key]"
+    },
+    {
+      "name": "a held value that is a marker's word, outside a marker, redacted once",
+      "input": "x REDACTED y",
+      "expected": "x [REDACTED:password] y"
+    },
+    {
+      "name": "a held value inside an existing marker kept as that marker",
+      "input": "k [REDACTED:key_secret] and key_secret",
+      "expected": "k [REDACTED:key_secret] and [REDACTED:password]"
+    },
+    {
+      "name": "a held value inside text shaped like an unknown marker redacted",
+      "input": "[REDACTED:REDACTED]",
+      "expected": "[[REDACTED:password]:[REDACTED:password]]"
     }
   ]
 }
