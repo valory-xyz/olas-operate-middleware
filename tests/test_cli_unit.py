@@ -1925,14 +1925,19 @@ class TestServiceRoutes:
         )
         stack, app, _, _ = _open_app(m)
         with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
+            with launch_client(app) as c, patch("operate.cli.logger") as logger:
+                resp = c.post(
+                    "/api/v2/service",
+                    json={**VALORY_TEMPLATE, "hash": "bafybeiservice"},
+                )
             assert resp.status_code == HTTPStatus.BAD_GATEWAY
             body = resp.json()
             assert body["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
             assert body["error"] == (
                 "Failed to download the service package. Please check the logs."
             )
+            logger.error.assert_called_once()
+            assert "bafybeiservice" in logger.error.call_args.args[0]
 
     def test_create_service_other_failure_keeps_500(self) -> None:
         """Any other create failure keeps the global handler's 500 with no error_code."""

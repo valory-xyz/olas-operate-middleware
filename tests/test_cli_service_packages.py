@@ -167,7 +167,7 @@ class TestApi:
         logger.error.assert_called_once()
         logged = logger.error.call_args.args[0]
         assert "valory-xyz/trader@v0.44.0" in logged
-        assert ("sc-1" if method != "post" else body["hash"]) in logged
+        assert (body["hash"] if method == "post" else "sc-1") in logged
         assert "None" not in logged
         assert response.json() == {
             "error": "Failed to download the service package. Please check the logs.",
@@ -384,10 +384,13 @@ class TestApi:
     ) -> None:
         """A package that fails to download, or whose service.yaml is unreadable, answers the download-failure 502."""
         client.manager.update.side_effect = error
-        response = getattr(client, method)("/api/v2/service/sc-1", json={})
+        with patch("operate.cli.logger") as logger:
+            response = getattr(client, method)("/api/v2/service/sc-1", json={})
 
         assert response.status_code == 502
         assert response.json()["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
+        logger.error.assert_called_once()
+        assert "sc-1" in logger.error.call_args.args[0]
 
     def test_hash_change_refuses_malformed_stored_release(self, client: t.Any) -> None:
         """A hash change on a service whose stored agent_release is malformed is refused before any lookup, naming the stored release and logging the service."""
