@@ -810,7 +810,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
 
-    # Starlette runs the last-added middleware first: CORS, then the token, then the JSON rule.
+    # Starlette runs the last-added middleware first: the request summary (so it sees the status
+    # every other layer settles on), the error handler, CORS, the token, then the JSON rule.
     app.add_middleware(JsonWritesMiddleware)
     app.add_middleware(
         LaunchTokenMiddleware,
@@ -836,7 +837,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
         return response
 
-    # Added last so it runs first and sees the status every other layer settles on.
     app.add_middleware(
         RequestSummaryMiddleware,
         logger=logger,
