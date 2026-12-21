@@ -529,7 +529,7 @@ def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
 
 
 def _redact_private_keys(text: str) -> str:
-    return _LABELLED_KEY.sub(_keep_label(PRIVATE_KEY_KIND), text)
+    return _keys_redacted(text)[0]
 
 
 def _redact_tokens(text: str) -> str:
@@ -823,19 +823,20 @@ def _unfinished_start(text: str) -> int:
         # And with labelled keys replaced, as a word glued to a key starts a run only then.
         keyed, keyed_to_plain = _keys_redacted(plain)
         plain_tail = _rule_unfinished_start(plain)
-        keyed_tail = keyed_to_plain(*(_rule_unfinished_start(keyed),) * 2)[0]
+        keyed_start = _rule_unfinished_start(keyed)
+        keyed_tail = keyed_to_plain(keyed_start, keyed_start)[0]
         start = min(
             _rule_unfinished_start(text),
             to_original(plain_tail, plain_tail)[0],
             to_original(keyed_tail, keyed_tail)[0],
         )
         start = _REGISTRY.unfinished_start(text, before=start)
-        # A quoted name needs its opening quote, and fewer than 12 words may still join a phrase.
         groups = _merge_overlapping(
             _cut_guard_spans(text)
             + [to_original(*span) for span in _cut_guard_spans(plain)]
             + _REGISTRY.spans(text)
         )
+        # A quoted name needs its opening quote, and words short of a phrase may still join one.
         while True:
             moved = _out_of_spans(start, groups)
             run_start = _phrase_tail_start(text, moved)
