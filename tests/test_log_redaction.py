@@ -369,6 +369,8 @@ class TestRules:
                 f"{HELD_HEX}fake8888",
                 f"{PRIVATE_KEY_MARKER}[REDACTED:env:FAKE_EIGHT]",
             ),
+            (f"ab{HELD_HEX}", f"ab{PRIVATE_KEY_MARKER}"),
+            (f"fake8888{HELD_HEX}", f"[REDACTED:env:FAKE_EIGHT]{PRIVATE_KEY_MARKER}"),
             (
                 f"key={'1f' * 32}{' '.join(['zoo'] * 12)}",
                 f"key={PRIVATE_KEY_MARKER}{SEED_PHRASE_MARKER}",
@@ -877,16 +879,50 @@ class TestFilterAndStreams:
         assert out.getvalue() == "pw [REDACTED:password]"
 
     @pytest.mark.parametrize(
-        ("value", "kind", "first", "rest"),
+        ("value", "kind", "first", "rest", "expected"),
         [
-            ("fake-pass-0001-tail", PASSWORD_KIND, "pw fake-pass-", "0001-tail\n"),
-            (HELD_HEX, PRIVATE_KEY_KIND, "key 0X0123456789ABCDEF", HELD_HEX[16:] + "\n"),
+            (
+                "fake-pass-0001-tail",
+                PASSWORD_KIND,
+                "pw fake-pass-",
+                "0001-tail\n",
+                "pw [REDACTED:password]\n",
+            ),
+            (
+                HELD_HEX,
+                PRIVATE_KEY_KIND,
+                "key 0X0123456789ABCDEF",
+                HELD_HEX[16:] + "\n",
+                f"key {PRIVATE_KEY_MARKER}\n",
+            ),
+            (
+                HELD_HEX,
+                PRIVATE_KEY_KIND,
+                "key 0123456789abcdef",
+                HELD_HEX[16:] + "\n",
+                f"key {PRIVATE_KEY_MARKER}\n",
+            ),
+            (
+                'fake"pass-0001',
+                PASSWORD_KIND,
+                'pw fake\\"pa',
+                "ss-0001\n",
+                "pw [REDACTED:password]\n",
+            ),
+            ("ab1", env_kind("SHORT"), "x SHORT=", "ab1\n", "x SHORT=[REDACTED:env:SHORT]\n"),
+            (
+                "ab1",
+                env_kind("SHORT"),
+                'x {"SHORT": "a',
+                'b1"}\n',
+                'x {"SHORT": "[REDACTED:env:SHORT]"}\n',
+            ),
         ],
     )
     def test_flush_holds_a_partial_held_value(
-        self, value: str, kind: str, first: str, rest: str
+        self, value: str, kind: str, first: str, rest: str, expected: str
     ) -> None:
-        """A flush mid-value writes nothing, so the value is redacted whole once its line ends."""
+        """A flush mid-value (a short one's after its name) writes nothing, so the value is redacted whole once its line ends."""
         register_held_value(value, kind)
         out = io.StringIO()
         stream = RedactingStream(out)
@@ -894,7 +930,26 @@ class TestFilterAndStreams:
         stream.flush()
         assert not out.getvalue()
         stream.write(rest)
-        assert out.getvalue() == f"{first.split()[0]} [REDACTED:{kind}]\n"
+        assert out.getvalue() == expected
+
+    def test_flush_writes_a_partial_line_a_short_value_only_starts(self) -> None:
+        """A short env value is matched only after its name, so a partial line merely ending in its first letter is flushed."""
+        register_held_value("true", env_kind("USE_X"))
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("Deployment start")
+        stream.flush()
+        assert out.getvalue() == "Deployment start"
+
+    def test_line_held_back_by_flush_written_at_exit(self) -> None:
+        """At exit, a partial line a flush held back is written, redacted, not lost."""
+        register_held_value("fake-pass-0001-tail", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("bye fake-pass-")
+        stream.flush()
+        redaction._flush_held_back_lines()  # pylint: disable=protected-access
+        assert out.getvalue() == "bye fake-pass-"
 
     def test_flush_writes_a_partial_line_ending_in_a_whole_held_value(self) -> None:
         """A partial line that ends with a complete held value, not only its start, is flushed."""
@@ -1172,9 +1227,19 @@ class TestFilterAndStreams:
             redaction._reset_after_fork()  # pylint: disable=protected-access
             _finishes_within(lambda: stream.write("child\n"))
             assert stream.wrapped.getvalue() == "child\n"
+            assert not stream._pending  # pylint: disable=protected-access
         finally:
             release.set()
             holder.join(5)
+
+    def test_reset_after_fork_rebuilds_a_half_registered_value(
+        self, registry: HeldValueRegistry
+    ) -> None:
+        """A value whose registration a parent thread had not finished at the fork is still redacted in the child."""
+        register_held_value("fake-pass-0001", PASSWORD_KIND)
+        registry._ordered = []  # pylint: disable=protected-access
+        redaction._reset_after_fork()  # pylint: disable=protected-access
+        assert redact("pw fake-pass-0001") == "pw [REDACTED:password]"
 
     @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX only")
     def test_forked_child_writes_while_a_parent_thread_is_mid_write(
@@ -1253,6 +1318,7 @@ class TestFilterAndStreams:
         finally:
             sys.setswitchinterval(interval)
 
+        assert not any(writer.is_alive() for writer in writers)
         words = out.getvalue().split()
         assert len(words) == 2 * threads_count * writes_each
         for number in range(threads_count):
