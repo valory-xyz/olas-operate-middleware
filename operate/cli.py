@@ -1893,10 +1893,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             status_code=HTTPStatus.BAD_REQUEST,
         )
 
-    def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
-        """Return the 502 response for a service package that failed to download, verify or read, or whose agent release lookup failed."""
+    def _package_download_error(
+        e: ServicePackageDownloadError, context: str
+    ) -> JSONResponse:
+        """Return the 502 response for a service package that failed to download, verify or read, or whose agent release lookup failed; context names the service."""
         logger.error(
-            f"Service package failed to download, verify or read: {e}\n{traceback.format_exc()}"
+            f"Service package failed to download, verify or read ({context}): {e}\n{traceback.format_exc()}"
         )
         return JSONResponse(
             content={
@@ -1917,11 +1919,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except ServicePackageNotAllowedError as e:
             return _refusal(e, service_config_id)
         except AgentReleaseLookupError as e:
-            logger.error(
-                f"Release lookup for {service_config_id} "
-                f"({agent_release.owner}/{agent_release.repo}@{agent_release.release}) failed: {e}"
+            return _package_download_error(
+                e, f"{service_config_id or service_hash}, {agent_release.name}"
             )
-            return _package_download_error(e)
         return None
 
     @app.post("/api/v2/service", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
@@ -1945,7 +1945,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except EnvVariableNotAllowedError as e:
             return _refusal(e)
         except ServicePackageDownloadError as e:
-            return _package_download_error(e)
+            return _package_download_error(e, str(template.get("hash")))
 
         return JSONResponse(content=output.json)
 
@@ -2096,7 +2096,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             except EnvVariableNotAllowedError as e:
                 return _refusal(e, service_config_id)
             except ServicePackageDownloadError as e:
-                return _package_download_error(e)
+                return _package_download_error(e, service_config_id)
 
             return JSONResponse(content=output.json)
 

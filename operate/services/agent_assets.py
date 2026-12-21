@@ -100,6 +100,11 @@ class AgentRelease:
         return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
 
     @property
+    def name(self) -> str:
+        """`owner/repo@release`, as logs and refusals name it."""
+        return f"{self.owner}/{self.repo}@{self.release}"
+
+    @property
     def release_url(self) -> str:
         """Get release  api url."""
         return f"https://api.github.com/repos/{self.owner}/{self.repo}/releases/tags/{self.release}"
@@ -183,7 +188,7 @@ def _fetch_json(url: str) -> Any:
 
 def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
     """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release; AgentReleaseLookupError when the lookup fails."""
-    name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
+    name = agent_release.name
     repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
     if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_TAG.fullmatch(
         agent_release.release

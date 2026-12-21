@@ -164,9 +164,11 @@ class TestApi:
             response = getattr(client, method)(url, json=body)
 
         assert response.status_code == 502
-        logged = logger.error.call_args_list[0].args[0]
+        logger.error.assert_called_once()
+        logged = logger.error.call_args.args[0]
         assert "valory-xyz/trader@v0.44.0" in logged
-        assert ("sc-1" in logged) == (method != "post")
+        assert ("sc-1" if method != "post" else body["hash"]) in logged
+        assert "None" not in logged
         assert response.json() == {
             "error": "Failed to download the service package. Please check the logs.",
             "error_code": "SERVICE_PACKAGE_DOWNLOAD_FAILED",
