@@ -1174,14 +1174,43 @@ class TestStreamFlushAndThreads:
         stream.write("longpw\n")
         assert out.getvalue() == f"pw {LONG_HELD_MARKER}\n"
 
-    def test_flush_writes_a_partial_line_no_held_value_could_complete(self) -> None:
-        """A prompt with no held value starting at its end is written whole on flush."""
+    @pytest.mark.parametrize("partial", ["Enter the chain: ", "Downloading 50%"])
+    def test_flush_writes_a_partial_line_nothing_could_complete(
+        self, partial: str
+    ) -> None:
+        """A partial line no held value or rule could still match at its end is written whole on flush."""
         register_held_value(LONG_HELD, PASSWORD_KIND)
         out = io.StringIO()
         stream = RedactingStream(out)
-        stream.write("Enter password: ")
+        stream.write(partial)
         stream.flush()
-        assert out.getvalue() == "Enter password: "
+        assert out.getvalue() == partial
+
+    @pytest.mark.parametrize(
+        ("first", "rest", "written", "expected"),
+        [
+            ("private_key=", "1f" * 32 + "\n", "", f"private_key={PRIVATE_KEY_MARKER}\n"),
+            ("key", "=" + "1f" * 32 + "\n", "", f"key={PRIVATE_KEY_MARKER}\n"),
+            ("auth: Bearer ", "fake.bearer-01\n", "auth: ", f"auth: Bearer {TOKEN_MARKER}\n"),
+            ("password=", "fake-pass\n", "", f"password={TOKEN_MARKER}\n"),
+            ('{"api_key": "fa', 'ke-api"}\n', "{", f'{{"api_key": "{TOKEN_MARKER}"}}\n'),
+            ("Enter password: ", "fake-pass\n", "Enter ", f"Enter password: {TOKEN_MARKER}\n"),
+            (f"jwt {JWT[:20]}", JWT[20:] + "\n", "jwt ", f"jwt {TOKEN_MARKER}\n"),
+            ("got " + SEED_12[:30], SEED_12[30:] + "\n", "got ", f"got {SEED_PHRASE_MARKER}\n"),
+            ("got " + SEED_12[:29], SEED_12[29:] + "\n", "got ", f"got {SEED_PHRASE_MARKER}\n"),
+        ],
+    )
+    def test_flush_keeps_back_what_a_rule_could_still_match(
+        self, first: str, rest: str, written: str, expected: str
+    ) -> None:
+        """A flush keeps back a key label, secret name, Bearer, JWT or BIP-39 run the next write could complete."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(first)
+        stream.flush()
+        assert out.getvalue() == written
+        stream.write(rest)
+        assert out.getvalue() == expected
 
     def test_flush_does_not_split_a_finished_held_value(self) -> None:
         """A finished held value whose end could begin another is kept back whole."""

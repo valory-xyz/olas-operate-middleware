@@ -48,6 +48,7 @@ _MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 MIN_ENV_VALUE_LENGTH = 8
 
 _BIP39_WORDS = frozenset(get_wordlist("english"))
+_BIP39_PREFIXES = frozenset(word[:size] for word in _BIP39_WORDS for size in range(1, len(word)))
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
@@ -63,13 +64,13 @@ _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
 # A label may follow 64 hex it is glued to; `(?=[pk])` first, as that lookbehind is slow to try at every position of a hex run.
 _KEY_LABEL_START = rf"(?=[pk])(?:(?<![{_NAME_CHARS}])|(?<=[0-9a-fA-F]{{64}}))"
-_LABELLED_KEY = re.compile(
-    r"(?P<label>"
+_KEY_LABEL = (
     rf"{_KEY_LABEL_START}private_?key[\"']?{_SPACE}*[:=]{_SPACE}*[\"']?"
     rf"|{_KEY_LABEL_START}key{_SPACE}*={_SPACE}*[\"']?"
     rf"|[\"']key[\"']{_SPACE}*:{_SPACE}*[\"']?"
-    rf"){_HEX64}",
-    re.IGNORECASE | re.ASCII,
+)
+_LABELLED_KEY = re.compile(
+    rf"(?P<label>{_KEY_LABEL}){_HEX64}", re.IGNORECASE | re.ASCII
 )
 _BEARER = re.compile(
     rf"(?P<label>\bBearer{_SPACE}+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE | re.ASCII
@@ -84,6 +85,23 @@ _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str], str]
 _SECRET_NAME = (
     rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
 )
+
+
+#: A partial line's end that a rule could still complete: a key label (or its start) and part of a
+#: key, a secret name with part of its value, ``Bearer`` and part of a token, or part of a JWT.
+_RULE_TAIL = re.compile(
+    r"(?:"
+    rf"(?:{_KEY_LABEL})(?:0x?)?[0-9a-fA-F]{{0,63}}"
+    rf"|(?:{_KEY_LABEL_START}|[\"'])(?:private_?)?key[\"']?{_SPACE}*"
+    rf"|(?:[\"']|(?<![{_NAME_CHARS}])){_SECRET_NAME}[\"']?{_SPACE}*"
+    rf"(?:[:=]{_SPACE}*(?:[\"'][^\n]*|[^{_SPACE_CHARS}\"',;&(){{}}\[\]]*))?"
+    rf"|\bBearer(?:{_SPACE}+[A-Za-z0-9\-._~+/]*=*)?"
+    r"|(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-.]*"
+    r")\Z",
+    re.IGNORECASE | re.ASCII,
+)
+#: How far back from a partial line's end a rule's unfinished match is looked for.
+_RULE_TAIL_REACH = 512
 
 
 def env_kind(name: str) -> str:
@@ -208,11 +226,11 @@ class HeldValueRegistry:
                 names=tuple(text for starts in held for text in starts.names),
             )
 
-    def unfinished_start(self, text: str) -> int:
-        """Where a held match that more text could still complete starts in ``text``, moved back out of any match it would split; ``len(text)`` if none."""
+    def unfinished_start(self, text: str, before: t.Optional[int] = None) -> int:
+        """Where a held match that more text could still complete starts in ``text`` (or ``before``, if earlier), moved back out of any match it would split; ``len(text)`` if none."""
         with self._lock:
             starts = self._all_starts
-        start = len(text)
+        start = len(text) if before is None else min(before, len(text))
         for name in starts.names:
             found = text.find(name)
             if found != -1:
@@ -632,7 +650,7 @@ class RedactingStream(io.TextIOBase):
         return rest
 
     def flush(self) -> None:
-        """Write out the partial line up to any held value it may end partway through, redacted; then flush the wrapped stream."""
+        """Write out the partial line up to any held value or rule match it may end partway through, redacted; then flush the wrapped stream."""
         self._write_partial(final=False)
 
     def close(self) -> None:
@@ -666,10 +684,38 @@ class RedactingStream(io.TextIOBase):
         return self._wrapped.isatty()
 
 
+def _rule_unfinished_start(text: str) -> int:
+    """Where a rule's match that more text could still complete starts at the end of ``text``: a seed phrase, or a ``_RULE_TAIL``; ``len(text)`` if none."""
+    tail = _RULE_TAIL.search(text, max(0, len(text) - _RULE_TAIL_REACH))
+    return min(_phrase_tail_start(text), tail.start() if tail else len(text))
+
+
+def _phrase_tail_start(text: str) -> int:
+    """Where the run of whitespace-separated BIP-39 words that ends ``text`` starts (its last word may be cut short); ``len(text)`` if none."""
+    start = len(text)
+    end = len(text.rstrip())
+    while True:
+        word_end = end
+        while end > 0 and text[end - 1].isascii() and text[end - 1].isalpha():
+            end -= 1
+        word = text[end:word_end].lower()
+        cut_short = word_end == len(text) and word in _BIP39_PREFIXES
+        if not word or not (word in _BIP39_WORDS or cut_short):
+            return start
+        if end > 0 and (text[end - 1].isalnum() or text[end - 1] == "_"):
+            return start
+        start = end
+        gap_end = end
+        while end > 0 and text[end - 1].isspace():
+            end -= 1
+        if end == gap_end:
+            return start
+
+
 def _unfinished_start(text: str) -> int:
-    """``HeldValueRegistry.unfinished_start`` on the process-wide registry; on a failure, the start of ``text``."""
+    """Where the part of ``text`` a flush must keep back starts (a held value's or a rule's unfinished match); on a failure, the start of ``text``."""
     try:
-        return _REGISTRY.unfinished_start(text)
+        return _REGISTRY.unfinished_start(text, before=_rule_unfinished_start(text))
     except Exception as e:  # pylint: disable=broad-except
         _report_redaction_failure(e)
         return 0
