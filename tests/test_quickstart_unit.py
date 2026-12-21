@@ -640,6 +640,16 @@ class TestSetUserEnvValue:
         assert template["env_variables"]["API_KEY"]["value"] == "fake-quick-0001"
         assert redact("key fake-quick-0001") == "key [REDACTED:env:API_KEY]"
 
+    @pytest.mark.parametrize(("value", "text"), [(42, "42"), (True, "True")])
+    def test_stores_a_template_default_as_text(self, value: Any, text: str) -> None:
+        """A non-text default, such as a JSON number or bool, is stored and held as its text."""
+        template: Dict[str, Any] = {"env_variables": {"MAX_BET": {"value": None}}}
+
+        set_user_env_value(template, "MAX_BET", value)  # type: ignore[arg-type]
+
+        assert template["env_variables"]["MAX_BET"]["value"] == text
+        assert redact(f"MAX_BET={text}") == "MAX_BET=[REDACTED:env:MAX_BET]"
+
 
 class TestGetService:
     """Tests for get_service."""
