@@ -55,7 +55,7 @@ _SPACE_CHARS = (
 )
 _SPACE = rf"[{_SPACE_CHARS}]"
 _HEX64 = r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"
-_ADDRESS = re.compile(r"(?:0x)?[0-9a-fA-F]{40}")
+_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
 _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
@@ -128,7 +128,7 @@ def _json_escaped(value: str) -> str:
 def _replace_named_value(match: t.Match[str], replacement: str) -> str:
     """Replace the value of a named-value match, keeping its name and quotes."""
     value = match.group("quoted") or match.group("bare")
-    if not value or _MARKER.fullmatch(value) or _ADDRESS.fullmatch(value):
+    if not value or _MARKER.fullmatch(value):
         return match.group(0)
     quote = match.group("q2") or ""
     return f"{match.group('label')}{quote}{replacement}{quote}"
@@ -402,19 +402,36 @@ def _redact_secret_values(text: str) -> str:
 def _replace_secret_value(match: t.Match[str]) -> str:
     """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
     is_token_name = "token" in match.group("label").lower()
-    if is_token_name and _BARE_INTEGER.fullmatch(match.group("bare") or ""):
+    value = match.group("quoted") or match.group("bare") or ""
+    if is_token_name and (
+        _BARE_INTEGER.fullmatch(match.group("bare") or "") or _ADDRESS.fullmatch(value)
+    ):
         return match.group(0)
     return _replace_named_value(match, _marker(TOKEN_KIND))
 
 
-def redact(text: str) -> str:
-    """Apply every redaction rule to ``text``, in order."""
+#: Passes until the output stops changing; a replaced value can expose a secret written right after it.
+_MAX_PASSES = 4
+
+
+def _redact_once(text: str) -> str:
+    """Apply every redaction rule to ``text`` once, in order."""
     # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
     text = _redact_seed_phrases(text)
     text = _redact_private_keys(text)
     return _redact_tokens(text)
+
+
+def redact(text: str) -> str:
+    """Apply every redaction rule to ``text`` until a further pass changes nothing."""
+    for _ in range(_MAX_PASSES):
+        redacted = _redact_once(text)
+        if redacted == text:
+            break
+        text = redacted
+    return text
 
 
 #: The redactor failures already reported on the raw stderr, as (type, file, line).
