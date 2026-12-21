@@ -35,11 +35,9 @@ from operate.exceptions import (
 from tests.constants import launch_client
 from tests.test_agent_assets import (
     AGENT_HASH,
-    FULL_RELEASE,
     POLYSTRAT_HASH,
     TRADER_HASH,
     _github,
-    _response,
 )
 from tests.test_cli_unit import _make_mock_operate, _open_app
 
@@ -51,21 +49,6 @@ NEXT_RELEASE: t.Dict[str, t.Any] = {
     "is_aea": True,
     "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.45.0"},
 }
-NEXT_RELEASE_URL = (
-    "https://api.github.com/repos/valory-xyz/trader/releases/tags/v0.45.0"
-)
-NEXT_PACKAGES_URL = "https://raw.githubusercontent.com/valory-xyz/trader/refs/tags/v0.45.0/packages/packages.json"
-
-
-def _next_release_github(service_hash: str) -> t.Callable[..., t.Any]:
-    """Stand in for `requests.get`: NEXT_RELEASE is a full release whose packages.json lists `service_hash`."""
-    answers = {
-        NEXT_RELEASE_URL: _response(200, FULL_RELEASE),
-        NEXT_PACKAGES_URL: _response(
-            200, {"dev": {"service/valory/trader_pearl/0.1.0": service_hash}}
-        ),
-    }
-    return lambda url, timeout: answers[url]
 
 
 def _var(value: str) -> t.Dict[str, t.Any]:
@@ -172,12 +155,18 @@ class TestApi:
         """A failed lookup answers the download-failure 502 Pearl shows its download toast for."""
         body = _create() if method == "post" else {"hash": POLYSTRAT_HASH}
         url = "/api/v2/service" if method == "post" else "/api/v2/service/sc-1"
-        with patch(
-            "operate.services.agent_assets.requests.get", side_effect=_unreachable
+        with (
+            patch(
+                "operate.services.agent_assets.requests.get", side_effect=_unreachable
+            ),
+            patch("operate.cli.logger") as logger,
         ):
             response = getattr(client, method)(url, json=body)
 
         assert response.status_code == 502
+        logged = logger.error.call_args_list[0].args[0]
+        assert "valory-xyz/trader@v0.44.0" in logged
+        assert ("sc-1" in logged) == (method != "post")
         assert response.json() == {
             "error": "Failed to download the service package. Please check the logs.",
             "error_code": "SERVICE_PACKAGE_DOWNLOAD_FAILED",
@@ -327,9 +316,9 @@ class TestApi:
         client.manager.update.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("release", "status"),
+        "release",
         [
-            pytest.param(NEXT_RELEASE, 400, id="hash-not-in-new-release"),
+            pytest.param(NEXT_RELEASE, id="hash-not-in-new-release"),
             pytest.param(
                 {
                     "is_aea": True,
@@ -339,24 +328,26 @@ class TestApi:
                         "version": "v0.44.0",
                     },
                 },
-                400,
                 id="untrusted-repo",
             ),
         ],
     )
     def test_agent_release_change_runs_release_check(
-        self, client: t.Any, release: t.Dict[str, t.Any], status: int
+        self, client: t.Any, release: t.Dict[str, t.Any]
     ) -> None:
         """Changing agent_release with the hash kept checks the stored hash against the new release."""
         with patch(
             "operate.services.agent_assets.requests.get",
-            side_effect=_next_release_github(AGENT_HASH),
+            side_effect=_github(
+                packages={"dev": {"service/valory/trader_pearl/0.1.0": AGENT_HASH}},
+                tag="v0.45.0",
+            ),
         ):
             response = client.patch(
                 "/api/v2/service/sc-1", json={"agent_release": release}
             )
 
-        assert response.status_code == status
+        assert response.status_code == 400
         assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
         client.manager.update.assert_not_called()
 
@@ -364,7 +355,10 @@ class TestApi:
         """Moving to a release that lists the stored hash is accepted."""
         with patch(
             "operate.services.agent_assets.requests.get",
-            side_effect=_next_release_github(TRADER_HASH),
+            side_effect=_github(
+                packages={"dev": {"service/valory/trader_pearl/0.1.0": TRADER_HASH}},
+                tag="v0.45.0",
+            ),
         ):
             response = client.put(
                 "/api/v2/service/sc-1",

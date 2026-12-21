@@ -315,6 +315,35 @@ class TestServiceEnvCheck:
         assert Service.load(service.path).json == stored
         assert service.hash == stored["hash"]
 
+    def test_refusal_keeps_a_same_named_stored_package(self, tmp_path: Path) -> None:
+        """The env rule runs before a stored package with the download's directory name is replaced, so a refusal keeps it."""
+        service = _make_service(tmp_path, package_path="trader_pearl")
+        assert service.hash != TRADER_PEARL_CID
+        stored_package = service.path / "trader_pearl"
+        shutil.copytree(TRADER_PEARL, stored_package)
+        (stored_package / "marker").write_text("stored", "utf-8")
+        stored = Service.load(service.path).json
+
+        with (
+            patch.object(
+                Service, "service_public_id", return_value="valory/trader_pearl:0.1.0"
+            ),
+            pytest.raises(EnvVariableNotAllowedError),
+        ):
+            service.update(
+                {
+                    "hash": TRADER_PEARL_CID,
+                    "env_variables": {"MECH_REQUEST_PRICE": _var("1")},
+                },  # type: ignore[typeddict-item]
+                allow_different_service_public_id=True,
+                partial_update=True,
+                check_env=True,
+            )
+
+        assert (stored_package / "marker").read_text("utf-8") == "stored"
+        assert (stored_package / "service.yaml").exists()
+        assert Service.load(service.path).json == stored
+
     def test_hash_change_checks_the_new_package(self, tmp_path: Path) -> None:
         """A hash-changing update checks names against the package it moves to, not the stored one."""
         service = _make_service(tmp_path, package_path="old_package")

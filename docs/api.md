@@ -2181,7 +2181,7 @@ Get service refill requirements.
 
 Create a new service.
 
-`agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
+`agent_release` must have a boolean `is_aea` and string `owner`, `name` and `version` in `repository`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
 The service package must be a service of a trusted, published agent release named by `agent_release`, and every `env_variables` entry must be declared by the package and pass the [env rule](services-and-deployment.md#accepted-service-packages); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`. A release lookup GitHub does not answer returns the `502` below.
 
@@ -2359,7 +2359,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
-If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag, with a boolean `is_aea`. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
+If the body includes `agent_release`, it must have a boolean `is_aea` and string `owner`, `name` and `version` in `repository`. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
 The resulting hash and release are the body's `hash` and `agent_release`, or the stored ones when absent:
 

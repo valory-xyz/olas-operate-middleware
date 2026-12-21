@@ -1917,6 +1917,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         except ServicePackageNotAllowedError as e:
             return _refusal(e, service_config_id)
         except AgentReleaseLookupError as e:
+            logger.error(
+                f"Release lookup for {service_config_id} "
+                f"({agent_release.owner}/{agent_release.repo}@{agent_release.release}) failed: {e}"
+            )
             return _package_download_error(e)
         return None
 

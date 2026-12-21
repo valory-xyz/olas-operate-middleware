@@ -707,13 +707,14 @@ def _github(
     packages: t.Any = None,
     release_status: int = 200,
     packages_status: int = 200,
+    tag: str = "v0.44.0",
 ) -> t.Callable[..., t.Any]:
-    """Stand in for `requests.get`, answering the release and packages.json URLs."""
+    """Stand in for `requests.get`, answering the release and packages.json URLs of trader's `tag`."""
     answers = {
-        RELEASE_URL: _response(
+        RELEASE_URL.replace("v0.44.0", tag): _response(
             release_status, FULL_RELEASE if release is None else release
         ),
-        PACKAGES_URL: _response(
+        PACKAGES_URL.replace("v0.44.0", tag): _response(
             packages_status, PACKAGES_JSON if packages is None else packages
         ),
     }
