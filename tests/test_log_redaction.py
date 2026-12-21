@@ -1227,3 +1227,33 @@ class TestFilterAndStreams:
         finally:
             release.set()
             writer.join(5)
+
+    def test_concurrent_writes_lose_and_repeat_nothing(self) -> None:
+        """Text written in pieces from several threads at once is all written out, once."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        threads_count, writes_each = 8, 300
+
+        def write_pieces(number: int) -> None:
+            for _ in range(writes_each):
+                stream.write(f"t{number} ")
+                stream.write("end\n")
+
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            writers = [
+                threading.Thread(target=write_pieces, args=(n,))
+                for n in range(threads_count)
+            ]
+            for writer in writers:
+                writer.start()
+            for writer in writers:
+                writer.join(30)
+        finally:
+            sys.setswitchinterval(interval)
+
+        words = out.getvalue().split()
+        assert len(words) == 2 * threads_count * writes_each
+        for number in range(threads_count):
+            assert words.count(f"t{number}") == writes_each
