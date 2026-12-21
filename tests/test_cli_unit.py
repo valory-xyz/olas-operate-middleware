@@ -63,6 +63,7 @@ from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
 from operate.operate_types import Chain, DeploymentStatus, PrestartCheckStatus
+from operate.services.agent_assets import AgentRelease
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
     DeploymentManager,
@@ -97,7 +98,8 @@ _TEST_PW_CORRECT = "corr" + "ect"
 VALORY_TEMPLATE = {
     "name": "test",
     "agent_release": {
-        "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.1.0"}
+        "is_aea": True,
+        "repository": {"owner": "valory-xyz", "name": "trader", "version": "v0.1.0"},
     },
 }
 
@@ -153,7 +155,7 @@ def _open_app(
     *,
     health_checker_off: bool = False,
     env: "Optional[dict]" = None,
-    service_allowlist: "Optional[Any]" = None,
+    check_releases: bool = False,
 ) -> tuple:
     """
     Return an ExitStack with all patches applied, plus the FastAPI app.
@@ -168,13 +170,9 @@ def _open_app(
     """
     stack = ExitStack()
     stack.enter_context(patch("operate.cli.OperateApp", return_value=mock_operate))
-    # Accept every service unless a test supplies an allowlist to check against.
-    stack.enter_context(
-        patch(
-            "operate.cli.ServiceAllowlist.load",
-            return_value=service_allowlist or MagicMock(),
-        )
-    )
+    # Accept every agent release unless a test checks them, so no test reaches GitHub.
+    if not check_releases:
+        stack.enter_context(patch("operate.cli.check_agent_release"))
     mock_hc_cls = stack.enter_context(patch("operate.cli.HealthChecker"))
     mock_hc_cls.NUMBER_OF_FAILS_DEFAULT = 60
     # The deployment routes serialise whatever get_liveness returns, so the
@@ -4796,13 +4794,14 @@ def _release(
     """Return a service template whose agent release names the given repository."""
     return {
         "agent_release": {
-            "repository": {"owner": owner, "name": name, "version": version}
+            "is_aea": True,
+            "repository": {"owner": owner, "name": name, "version": version},
         }
     }
 
 
-class TestAgentReleasePublisher:
-    """Service templates may only name agent releases from a known publisher."""
+class TestAgentReleaseShape:
+    """The create and update handlers' `agent_release` checks before any lookup."""
 
     @staticmethod
     def _operate() -> MagicMock:
@@ -4818,6 +4817,7 @@ class TestAgentReleasePublisher:
         [
             pytest.param(_release("someone-else"), id="other-owner"),
             pytest.param(_release("valory-xyz-fork"), id="owner-with-suffix"),
+            pytest.param(_release(name="meme-ooorr"), id="untrusted-repo"),
             pytest.param(_release(""), id="empty-owner"),
             pytest.param(_release(None), id="null-owner"),
             pytest.param(_release(["valory-xyz"]), id="non-string-owner"),
@@ -4841,25 +4841,67 @@ class TestAgentReleasePublisher:
             pytest.param(_release(version=1), id="version-non-string"),
         ],
     )
-    def test_create_refuses_unknown_publisher(self, template: dict) -> None:
-        """Create refuses a template without a known publisher and creates nothing."""
+    def test_create_refuses_malformed_or_untrusted_release(
+        self, template: dict
+    ) -> None:
+        """No GitHub request is made for a release that cannot be accepted."""
         m = self._operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        with stack, patch("operate.services.agent_assets.requests.get") as get:
             with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.BAD_REQUEST
+        get.assert_not_called()
         m.service_manager.return_value.create.assert_not_called()
 
-    def test_create_refuses_non_object_template(self) -> None:
-        """A template that is not a JSON object is refused."""
+    @pytest.mark.parametrize("method", ["post", "put"])
+    @pytest.mark.parametrize(
+        "template",
+        [
+            pytest.param(_release(name="../other/repo"), id="name-multi-segment"),
+            pytest.param(_release(name="trader/x"), id="name-slash"),
+            pytest.param(_release(name=".."), id="name-dots-only"),
+            pytest.param(
+                _release(version="../../../../other/repo/releases/tags/v1"),
+                id="version-multi-segment",
+            ),
+            pytest.param(_release(version=".hidden"), id="version-leading-dot"),
+            pytest.param(_release(version="v1 "), id="version-space"),
+        ],
+    )
+    def test_release_check_alone_refuses_unusable_strings(
+        self, method: str, template: dict
+    ) -> None:
+        """A release of well-formed strings reaches the release check, whose refusal it answers."""
+        m = self._operate()
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        path = "/api/v2/service" if method == "post" else "/api/v2/service/svc1"
+        with stack, patch("operate.services.agent_assets.requests.get") as get:
+            with launch_client(app) as c:
+                resp = getattr(c, method)(path, json={"hash": "bafy", **template})
+        assert resp.status_code == HTTPStatus.BAD_REQUEST
+        assert resp.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        get.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("post", "/api/v2/service"),
+            ("put", "/api/v2/service/svc1"),
+            ("patch", "/api/v2/service/svc1"),
+        ],
+    )
+    def test_refuses_non_object_template(self, method: str, path: str) -> None:
+        """A template that is not a JSON object is refused, on create and on update."""
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
-                resp = c.post("/api/v2/service", json=["valory-xyz"])
+                resp = getattr(c, method)(path, json=["valory-xyz"])
         assert resp.status_code == HTTPStatus.BAD_REQUEST
+        assert resp.json() == {"error": "Service template must be a JSON object."}
         m.service_manager.return_value.create.assert_not_called()
+        m.service_manager.return_value.update.assert_not_called()
 
     @pytest.mark.parametrize("method", ["put", "patch"])
     @pytest.mark.parametrize(
@@ -4874,16 +4916,17 @@ class TestAgentReleasePublisher:
             ),
         ],
     )
-    def test_update_refuses_unknown_publisher(
+    def test_update_refuses_malformed_or_untrusted_release(
         self, method: str, template: dict
     ) -> None:
-        """Update refuses a template naming an unknown publisher and changes nothing."""
+        """No GitHub request is made for a release that cannot be accepted."""
         m = self._operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        with stack, patch("operate.services.agent_assets.requests.get") as get:
             with launch_client(app) as c:
                 resp = getattr(c, method)("/api/v2/service/svc1", json=template)
         assert resp.status_code == HTTPStatus.BAD_REQUEST
+        get.assert_not_called()
         m.service_manager.return_value.update.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -4894,17 +4937,28 @@ class TestAgentReleasePublisher:
             pytest.param(
                 _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
             ),
-            pytest.param(_release(name="meme_ooorr", version="v0.1.2-a.b"), id="dots"),
+            pytest.param(_release(name="trader_x", version="v0.1.2-a.b"), id="dots"),
         ],
     )
-    def test_create_accepts_known_publisher(self, template: dict) -> None:
-        """A known publisher with a plain repository name and tag is accepted."""
+    def test_create_passes_well_formed_release_to_check(self, template: dict) -> None:
+        """A well-formed release is handed to the release check with the template's hash."""
         m = self._operate()
-        stack, app, _, _ = _open_app(m)
-        with stack:
+        template = {**template, "hash": "bafybeihash"}
+        stack, app, _, _ = _open_app(m, check_releases=True)
+        with stack, patch("operate.cli.check_agent_release") as check:
             with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=template)
         assert resp.status_code == HTTPStatus.OK
+        repository = template["agent_release"]["repository"]
+        check.assert_called_once_with(
+            "bafybeihash",
+            AgentRelease(
+                owner=repository["owner"],
+                repo=repository["name"],
+                release=repository["version"],
+                is_aea=True,
+            ),
+        )
         m.service_manager.return_value.create.assert_called_once()
 
     @pytest.mark.parametrize("method", ["put", "patch"])

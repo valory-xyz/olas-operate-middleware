@@ -53,7 +53,7 @@ class InsufficientFundsException(Exception):
 
 
 class ServicePackageDownloadError(Exception):
-    """The service package could not be downloaded from the IPFS registry."""
+    """The service package, or the agent release that vouches for it, could not be fetched, verified or read."""
 
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""
@@ -72,12 +72,16 @@ class PackageOutsideTargetDirError(ServicePackageDownloadError):
     """A downloaded package is not named as a directory in its target directory."""
 
 
-class ServiceAllowlistError(Exception):
-    """The shipped service allowlist is missing or malformed."""
+class PackageServiceConfigError(ServicePackageDownloadError):
+    """A package's service.yaml is missing or not readable YAML."""
+
+
+class AgentReleaseLookupError(ServicePackageDownloadError):
+    """The agent release or its packages.json could not be read."""
 
 
 class ServicePackageNotAllowedError(Exception):
-    """The service package, or its agent release, is not in the allowlist."""
+    """The service package is not a service of a trusted, accepted agent release."""
 
     error_code: t.ClassVar[str] = "SERVICE_PACKAGE_NOT_ALLOWED"
 
@@ -87,7 +91,7 @@ class ServicePackageNotAllowedError(Exception):
 
 
 class EnvVariableNotAllowedError(Exception):
-    """A service env variable is not allowed: its name is forbidden, or it does not match what its package declares."""
+    """A service env variable is not allowed: its name is forbidden or not declared by its package, or its value is not a string within the size cap."""
 
     error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
 

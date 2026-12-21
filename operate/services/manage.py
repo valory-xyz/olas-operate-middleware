@@ -362,7 +362,9 @@ class ServiceManager:
             )
 
         return self.create(
-            service_template=service_template, agent_addresses=agent_addresses
+            service_template=service_template,
+            agent_addresses=agent_addresses,
+            check_env=False,
         )
 
     def load(
@@ -386,18 +388,21 @@ class ServiceManager:
         self,
         service_template: ServiceTemplate,
         agent_addresses: t.Optional[t.List[str]] = None,
+        check_env: bool = True,
     ) -> Service:
         """
         Create a service
 
         :param service_template: Service template
         :param agent_addresses: Agents' addresses to be used for the service.
+        :param check_env: Passed to `Service.new`.
         :return: Service instance
         """
         service = Service.new(
             agent_addresses=agent_addresses or [],
             storage=self.path,
             service_template=service_template,
+            check_env=check_env,
         )
 
         if not service.agent_addresses:
@@ -694,7 +699,6 @@ class ServiceManager:
                         "activity_checker"
                     ),
                     "MECH_CONTRACT_ADDRESS": mech_configs.priority_mech_address,
-                    "MECH_REQUEST_PRICE": "10000000000000000",
                     "USE_MECH_MARKETPLACE": mech_configs.use_mech_marketplace,
                     "USE_OFFCHAIN": str(use_offchain).lower(),
                 }
@@ -2910,6 +2914,7 @@ class ServiceManager:
         service_template: ServiceTemplate,
         allow_different_service_public_id: bool = False,
         partial_update: bool = True,
+        check_env: bool = True,
     ) -> Service:
         """Update a service."""
 
@@ -2919,6 +2924,7 @@ class ServiceManager:
             service_template=service_template,
             allow_different_service_public_id=allow_different_service_public_id,
             partial_update=partial_update,
+            check_env=check_env,
         )
         return service
 
