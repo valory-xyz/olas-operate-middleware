@@ -21,6 +21,7 @@
 
 import enum
 import json
+import threading
 import traceback
 import typing as t
 from dataclasses import dataclass, field
@@ -267,6 +268,10 @@ class MasterWallet(LocalResource):
         """Retrieve the mnemonic"""
         raise NotImplementedError()
 
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt the mnemonic file with the current password hasher's parameters."""
+        raise NotImplementedError()
+
     def create_safe(
         self,
         chain: Chain,
@@ -374,6 +379,8 @@ class EthereumMasterWallet(
     _file = ledger_type.config_file
     _key = ledger_type.key_file
     _crypto_cls = EthereumCrypto
+    # Wallets are loaded afresh per request, so the writers of the mnemonic file share a class-level lock.
+    _mnemonic_file_lock = threading.Lock()
 
     def _pre_transfer_checks(
         self,
@@ -1149,6 +1156,43 @@ class EthereumMasterWallet(
         self._reencrypt_mnemonic(old_password=old_password, new_password=new_password)
         self.password = new_password
 
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt the mnemonic file with the current hasher's parameters; a failure is logged, never raised."""
+        with self._mnemonic_file_lock:
+            try:
+                if not self.mnemonic_path.exists():
+                    return
+                current = EncryptedData.load(self.mnemonic_path)
+                if current.uses_current_params():
+                    return
+                try:
+                    plaintext = current.decrypt(password)
+                except InvalidToken:
+                    self._log_mnemonic_out_of_sync()
+                    return
+                upgraded = EncryptedData.new(
+                    path=self.mnemonic_path,
+                    password=password,
+                    plaintext_bytes=plaintext,
+                )
+                if upgraded.decrypt(password) != plaintext:
+                    raise ValueError("The re-encrypted mnemonic does not match.")
+                upgraded.store_confirmed()
+            except Exception:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not finish re-encrypting the mnemonic at %s.",
+                    self.mnemonic_path,
+                    exc_info=True,
+                )
+
+    def _log_mnemonic_out_of_sync(self) -> None:
+        logger.warning(
+            "Could not decrypt mnemonic at %s with the current password; "
+            "leaving the blob untouched. Use the seed-phrase recovery "
+            "flow to resync.",
+            self.mnemonic_path,
+        )
+
     def _reencrypt_mnemonic(self, *, old_password: str, new_password: str) -> None:
         """Re-encrypt the on-disk mnemonic blob with ``new_password``.
 
@@ -1158,24 +1202,20 @@ class EthereumMasterWallet(
         continue so the rest of the password change still completes.
         Other failures (corrupted blob, OS errors) propagate.
         """
-        if not self.mnemonic_path.exists():
-            return
-        try:
-            plaintext = EncryptedData.load(self.mnemonic_path).decrypt(old_password)
-        except InvalidToken:
-            logger.warning(
-                "Could not decrypt mnemonic at %s with the current password; "
-                "leaving the blob untouched. Use the seed-phrase recovery "
-                "flow to resync.",
-                self.mnemonic_path,
-            )
-            return
-        create_backup(self.mnemonic_path)
-        EncryptedData.new(
-            path=self.mnemonic_path,
-            password=new_password,
-            plaintext_bytes=plaintext,
-        ).store()
+        with self._mnemonic_file_lock:
+            if not self.mnemonic_path.exists():
+                return
+            try:
+                plaintext = EncryptedData.load(self.mnemonic_path).decrypt(old_password)
+            except InvalidToken:
+                self._log_mnemonic_out_of_sync()
+                return
+            create_backup(self.mnemonic_path)
+            EncryptedData.new(
+                path=self.mnemonic_path,
+                password=new_password,
+                plaintext_bytes=plaintext,
+            ).store()
 
     def is_mnemonic_valid(self, mnemonic: str) -> bool:
         """Verifies if the provided BIP-39 mnemonic is valid."""
@@ -1216,13 +1256,14 @@ class EthereumMasterWallet(
         # Mnemonic recovery already has the plaintext in-hand — refresh the
         # blob unconditionally so the user-supplied phrase is what's stored
         # under the new password.
-        if self.mnemonic_path.exists():
-            create_backup(self.mnemonic_path)
-        EncryptedData.new(
-            path=self.mnemonic_path,
-            password=new_password,
-            plaintext_bytes=mnemonic.encode("utf-8"),
-        ).store()
+        with self._mnemonic_file_lock:
+            if self.mnemonic_path.exists():
+                create_backup(self.mnemonic_path)
+            EncryptedData.new(
+                path=self.mnemonic_path,
+                password=new_password,
+                plaintext_bytes=mnemonic.encode("utf-8"),
+            ).store()
         self.password = new_password
 
     def create_safe(
@@ -1935,6 +1976,21 @@ class MasterWalletManager:
                 return False
 
         return True
+
+    def upgrade_mnemonic_encryption(self, password: str) -> None:
+        """Re-encrypt every wallet's mnemonic file at the current hasher's cost; a wallet that fails is logged and skipped."""
+        for ledger_type in LedgerType:
+            if not self.exists(ledger_type=ledger_type):
+                continue
+            try:
+                self.load(ledger_type=ledger_type).upgrade_mnemonic_encryption(password)
+            except Exception:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not re-encrypt the %s wallet's mnemonic in %s.",
+                    ledger_type.name,
+                    self.path,
+                    exc_info=True,
+                )
 
     def update_password(self, new_password: str) -> None:
         """Updates password of manager and wallets."""

@@ -68,7 +68,7 @@ class ConcreteDeploymentRunner(BaseDeploymentRunner):
     def _start_tendermint(self) -> None:
         """No-op tendermint start."""
 
-    def _start_agent(self, password: str) -> None:
+    def _start_agent(self, key_secret: str) -> None:
         """No-op agent start."""
 
 
@@ -605,7 +605,7 @@ class TestSetupAgent:
             patch.object(AgentAssetManager, "extract_agent_zip") as _,
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
-            runner._setup_agent(password="testpass")  # nosec B106
+            runner._setup_agent(key_secret="testpass")  # nosec B106
 
     def test_failure_all_attempts_raises_last_exception(self, tmp_path: Path) -> None:
         """_setup_agent raises the last exception after all attempts fail."""
@@ -623,7 +623,7 @@ class TestSetupAgent:
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
             with pytest.raises(RuntimeError, match="cmd failed"):
-                runner._setup_agent(password="testpass")  # nosec B106
+                runner._setup_agent(key_secret="testpass")  # nosec B106
 
     def test_retry_then_succeed(self, tmp_path: Path) -> None:
         """_setup_agent retries and succeeds after initial failures."""
@@ -647,7 +647,7 @@ class TestSetupAgent:
             patch.object(AgentAssetManager, "extract_agent_zip") as _,
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
-            runner._setup_agent(password="testpass")  # nosec B106
+            runner._setup_agent(key_secret="testpass")  # nosec B106
 
         # 1 call on attempt 1 (fails), 1 call on attempt 2 (fails),
         # 5 calls on attempt 3 (succeeds) → 7 total
@@ -678,7 +678,7 @@ class TestSetupAgent:
             patch.object(AgentAssetManager, "extract_agent_zip") as _,
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
-            runner._setup_agent(password="testpass")  # nosec B106
+            runner._setup_agent(key_secret="testpass")  # nosec B106
 
         # rmtree called at least once because agent dir existed
         mock_rmtree.assert_called()
@@ -696,8 +696,8 @@ class TestStart:
         """start() calls _start and returns on first success."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=True)
         with patch.object(runner, "_start") as mock_start:
-            runner.start(password="testpass")  # nosec B106
-        mock_start.assert_called_once_with(password="testpass")  # nosec B106
+            runner.start(key_secret="testpass")  # nosec B106
+        mock_start.assert_called_once_with(key_secret="testpass")  # nosec B106
 
     def test_start_raises_after_all_attempts_fail(self, tmp_path: Path) -> None:
         """start() raises RuntimeError after START_TRIES failures."""
@@ -706,7 +706,7 @@ class TestStart:
             patch.object(runner, "_start", side_effect=RuntimeError("boom")),
             pytest.raises(RuntimeError, match="Failed to start"),
         ):
-            runner.start(password="testpass")  # nosec B106
+            runner.start(key_secret="testpass")  # nosec B106
 
     def test_start_does_not_retry_port_in_use(self, tmp_path: Path) -> None:
         """start() raises a port conflict at once instead of retrying it."""
@@ -716,7 +716,7 @@ class TestStart:
             patch.object(runner, "_start", side_effect=error) as mock_start,
             pytest.raises(PortInUseError) as raised,
         ):
-            runner.start(password="testpass")  # nosec B106
+            runner.start(key_secret="testpass")  # nosec B106
         assert raised.value is error
         mock_start.assert_called_once()
 
@@ -728,7 +728,7 @@ class TestStart:
             patch.object(runner, "_start_tendermint") as mock_tm,
             patch.object(runner, "_start_agent"),
         ):
-            runner._start(password="testpass")  # nosec B106
+            runner._start(key_secret="testpass")  # nosec B106
         mock_tm.assert_called_once()
 
     def test_internal_start_skips_tendermint_when_not_is_aea(
@@ -742,7 +742,7 @@ class TestStart:
             patch.object(runner, "_start_tendermint") as mock_tm,
             patch.object(runner, "_start_agent"),
         ):
-            runner._start(password="testpass")  # nosec B106
+            runner._start(key_secret="testpass")  # nosec B106
         mock_tm.assert_not_called()
 
     def test_internal_start_frees_ports_before_launch(self, tmp_path: Path) -> None:
@@ -759,7 +759,7 @@ class TestStart:
             patch.object(runner, "_start_tendermint"),
             patch.object(runner, "_start_agent"),
         ):
-            runner._start(password="testpass")  # nosec B106
+            runner._start(key_secret="testpass")  # nosec B106
         mock_free.assert_called_once()
 
     def test_free_deployment_ports_reaps_both_ports_for_aea(
@@ -1690,7 +1690,7 @@ class TestResolveAgentStartArgs:
             runner, "_agent_runner_supports_password_stdin"
         ) as mock_probe:
             args, use_stdin = runner._resolve_agent_start_args(
-                password="pw"  # nosec B106
+                key_secret="pw"  # nosec B106
             )
         mock_probe.assert_not_called()
         assert args == ["/fake/agent_runner", "-s", "run", "--password", "pw"]
@@ -1703,35 +1703,35 @@ class TestResolveAgentStartArgs:
             runner, "_agent_runner_supports_password_stdin", return_value=False
         ) as mock_probe:
             args, use_stdin = runner._resolve_agent_start_args(
-                password="pw"  # nosec B106
+                key_secret="pw"  # nosec B106
             )
         mock_probe.assert_called_once_with(binary="/fake/agent_runner")
         assert args == ["/fake/agent_runner", "--password", "pw"]
         assert use_stdin is False
 
-    def test_is_aea_false_with_stdin_support_omits_password(
+    def test_is_aea_false_with_stdin_support_omits_key_secret(
         self, tmp_path: Path
     ) -> None:
-        """A stdin-capable binary gets --password-stdin and no password on argv."""
+        """A stdin-capable binary gets --password-stdin and no key secret on argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         with patch.object(
             runner, "_agent_runner_supports_password_stdin", return_value=True
         ):
             args, use_stdin = runner._resolve_agent_start_args(
-                password="pw"  # nosec B106
+                key_secret="pw"  # nosec B106
             )
         assert args == ["/fake/agent_runner", PASSWORD_STDIN_ARG]
         assert use_stdin is True
         assert "pw" not in args  # nosec B105
 
-    def test_password_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
-        """A password value equal to the flag string never enables stdin mode."""
+    def test_key_secret_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
+        """A key secret equal to the flag string never enables stdin mode."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         with patch.object(
             runner, "_agent_runner_supports_password_stdin", return_value=False
         ):
             args, use_stdin = runner._resolve_agent_start_args(
-                password=PASSWORD_STDIN_ARG  # nosec B106
+                key_secret=PASSWORD_STDIN_ARG  # nosec B106
             )
         assert args == ["/fake/agent_runner", "--password", PASSWORD_STDIN_ARG]
         assert use_stdin is False
@@ -1967,19 +1967,21 @@ class TestAgentRunnerHelpCache:
 
 
 # ---------------------------------------------------------------------------
-# _write_password_to_stdin tests
+# _write_key_secret_to_stdin tests
 # ---------------------------------------------------------------------------
 
 
-class TestWritePasswordToStdin:
-    """Tests for _write_password_to_stdin."""
+class TestWriteKeySecretToStdin:
+    """Tests for _write_key_secret_to_stdin."""
 
-    def test_writes_password_line_and_closes_pipe(self, tmp_path: Path) -> None:
-        """Password plus newline is written as bytes, then the pipe is closed."""
+    def test_writes_key_secret_line_and_closes_pipe(self, tmp_path: Path) -> None:
+        """The key secret plus a newline is written as bytes, then the pipe is closed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
-        runner._write_password_to_stdin(process=process, password="pw")  # nosec B106
-        process.stdin.write.assert_called_once_with(b"pw\n")
+        runner._write_key_secret_to_stdin(
+            process=process, key_secret="key-secret"
+        )  # nosec B106
+        process.stdin.write.assert_called_once_with(b"key-secret\n")
         process.stdin.flush.assert_called_once()
         process.stdin.close.assert_called_once()
 
@@ -1988,7 +1990,9 @@ class TestWritePasswordToStdin:
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         process.stdin = None
-        runner._write_password_to_stdin(process=process, password="pw")  # nosec B106
+        runner._write_key_secret_to_stdin(
+            process=process, key_secret="key-secret"
+        )  # nosec B106
 
     def test_broken_pipe_raises_start_failure_and_closes_pipe(
         self, tmp_path: Path
@@ -1998,9 +2002,9 @@ class TestWritePasswordToStdin:
         process = MagicMock()
         process.stdin.write.side_effect = BrokenPipeError("child exited")
         process.poll.return_value = 1
-        with pytest.raises(RuntimeError, match="did not accept the keystore"):
-            runner._write_password_to_stdin(
-                process=process, password="pw"  # nosec B106
+        with pytest.raises(RuntimeError, match="did not accept the key secret"):
+            runner._write_key_secret_to_stdin(
+                process=process, key_secret="key-secret"  # nosec B106
             )
         process.stdin.close.assert_called_once()
 
@@ -2010,50 +2014,47 @@ class TestWritePasswordToStdin:
         process = MagicMock()
         process.stdin.close.side_effect = OSError("close failed")
         with patch.object(runner.logger, "debug") as mock_debug:
-            runner._write_password_to_stdin(
-                process=process, password="pw"  # nosec B106
+            runner._write_key_secret_to_stdin(
+                process=process, key_secret="key-secret"  # nosec B106
             )
-        process.stdin.write.assert_called_once_with(b"pw\n")
+        process.stdin.write.assert_called_once_with(b"key-secret\n")
         mock_debug.assert_called_once()
 
-    def test_embedded_newline_password_delivered_verbatim(self, tmp_path: Path) -> None:
-        r"""Any password content is written as-is plus one terminator.
-
-        The agent reads stdin until EOF, docker-style, stripping exactly one
-        trailing newline — so an embedded "\n" must reach the pipe untouched
-        rather than being rejected or mangled here. Pins the writer against
-        regressing to line-based delivery, which would truncate the password
-        and lock the agent out of its keystore.
-        """
+    def test_embedded_newline_key_secret_delivered_verbatim(
+        self, tmp_path: Path
+    ) -> None:
+        """An embedded newline reaches the pipe untouched, followed by one newline, and the pipe is closed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
-        runner._write_password_to_stdin(
-            process=process, password="line1\nline2"  # nosec B106
+        runner._write_key_secret_to_stdin(
+            process=process, key_secret="line1\nline2"  # nosec B106
         )
         process.stdin.write.assert_called_once_with(b"line1\nline2\n")
         process.stdin.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
-# _deliver_password_or_kill tests
+# _deliver_key_secret_or_kill tests
 # ---------------------------------------------------------------------------
 
 
-class TestDeliverPasswordOrKill:
-    """Tests for _deliver_password_or_kill."""
+class TestDeliverKeySecretOrKill:
+    """Tests for _deliver_key_secret_or_kill."""
 
     def test_success_delegates_to_writer(self, tmp_path: Path) -> None:
         """The happy path just writes; nothing is killed."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
         process = MagicMock()
         with (
-            patch.object(runner, "_write_password_to_stdin") as mock_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_write,
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
         ):
-            runner._deliver_password_or_kill(
-                process=process, password="pw"  # nosec B106
+            runner._deliver_key_secret_or_kill(
+                process=process, key_secret="key-secret"  # nosec B106
             )
-        mock_write.assert_called_once_with(process=process, password="pw")  # nosec B106
+        mock_write.assert_called_once_with(
+            process=process, key_secret="key-secret"
+        )  # nosec B106
         mock_kill.assert_not_called()
 
     def test_delivery_failure_kills_child_and_reraises(self, tmp_path: Path) -> None:
@@ -2064,14 +2065,14 @@ class TestDeliverPasswordOrKill:
         with (
             patch.object(
                 runner,
-                "_write_password_to_stdin",
+                "_write_key_secret_to_stdin",
                 side_effect=RuntimeError("delivery failed"),
             ),
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
-            runner._deliver_password_or_kill(
-                process=process, password="pw"  # nosec B106
+            runner._deliver_key_secret_or_kill(
+                process=process, key_secret="key-secret"  # nosec B106
             )
         mock_kill.assert_called_once_with(4242)
 
@@ -2083,7 +2084,7 @@ class TestDeliverPasswordOrKill:
         with (
             patch.object(
                 runner,
-                "_write_password_to_stdin",
+                "_write_key_secret_to_stdin",
                 side_effect=RuntimeError("delivery failed"),
             ),
             patch(
@@ -2092,8 +2093,8 @@ class TestDeliverPasswordOrKill:
             ),
             pytest.raises(RuntimeError, match="delivery failed"),
         ):
-            runner._deliver_password_or_kill(
-                process=process, password="pw"  # nosec B106
+            runner._deliver_key_secret_or_kill(
+                process=process, key_secret="key-secret"  # nosec B106
             )
 
 
@@ -2152,7 +2153,7 @@ class TestPyInstallerStartAgent:
             patch.object(runner, "_start_agent_process", return_value=mock_process),
             patch("operate.services.deployment_runner.write_pid_file") as mock_write,
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         mock_write.assert_called_once()
 
@@ -2178,7 +2179,7 @@ class TestPyInstallerStartAgent:
                 },
             ),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         env = mock_start.call_args.kwargs["env"]
         assert env["REQUESTS_CA_BUNDLE"] == "/tmp/cacert.pem"  # nosec B108
@@ -2265,7 +2266,7 @@ class TestInjectRuntimeCABundle:
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
             pytest.raises(PIDFileError),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         mock_kill.assert_called_once_with(42)
 
@@ -2291,7 +2292,7 @@ class TestInjectRuntimeCABundle:
             ),
             pytest.raises(PIDFileError),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
 
 # ---------------------------------------------------------------------------
@@ -2420,7 +2421,7 @@ class TestPyInstallerMacStartProcessMethods:
             result = runner._start_agent_process(
                 env={"VAR": "val"},
                 working_dir=build_dir,
-                password="pw",  # nosec B106
+                key_secret="pw",  # nosec B106
             )
 
         assert result is mock_popen
@@ -2450,19 +2451,19 @@ class TestPyInstallerMacStartProcessMethods:
                 "_resolve_agent_start_args",
                 return_value=(["/fake/runner", PASSWORD_STDIN_ARG], True),
             ),
-            patch.object(runner, "_write_password_to_stdin") as mock_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_write,
         ):
             result = runner._start_agent_process(
                 env={"VAR": "val"},
                 working_dir=build_dir,
-                password="pw",  # nosec B106
+                key_secret="pw",  # nosec B106
             )
 
         assert result is mock_popen
         assert mock_popen_cls.call_args.kwargs["stdin"] is subprocess.PIPE
         assert "pw" not in mock_popen_cls.call_args.kwargs["args"]  # nosec B105
         mock_write.assert_called_once_with(
-            process=mock_popen, password="pw"
+            process=mock_popen, key_secret="pw"
         )  # nosec B106
 
     def test_start_tendermint_process_returns_popen(self, tmp_path: Path) -> None:
@@ -2591,7 +2592,7 @@ class TestHostPythonStartAgent:
             ),
             patch("operate.services.deployment_runner.write_pid_file") as mock_write,
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         mock_write.assert_called_once()
 
@@ -2633,16 +2634,16 @@ class TestHostPythonStartAgent:
                 "_resolve_agent_start_args",
                 return_value=(start_args, use_stdin),
             ),
-            patch.object(runner, "_write_password_to_stdin") as mock_stdin_write,
+            patch.object(runner, "_write_key_secret_to_stdin") as mock_stdin_write,
             patch("operate.services.deployment_runner.write_pid_file"),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         assert mock_popen_cls.call_args.kwargs["stdin"] is expected_stdin
         if use_stdin:
             assert "pw" not in mock_popen_cls.call_args.kwargs["args"]  # nosec B105
             mock_stdin_write.assert_called_once_with(
-                process=mock_process, password="pw"  # nosec B106
+                process=mock_process, key_secret="pw"  # nosec B106
             )
         else:
             mock_stdin_write.assert_not_called()
@@ -2681,7 +2682,7 @@ class TestHostPythonStartAgent:
             patch("operate.services.deployment_runner.kill_process") as mock_kill,
             pytest.raises(PIDFileError),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
         mock_kill.assert_called_once_with(77)
 
@@ -2724,7 +2725,7 @@ class TestHostPythonStartAgent:
             ),
             pytest.raises(PIDFileError),
         ):
-            runner._start_agent(password="pw")  # nosec B106
+            runner._start_agent(key_secret="pw")  # nosec B106
 
 
 # ---------------------------------------------------------------------------
@@ -2883,7 +2884,7 @@ class TestHostPythonSetupAgent:
             ),
             patch.object(runner, "_run_cmd") as mock_cmd,
         ):
-            runner._setup_agent(password="pw")  # nosec B106
+            runner._setup_agent(key_secret="pw")  # nosec B106
 
         mock_cmd.assert_not_called()
 
@@ -2900,7 +2901,7 @@ class TestHostPythonSetupAgent:
             ),
             patch.object(runner, "_run_cmd") as mock_cmd,
         ):
-            runner._setup_agent(password="pw")  # nosec B106
+            runner._setup_agent(key_secret="pw")  # nosec B106
 
         mock_cmd.assert_called_once()
 
@@ -2945,7 +2946,7 @@ class TestSetupAgentRuntimeErrorHandling:
             patch.object(AgentAssetManager, "extract_agent_zip"),
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
-            runner._setup_agent(password="testpass")  # nosec B106
+            runner._setup_agent(key_secret="testpass")  # nosec B106
 
         # Should log debug (not warning) — key removal failure is low-severity
         runner.logger.debug.assert_any_call(
@@ -2992,7 +2993,7 @@ class TestSetupAgentRuntimeErrorHandling:
             patch.object(AgentAssetManager, "extract_agent_zip"),
         ):
             mock_get_path.return_value = str(tmp_path / "dummy.zip")
-            runner._setup_agent(password="testpass")  # nosec B106
+            runner._setup_agent(key_secret="testpass")  # nosec B106
 
         # Should log debug (not warning) — key removal failure is low-severity
         runner.logger.debug.assert_any_call(
@@ -3021,7 +3022,7 @@ class TestHostPythonSetupAgentRuntimeErrorHandling:
             ),
             patch.object(runner, "_run_cmd"),
         ):
-            runner._setup_agent(password="pw")  # nosec B106
+            runner._setup_agent(key_secret="pw")  # nosec B106
 
         # Should log warning
         runner.logger.warning.assert_called_once()

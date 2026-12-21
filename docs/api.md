@@ -34,6 +34,30 @@ Each write route declares its preconditions with `declares()` (`operate/operate_
 
 `password_in_body` (`/api/wallet/withdraw`, `/api/wallet/private_key`, `/api/wallet/mnemonic`) accepts only the account's current password. A request without a string `password` gets the same `401` as a wrong one.
 
+### Password attempt limit
+
+Every route that checks the account password goes through one limiter: `POST /api/account/login`, the `password_in_body` routes, `PUT /api/wallet/safe` and `PUT /api/account` with `old_password`. Wrong passwords are counted across all of them; the middleware's own re-checks are not counted.
+
+- 5 wrong passwords in a row start a 5 second wait; each further wrong password starts it again
+- 20 wrong passwords lock every password check until the middleware restarts, `PUT /api/account` with `mnemonic` succeeds, or `POST /api/wallet/recovery/complete` succeeds
+- A correct password clears the count
+- A try during the wait, or while locked, is refused without checking the password and is not counted
+- `POST /api/wallet/recovery/complete` waits for any password check or change under way before it sets the new password, and clears the count, the wait and the lock once it succeeds
+
+The count is held in memory only. A refused try, and the wrong password that starts a wait or the lock, answer:
+
+**Response (Too many attempts - 429):**
+
+```json
+{
+  "error": "too_many_attempts",
+  "state": "slowed",
+  "retry_after": 5
+}
+```
+
+`state` is `slowed` or `locked`. `retry_after` is the whole seconds until the next try is checked, and `null` when locked. A `slowed` answer also carries the header `Retry-After: <retry_after>`.
+
 ## Error Handling
 
 All endpoints return error responses in JSON format, except the plain-text `400 Disallowed CORS origin` answer to a preflight from another origin:
@@ -52,6 +76,7 @@ The API uses appropriate HTTP status codes:
 - `404 Not Found`: Resource not found
 - `409 Conflict`: Request conflicts with the current state of the resource
 - `415 Unsupported Media Type`: A write without `Content-Type: application/json`
+- `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
 - `500 Internal Server Error`: Server-side errors
 
 ## General API Information
@@ -222,6 +247,8 @@ Update account password.
 }
 ```
 
+**Response (Too many attempts - 429):** with `old_password` only; see [Password attempt limit](#password-attempt-limit). A successful update with `mnemonic` clears the limit.
+
 **Response (No account - 404):**
 
 ```json
@@ -243,6 +270,8 @@ Update account password.
 Validate user credentials and establish a session.
 
 A successful login also starts two background jobs: the recurring funding job, and a one-shot service maintenance task. Maintenance failures never affect the login response; they are logged and retried at the next login.
+
+A successful login re-encrypts a seed phrase file stored at an older hashing cost. The new file must decrypt to the same phrase before it replaces the old one; a failure keeps the old file, is logged, and does not affect the login response.
 
 **Request Body:**
 
@@ -267,6 +296,31 @@ A successful login also starts two background jobs: the recurring funding job, a
   "error": "Password is not valid."
 }
 ```
+
+**Response (No account - 404):**
+
+```json
+{
+  "error": "User account not found."
+}
+```
+
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
+
+### `GET /api/account/password_limiter`
+
+Whether password checks are open, slowed or locked. Needs an account, not a login.
+
+**Response (Success - 200):**
+
+```json
+{
+  "state": "slowed",
+  "retry_after": 3
+}
+```
+
+`state` is `open`, `slowed` (a wait is running) or `locked`. `retry_after` is the whole seconds left in the wait, and `null` when `open` or `locked`.
 
 **Response (No account - 404):**
 
@@ -408,6 +462,8 @@ withdrawn in the same batch share the same transaction hashes.
 }
 ```
 
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
+
 **Response (Insufficient funds - 400):**
 
 ```json
@@ -481,6 +537,8 @@ Get Master EOA private key.
 }
 ```
 
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
+
 ### `POST /api/wallet/mnemonic`
 
 Get Master EOA mnemonic.
@@ -533,6 +591,8 @@ Get Master EOA mnemonic.
   "error": "Password is not valid."
 }
 ```
+
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
 
 **Response (Failed - 500):**
 
@@ -1183,7 +1243,7 @@ The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) fo
 
 Update safe settings, such as backup owner. Omitting `backup_owner` removes the current one.
 
-`password` is required: a missing one is a `400`, a wrong one a `401`.
+`password` is required: a missing one is a `400`, a wrong one a `401`, and one the [password attempt limit](#password-attempt-limit) refuses a `429`.
 
 **Request Body:**
 
@@ -1321,6 +1381,8 @@ EOA, is refused with `400` `BACKUP_OWNER_INVALID`, and nothing is stored or sent
   "error": "Invalid password."
 }
 ```
+
+**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
 
 **Response (Already linked - 409):**
 

@@ -26,6 +26,7 @@ import pickle  # nosec
 import platform
 import re
 import shutil
+import stat
 import subprocess  # nosec
 import sys
 import tempfile
@@ -41,10 +42,7 @@ from pathlib import Path
 
 import requests
 from aea.configurations.constants import (
-    DEFAULT_LEDGER,
-    LEDGER,
     PRIVATE_KEY,
-    PRIVATE_KEY_PATH_SCHEMA,
     SKILL,
 )
 from aea.helpers.base import IPFS_HASH_REGEX
@@ -63,7 +61,6 @@ from autonomy.deploy.base import ServiceBuilder as BaseServiceBuilder
 from autonomy.deploy.constants import (
     AGENT_KEYS_DIR,
     BENCHMARKS_DIR,
-    DEFAULT_ENCODING,
     LOG_DIR,
     PERSISTENT_DATA_DIR,
     TM_STATE_DIR,
@@ -80,12 +77,14 @@ from operate.constants import (
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
     AGENT_RELEASE_ENV_VAR,
     CONFIG_JSON,
+    DEPLOYMENT_AGENT_DIR,
     DEPLOYMENT_DIR,
     DEPLOYMENT_JSON,
     FEED_JSONL,
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_READ_BLOCK_SIZE,
     HEALTHCHECK_JSON,
+    KEY_COPY_FILE,
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
@@ -126,13 +125,19 @@ from operate.operate_types import (
 from operate.redaction import register_user_env_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.services.deployment_runner import run_host_deployment, stop_host_deployment
+from operate.services.deployment_runner import (
+    run_host_deployment,
+    stop_host_deployment,
+    without_account_password,
+)
 from operate.services.service_allowlist import check_env_names
 from operate.services.utils import tendermint
 from operate.utils import (
+    delete_key_file,
     iter_lines_backwards,
     secure_copy_private_key,
     unrecoverable_delete,
+    write_private_file,
 )
 from operate.utils.gnosis import get_asset_balance
 from operate.utils.ssl import create_ssl_certificate
@@ -423,7 +428,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
     ) -> "HostDeploymentGenerator":
         """Generate agent and tendermint configurations"""
         self.build_dir.mkdir(exist_ok=True, parents=True)
-        (self.build_dir / "agent").mkdir(exist_ok=True, parents=True)
+        (self.build_dir / DEPLOYMENT_AGENT_DIR).mkdir(exist_ok=True, parents=True)
         agent = self.service_builder.generate_agent(agent_n=0)
         agent = {key: f"{value}" for key, value in agent.items()}
         (self.build_dir / "agent.json").write_text(
@@ -437,9 +442,8 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         # TODO: Add multiagent support
         kp, *_ = t.cast(t.List[t.Dict[str, str]], self.service_builder.keys)
         key = kp[PRIVATE_KEY]
-        ledger = kp.get(LEDGER, DEFAULT_LEDGER)
-        keys_file = self.build_dir / PRIVATE_KEY_PATH_SCHEMA.format(ledger)
-        keys_file.write_text(key, encoding=DEFAULT_ENCODING)
+        keys_file = self.build_dir / KEY_COPY_FILE
+        write_private_file(keys_file, key)
 
     def _populate_keys_multiledger(self) -> None:
         """Populate the keys directory with multiple set of keys"""
@@ -451,6 +455,56 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
         else:
             self._populate_keys()
         return self
+
+
+def key_copy_paths(service_path: Path) -> t.Tuple[Path, Path, Path]:
+    """The keys JSON, the built key file and the agent's copy of it that a host build writes in a service folder."""
+    build = service_path / DEPLOYMENT_DIR
+    return (
+        service_path / DEFAULT_KEYS_FILE,
+        build / KEY_COPY_FILE,
+        build / DEPLOYMENT_AGENT_DIR / KEY_COPY_FILE,
+    )
+
+
+def _is_link(path: Path) -> bool:
+    """Whether ``path`` is a symlink or, on Windows, any reparse point, such as an NTFS directory junction; a path that cannot be checked counts as one."""
+    try:
+        status = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        logger.error(
+            f"Could not check whether {path} is a link, so it is treated as one; private key material may remain on disk.",
+            exc_info=True,
+        )
+        return True
+    attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
+    return stat.S_ISLNK(status.st_mode) or bool(
+        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _link_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
+    """The first link among ``path`` and its folders up to and including ``service_path``, if any."""
+    for part in (path, *path.parents):
+        if _is_link(part):
+            return part
+        if part == service_path:
+            break
+    return None
+
+
+def remove_key_copies(service_path: Path) -> None:
+    """Remove the agent key copies a host build leaves in a service folder; a copy reached through a symlink or reparse point is left alone, so its target is never overwritten."""
+    for key_copy in key_copy_paths(service_path):
+        link = _link_on_the_way(key_copy, service_path)
+        if link is not None:
+            logger.warning(
+                f"Not removing the agent key copy at {key_copy}: {link} is, or may be, a symlink or reparse point."
+            )
+            continue
+        delete_key_file(key_copy, logger)
 
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
@@ -476,8 +530,8 @@ def agent_release_version(service: "Service") -> t.Optional[str]:
 def agent_environment(
     service: "Service", base: t.Mapping[str, str]
 ) -> t.Dict[str, str]:
-    """The environment the agent runs with: base without an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
-    env = {**base}
+    """The environment the agent runs with: base without the account password or an inherited AGENT_RELEASE_VERSION, then the service's env entries."""
+    env = without_account_password(base)
     env.pop(AGENT_RELEASE_ENV_VAR, None)
     env.update(service.env_variables_as_environment())
     return env
@@ -581,7 +635,7 @@ class Deployment(LocalResource):
 
     def copy_previous_agent_run_logs(self) -> None:
         """Retain the finished agent run's log without discarding the earlier ones."""
-        source_path = self.path / DEPLOYMENT_DIR / "agent" / "log.txt"
+        source_path = self.path / DEPLOYMENT_DIR / DEPLOYMENT_AGENT_DIR / "log.txt"
         # An empty log is not evidence, and rotating it in would age real
         # evidence out -- the failure this retention exists to prevent.
         if not source_path.exists() or source_path.stat().st_size == 0:
@@ -797,8 +851,8 @@ class Deployment(LocalResource):
         chain_config = service.chain_configs[chain]
         chain_data = chain_config.chain_data
 
-        keys_file = self.path / DEFAULT_KEYS_FILE
-        keys_file.write_text(json.dumps(keys, indent=4), encoding="utf-8")
+        keys_file, built_key_file, agent_key_file = key_copy_paths(self.path)
+        write_private_file(keys_file, json.dumps(keys, indent=4))
         try:
             builder = ServiceBuilder.from_dir(
                 path=service.package_absolute_path,
@@ -826,22 +880,22 @@ class Deployment(LocalResource):
             deployement_generator.populate_private_keys()
 
             # Add keys securely
-            secure_copy_private_key(
-                src=build / "ethereum_private_key.txt",
-                dst=build / "agent" / "ethereum_private_key.txt",
-            )
+            secure_copy_private_key(src=built_key_file, dst=agent_key_file)
 
         except Exception as e:
             if build.exists():
                 shutil.rmtree(build)
             raise e
+        finally:
+            delete_key_file(keys_file, logger)
 
         self.status = DeploymentStatus.BUILT
         self.store()
 
-    def build(
+    def build(  # pylint: disable=too-many-arguments
         self,
         keys_manager: KeysManager,
+        key_secret: str,
         use_docker: bool = False,
         use_kubernetes: bool = False,
         force: bool = True,
@@ -850,6 +904,7 @@ class Deployment(LocalResource):
         """
         Build a deployment
 
+        :param key_secret: Secret the host deployment's key copy is encrypted with, in place of the account password.
         :param use_docker: Use a Docker Compose deployment. If True, then no host deployment.
         :param use_kubernetes: Build Kubernetes deployment. If True, then no host deployment.
         :param force: Remove existing deployment and build a new one
@@ -904,7 +959,7 @@ class Deployment(LocalResource):
             self._build_host_in_child_process(
                 env=agent_environment(service, os.environ),
                 keys=[
-                    keys_manager.get(address).json
+                    keys_manager.get_encrypted_with(address, key_secret)
                     for address in service.agent_addresses
                 ],
                 chain=chain,
@@ -980,7 +1035,7 @@ class Deployment(LocalResource):
 
     def start(
         self,
-        password: str,
+        key_secret: str,
         use_docker: bool = False,
         is_aea: bool = True,
     ) -> None:
@@ -1003,7 +1058,7 @@ class Deployment(LocalResource):
             else:
                 run_host_deployment(
                     build_dir=self.path / DEPLOYMENT_DIR,
-                    password=password,
+                    key_secret=key_secret,
                     is_aea=is_aea,
                 )
         except Exception:

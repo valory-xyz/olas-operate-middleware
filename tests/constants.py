@@ -50,6 +50,21 @@ LAUNCH_HEADERS = {
     "Content-Type": "application/json",
 }
 
+CORRECT_PASSWORD = "correct-password"  # nosec B105
+WRONG_PASSWORD = "wrong-password"  # nosec B105
+
+
+class FakeClock:
+    """A monotonic clock that moves only when a test sets ``now``."""
+
+    def __init__(self) -> None:
+        """Start at an arbitrary time."""
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        """The current time."""
+        return self.now
+
 
 def launch_client(app: t.Any, **kwargs: t.Any) -> TestClient:
     """A client that sends the launch token, with JSON as its default Content-Type."""

@@ -21,7 +21,7 @@
 import logging
 import typing as t
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from autonomy.chain.config import ChainType
@@ -2819,15 +2819,17 @@ class TestDeployServiceLocally:
                 build_only=False,
             )
 
+        key_secret = mock_deployment.start.call_args.kwargs["key_secret"]
         mock_deployment.build.assert_called_once_with(
             use_docker=True,
             use_kubernetes=False,
             force=True,
             chain="gnosis",
             keys_manager=manager.keys_manager,
+            key_secret=key_secret,
         )
         mock_deployment.start.assert_called_once_with(
-            password="pw",  # nosec B106
+            key_secret=key_secret,
             use_docker=True,
             is_aea=True,
         )
@@ -2872,6 +2874,7 @@ class TestDeployServiceLocally:
             force=True,
             chain="base",
             keys_manager=manager.keys_manager,
+            key_secret=ANY,
         )
 
 

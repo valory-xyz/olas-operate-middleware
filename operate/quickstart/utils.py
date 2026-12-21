@@ -315,15 +315,40 @@ def ask_yes_or_no(question: str) -> bool:
             return False
 
 
+class PasswordsFromEnv:
+    """Passwords popped from the environment so no child inherits them, and kept for a confirmation or retry read."""
+
+    def __init__(self) -> None:
+        """Initialize with no password read."""
+        self._passwords: Dict[str, str] = {}
+
+    def take(self, name: str) -> Optional[str]:
+        """Return the password in variable ``name``, popping it from the environment whenever it is set there."""
+        if name in os.environ:
+            self._passwords[name] = os.environ.pop(name)
+        return self._passwords.get(name)
+
+    def clear(self) -> None:
+        """Forget every password read so far."""
+        self._passwords.clear()
+
+
+PASSWORDS_FROM_ENV = PasswordsFromEnv()
+
+
 def ask_or_get_from_env(
     prompt: str, is_pass: bool, env_var_name: str, raise_if_missing: bool = True
 ) -> str:
-    """Get user input either interactively or from environment variables."""
+    """Get user input either interactively or from environment variables; a password is removed from the environment once read."""
     if os.getenv("ATTENDED", "true").lower() == "true":
         if is_pass:
             return getpass.getpass(prompt).strip()
         return input(prompt).strip()
-    if env_var_name in os.environ:
+    if is_pass:
+        password = PASSWORDS_FROM_ENV.take(env_var_name)
+        if password is not None:
+            return password.strip()
+    elif env_var_name in os.environ:
         return os.environ[env_var_name].strip()
     if raise_if_missing:
         raise ValueError(f"{env_var_name} env var required in unattended mode")

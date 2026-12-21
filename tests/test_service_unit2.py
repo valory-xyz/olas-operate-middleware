@@ -65,6 +65,7 @@ from operate.services.service import (
 # ---------------------------------------------------------------------------
 
 _AGENT_ADDR = "0x" + "a" * 40
+KEY_SECRET = "per-start-key-secret"  # nosec B105
 _MULTISIG_ADDR = "0x" + "b" * 40
 _HASH = "bafybeidicxsruh3r4a2xarawzan6ocwyvpn3ofv42po5kxf7x6ck7kn22u"
 
@@ -760,14 +761,14 @@ class TestDeploymentStart:
         depl = _make_deployment(tmp_path, DeploymentStatus.DEPLOYED)
 
         with pytest.raises(NotAllowed):
-            depl.start(password="pw")  # nosec B106
+            depl.start(key_secret="pw")  # nosec B106
 
     def test_start_docker_mode_calls_run_deployment(self, tmp_path: Path) -> None:
         """start() calls run_deployment when use_docker=True."""
         depl = _make_deployment(tmp_path, DeploymentStatus.BUILT)
 
         with patch("operate.services.service.run_deployment") as mock_run:
-            depl.start(password="pw", use_docker=True)  # nosec B106
+            depl.start(key_secret="pw", use_docker=True)  # nosec B106
 
         mock_run.assert_called_once()
         assert depl.status == DeploymentStatus.DEPLOYED
@@ -777,13 +778,11 @@ class TestDeploymentStart:
         depl = _make_deployment(tmp_path, DeploymentStatus.BUILT)
 
         with patch("operate.services.service.run_host_deployment") as mock_run:
-            depl.start(password="mypassword", use_docker=False)  # nosec B106
+            depl.start(key_secret="mypassword", use_docker=False)  # nosec B106
 
         mock_run.assert_called_once()
         call_kwargs = mock_run.call_args
-        assert call_kwargs.kwargs.get("password") == "mypassword" or (
-            len(call_kwargs.args) > 1 and call_kwargs.args[1] == "mypassword"
-        )
+        assert call_kwargs.kwargs["key_secret"] == "mypassword"
         assert depl.status == DeploymentStatus.DEPLOYED
 
     def test_start_exception_resets_status_to_built(self, tmp_path: Path) -> None:
@@ -795,7 +794,7 @@ class TestDeploymentStart:
             side_effect=RuntimeError("fail"),
         ):
             with pytest.raises(RuntimeError):
-                depl.start(password="pw")  # nosec B106
+                depl.start(key_secret="pw")  # nosec B106
 
         assert depl.status == DeploymentStatus.BUILT
 
@@ -813,7 +812,7 @@ class TestDeploymentStart:
         depl.store = _capture_store  # type: ignore[method-assign]
 
         with patch("operate.services.service.run_host_deployment"):
-            depl.start(password="pw")  # nosec B106
+            depl.start(key_secret="pw")  # nosec B106
 
         assert DeploymentStatus.DEPLOYING in states
         assert depl.status == DeploymentStatus.DEPLOYED
@@ -990,7 +989,7 @@ class TestDeploymentBuild:
             patch.object(depl, "_build_docker") as mock_bd,
             patch.object(depl, "_build_kubernetes") as mock_bk,
         ):
-            depl.build(keys_manager=mock_km, use_docker=True)
+            depl.build(keys_manager=mock_km, key_secret=KEY_SECRET, use_docker=True)
 
         mock_bd.assert_called_once_with(keys_manager=mock_km, force=True, chain=None)
         mock_bk.assert_not_called()
@@ -1010,7 +1009,7 @@ class TestDeploymentBuild:
             patch.object(depl, "_build_docker") as mock_bd,
             patch.object(depl, "_build_kubernetes") as mock_bk,
         ):
-            depl.build(keys_manager=mock_km, use_kubernetes=True)
+            depl.build(keys_manager=mock_km, key_secret=KEY_SECRET, use_kubernetes=True)
 
         mock_bk.assert_called_once_with(keys_manager=mock_km, force=True)
         mock_bd.assert_not_called()
@@ -1026,7 +1025,7 @@ class TestDeploymentBuild:
         mock_service.agent_addresses = [_AGENT_ADDR]
         mock_service.env_variables_as_environment.return_value = {"TEMPLATE": "1"}
         mock_km = MagicMock()
-        mock_km.get.return_value.json = {"address": _AGENT_ADDR}
+        mock_km.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
@@ -1037,7 +1036,12 @@ class TestDeploymentBuild:
             patch.object(depl, "_clear_host_build", return_value=True) as mock_clear,
             patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
-            depl.build(keys_manager=mock_km, use_docker=False, use_kubernetes=False)
+            depl.build(
+                keys_manager=mock_km,
+                key_secret=KEY_SECRET,
+                use_docker=False,
+                use_kubernetes=False,
+            )
 
         mock_clear.assert_called_once_with(force=True)
         mock_child.assert_called_once_with(
@@ -1047,6 +1051,7 @@ class TestDeploymentBuild:
             with_tm=is_aea,
         )
         mock_service.consume_env_variables.assert_not_called()
+        mock_km.get_encrypted_with.assert_called_once_with(_AGENT_ADDR, KEY_SECRET)
 
     def test_build_host_keeps_existing_build_without_force(
         self, tmp_path: Path
@@ -1065,7 +1070,7 @@ class TestDeploymentBuild:
             patch("operate.services.service.stop_host_deployment") as mock_stop,
             patch.object(depl, "_build_host_in_child_process") as mock_child,
         ):
-            depl.build(keys_manager=MagicMock(), force=False)
+            depl.build(keys_manager=MagicMock(), key_secret=KEY_SECRET, force=False)
 
         mock_stop.assert_not_called()
         mock_child.assert_not_called()
@@ -1093,7 +1098,7 @@ class TestDeploymentBuild:
                 os.environ[original_key] = "changed_by_service"
 
             mock_service.consume_env_variables = _add_env_var
-            depl.build(keys_manager=mock_km, use_docker=True)
+            depl.build(keys_manager=mock_km, key_secret=KEY_SECRET, use_docker=True)
 
         assert os.environ.get(original_key) == "original"
         del os.environ[original_key]
@@ -1118,7 +1123,9 @@ class TestDeploymentBuild:
             patch.object(depl, "_build_docker") as mock_docker,
             pytest.raises(EnvVariableNotAllowedError, match="Ld_Preload"),
         ):
-            depl.build(keys_manager=MagicMock(), use_docker=use_docker)
+            depl.build(
+                keys_manager=MagicMock(), key_secret=KEY_SECRET, use_docker=use_docker
+            )
 
         mock_stop.assert_not_called()
         assert (tmp_path / DEPLOYMENT_DIR).exists()
@@ -1278,7 +1285,7 @@ class TestHostBuildChildProcess:
         )
         depl = Deployment.new(path=service.path)
         keys_manager = MagicMock()
-        keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
+        keys_manager.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
         with (
             patch.object(Deployment, "_build_host", fake),
             patch(
@@ -1286,7 +1293,7 @@ class TestHostBuildChildProcess:
                 return_value=(Path("/ssl/key.pem"), Path("/ssl/cert.pem")),
             ),
         ):
-            depl.build(keys_manager=keys_manager)
+            depl.build(keys_manager=keys_manager, key_secret=KEY_SECRET)
         return depl, service.path
 
     def test_host_build_leaves_environment_unchanged(self, tmp_path: Path) -> None:
@@ -1381,7 +1388,7 @@ def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
         service.path / service.package_path,
     )
     keys_manager = MagicMock()
-    keys_manager.get.return_value.json = {"address": _AGENT_ADDR}
+    keys_manager.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
     environment = dict(os.environ)
 
     with (
@@ -1395,7 +1402,9 @@ def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
         ),
         pytest.raises(NotValidKeysFile, match="Key file incorrectly formatted."),
     ):
-        Deployment.new(path=service.path).build(keys_manager=keys_manager)
+        Deployment.new(path=service.path).build(
+            keys_manager=keys_manager, key_secret=KEY_SECRET
+        )
 
     assert dict(os.environ) == environment
 
@@ -1441,6 +1450,7 @@ def _build_and_capture_env(
     ):
         depl.build(
             keys_manager=MagicMock(),
+            key_secret=KEY_SECRET,
             use_docker=use_docker,
             use_kubernetes=use_kubernetes,
         )
@@ -1551,7 +1561,9 @@ class TestDeploymentBuildAgentReleaseEnv:
         ):
             os.environ.pop(AGENT_RELEASE_ENV_VAR, None)
             with pytest.raises(RuntimeError, match="boom"):
-                depl.build(keys_manager=MagicMock(), use_docker=True)
+                depl.build(
+                    keys_manager=MagicMock(), key_secret=KEY_SECRET, use_docker=True
+                )
             leaked = os.environ.get(AGENT_RELEASE_ENV_VAR)
 
         assert leaked is None
