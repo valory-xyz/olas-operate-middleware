@@ -258,7 +258,8 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - Supported chains include Arbitrum One, Base, Celo, Ethereum, Gnosis, Mode, Optimism, Polygon, Robinhood
 
 **Account Management (`operate/account/`)**
-- `user.py`: Password-based authentication via Argon2
+- `user.py`: Password-based authentication via Argon2, with `PASSWORD_HASHER` (`operate/constants.py`), which also derives the seed phrase file's key
+- `password_limiter.py`: `PasswordLimiter`, held by `OperateApp`; every HTTP route that checks the account password goes through it (rules in `docs/api.md#password-attempt-limit`)
 
 ### Key Design Patterns
 

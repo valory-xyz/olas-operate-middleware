@@ -20,6 +20,7 @@
 """Unit tests for operate/cli.py — covering all lines missed by existing tests."""
 
 import asyncio
+import functools
 import json
 import logging
 import multiprocessing
@@ -39,6 +40,7 @@ from aiohttp import web
 from web3 import Web3
 
 from operate import __version__, cli, constants
+from operate.account.password_limiter import PasswordLimiter
 from operate.cli import (
     OperateApp,
     create_app,
@@ -117,6 +119,9 @@ def _make_mock_operate() -> MagicMock:
     m = MagicMock()
     m.password = None
     m.user_account = None
+    m.password_limiter = PasswordLimiter(load_account=lambda: m.user_account)
+    # The real method, so the route's password change goes through the limiter.
+    m.update_password = functools.partial(OperateApp.update_password, m)
     m.json = {
         "name": "Operate HTTP server",
         "version": __version__,
@@ -704,7 +709,7 @@ class TestAccountRoutes:
         """Cover line 626: ValueError during password update → BAD_REQUEST."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password.side_effect = ValueError("invalid")
+        m._change_password.side_effect = ValueError("invalid")
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -721,7 +726,7 @@ class TestAccountRoutes:
         """Cover lines 636-638: generic exception → INTERNAL_SERVER_ERROR."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password.side_effect = RuntimeError("unexpected")
+        m._change_password.side_effect = RuntimeError("unexpected")
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -2005,7 +2010,7 @@ class TestServiceRoutes:
         m.service_manager.return_value.exists.return_value = True
         m.service_manager.return_value.load.return_value.json = {}
         m.service_manager.return_value.deploy_service_locally.side_effect = (
-            lambda **_: deployment.start(password=_TEST_PW_TESTPASS123, is_aea=True)
+            lambda **_: deployment.start(key_secret=_TEST_PW_TESTPASS123, is_aea=True)
         )
         holder = _spawn_listener(tmp_path, port)
         stack, app, _, _ = _open_app(m)
@@ -3353,7 +3358,7 @@ class TestExtraCoverageLines:
         """Cover line 614: successful password update → OK."""
         m = _make_mock_operate()
         m.user_account = MagicMock()
-        m.update_password = MagicMock()  # no side_effect → succeeds
+        m._change_password = MagicMock()  # no side_effect → succeeds
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as c:

@@ -19,7 +19,6 @@
 
 """Tests for the checks each route declares."""
 
-import inspect
 import typing as t
 from http import HTTPStatus
 from unittest.mock import MagicMock
@@ -401,16 +400,12 @@ def test_empty_password_counts_as_logged_in(path: str, expected: t.Any) -> None:
 
 
 def test_operate_app_provides_what_the_checks_read() -> None:
-    """``OperateApp`` and ``UserAccount`` have the members ``Operate`` and ``Account`` declare."""
+    """``OperateApp`` has the members ``Operate`` declares."""
     # pylint: disable=import-outside-toplevel
-    from operate.account.user import UserAccount
     from operate.cli import OperateApp
-    from operate.operate_http.route_checks import Account, Operate
+    from operate.operate_http.route_checks import Operate
 
     declared = {n for n, m in vars(Operate).items() if isinstance(m, property)}
-    assert declared == {"password", "user_account"}
+    assert declared == {"password", "user_account", "password_limiter"}
     for name in declared:
         assert isinstance(getattr(OperateApp, name), property), name
-    assert list(inspect.signature(UserAccount.is_valid).parameters) == list(
-        inspect.signature(Account.is_valid).parameters
-    )

@@ -138,6 +138,20 @@ def test_store_cleans_up_stale_tmp_file(tmp_path: Path) -> None:
     assert not tmp_file.exists()
 
 
+def test_store_confirmed_replaces_the_file_without_raising(tmp_path: Path) -> None:
+    """store_confirmed() raises nothing when the write lands, and the file then holds the resource."""
+    path = tmp_path / "key.json"
+    old_key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
+    old_key.path = path
+    old_key.store()
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
+    key.path = path
+
+    key.store_confirmed()
+
+    assert json.loads(path.read_text(encoding="utf-8")) == key.json
+
+
 def test_store_windows_permission_error_cleanup(tmp_path: Path) -> None:
     """Test that on Windows PermissionError during replace, tmp file cleanup is attempted."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")

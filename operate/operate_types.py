@@ -42,6 +42,7 @@ from operate.constants import (
     ACHIEVEMENTS_NOTIFICATIONS_JSON,
     FERNET_KEY_LENGTH,
     NO_STAKING_PROGRAM_ID,
+    PASSWORD_HASHER,
     PEARL_STORE_JSON,
     ZERO_ADDRESS,
 )
@@ -599,13 +600,13 @@ class EncryptedData(LocalResource):
     @classmethod
     def new(cls, path: Path, password: str, plaintext_bytes: bytes) -> "EncryptedData":
         """Creates a new EncryptedData"""
-        ph = argon2.PasswordHasher()
+        ph = PASSWORD_HASHER
         salt = os.urandom(ph.salt_len)
         time_cost = ph.time_cost
         memory_cost = ph.memory_cost
         parallelism = ph.parallelism
         hash_len = FERNET_KEY_LENGTH
-        argon2_type = argon2.Type.ID
+        argon2_type = ph.type
         key = argon2.low_level.hash_secret_raw(
             secret=password.encode(),
             salt=salt,
@@ -637,6 +638,20 @@ class EncryptedData(LocalResource):
                 "hash_len": hash_len,
                 "type": argon2_type.name,
             },
+        )
+
+    def uses_current_params(self) -> bool:
+        """Whether the key is derived with the current password hasher's parameters."""
+        return (
+            self.kdfparams.get("time_cost"),
+            self.kdfparams.get("memory_cost"),
+            self.kdfparams.get("parallelism"),
+            self.kdfparams.get("type"),
+        ) == (
+            PASSWORD_HASHER.time_cost,
+            PASSWORD_HASHER.memory_cost,
+            PASSWORD_HASHER.parallelism,
+            PASSWORD_HASHER.type.name,
         )
 
     def decrypt(self, password: str) -> bytes:

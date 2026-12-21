@@ -23,6 +23,7 @@ import enum
 import json
 import logging
 import os
+import secrets
 import threading
 import traceback
 import typing as t
@@ -101,6 +102,7 @@ from operate.services.service import (
     SERVICE_CONFIG_VERSION,
     Service,
     direct_child_path,
+    remove_key_copies,
 )
 from operate.utils.gnosis import (
     get_asset_balance,
@@ -117,6 +119,13 @@ from operate.wallet.master import InsufficientFundsException, MasterWalletManage
 NUM_LOCAL_AGENT_INSTANCES = 1
 
 RPC_SYNC_TIMEOUT = 15
+KEY_SECRET_BYTES = 32
+# A deployment in these states has, or is about to have, a running agent.
+_RUNNING_DEPLOYMENT_STATUSES = (
+    DeploymentStatus.DEPLOYING,
+    DeploymentStatus.DEPLOYED,
+    DeploymentStatus.STOPPING,
+)
 _T = t.TypeVar("_T")
 
 # Fallback gas limit for the mega-batch MultiSend. The full staking-update
@@ -2741,11 +2750,7 @@ class ServiceManager:
         try:  # pylint: disable=too-many-nested-blocks
             services, _ = self.get_all_services()
             for service in services:
-                if service.deployment.status in (
-                    DeploymentStatus.DEPLOYING,
-                    DeploymentStatus.DEPLOYED,
-                    DeploymentStatus.STOPPING,
-                ):
+                if service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES:
                     # A locally running/transitioning deployment must not race
                     # with maintenance transfers.
                     continue
@@ -2828,10 +2833,12 @@ class ServiceManager:
         :param chain: Chain to set runtime parameters on the deployment (home_chain if not provided).
         :param use_docker: Use a Docker Compose deployment (True) or Host deployment (False).
         :param use_kubernetes: Use Kubernetes for deployment
-        :param build_only: Only build the deployment without starting it
+        :param build_only: Only build the deployment without starting it; a host build's key copy is encrypted with a secret that is not kept, so only a later deploy, which rebuilds, can start it
         :return: Deployment instance
         """
         service = self.load(service_config_id=service_config_id)
+        # Fresh per start, never the account password; hex never reads as an argv option.
+        key_secret = secrets.token_hex(KEY_SECRET_BYTES)
 
         deployment = service.deployment
         deployment.build(
@@ -2840,15 +2847,36 @@ class ServiceManager:
             force=True,
             chain=chain or service.home_chain,
             keys_manager=self.keys_manager,
+            key_secret=key_secret,
         )
         if build_only:
             return deployment
         deployment.start(
-            password=self.wallet_manager.password,
+            key_secret=key_secret,
             use_docker=use_docker,
             is_aea=service.agent_release["is_aea"],
         )
         return deployment
+
+    def remove_key_copies_of_stopped_services(self) -> None:
+        """Remove the agent key copies in every service folder, loadable or not, whose deployment is not running."""
+        for service_config_id in self.get_all_service_ids():
+            path = self.path / service_config_id
+            try:
+                running = (
+                    Deployment.load(path=path).status in _RUNNING_DEPLOYMENT_STATUSES
+                )
+            except FileNotFoundError:
+                running = False  # Never built, so nothing runs from it.
+            except Exception:  # pylint: disable=broad-except
+                self.logger.warning(
+                    f"Could not load the deployment of {service_config_id}; "
+                    "removing its key copies as not running.",
+                    exc_info=True,
+                )
+                running = False
+            if not running:
+                remove_key_copies(path)
 
     def stop_service_locally(
         self,

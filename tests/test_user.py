@@ -27,6 +27,7 @@ import argon2
 import pytest
 
 from operate.account.user import UserAccount, argon2id
+from operate.constants import PASSWORD_HASHER
 
 
 class TestUserAccount:
@@ -127,3 +128,97 @@ class TestUserAccount:
         hashed = argon2id(password)
         ph = argon2.PasswordHasher()
         assert ph.verify(hashed, password)
+
+
+MAX_HASH_MEMORY_KIB = 128 * 1024
+# The legacy sha256 hex digest of "correct_password", as an old user.json holds it.
+LEGACY_SHA256_HASH = "8d7ca5d29a095c2b365538467c3cf65e31cd48178ef8983213bf2995b9c5549e"
+
+
+def _params(password_hash: str) -> argon2.Parameters:
+    return argon2.extract_parameters(password_hash)
+
+
+def test_hasher_is_argon2id_within_the_memory_cap() -> None:
+    """The shared hasher is argon2id, costs more than the library default, and stays within the memory cap."""
+    default = argon2.PasswordHasher()
+    assert PASSWORD_HASHER.type is argon2.Type.ID
+    assert PASSWORD_HASHER.memory_cost <= MAX_HASH_MEMORY_KIB
+    assert PASSWORD_HASHER.memory_cost > default.memory_cost
+    assert PASSWORD_HASHER.time_cost >= default.time_cost
+
+
+def test_legacy_hash_migrates_to_new_params(tmp_path: Path) -> None:
+    """A correct password against a legacy sha256 hash stores an argon2id hash at the shared parameters."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    UserAccount(password_hash=LEGACY_SHA256_HASH, path=account_path).store()
+
+    assert UserAccount.load(account_path).is_valid(password=password)
+
+    stored = _params(UserAccount.load(account_path).password_hash)
+    assert stored.memory_cost == PASSWORD_HASHER.memory_cost
+    assert stored.time_cost == PASSWORD_HASHER.time_cost
+    assert stored.parallelism == PASSWORD_HASHER.parallelism
+
+
+def test_rehash_on_login_to_new_params(tmp_path: Path) -> None:
+    """A hash made with the library defaults is rehashed at the shared parameters on the next correct password."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    UserAccount(
+        password_hash=argon2.PasswordHasher().hash(password), path=account_path
+    ).store()
+
+    wrong_password = "wrong_password"  # nosec B105
+    assert not UserAccount.load(account_path).is_valid(password=wrong_password)
+    assert _params(UserAccount.load(account_path).password_hash).memory_cost == (
+        argon2.PasswordHasher().memory_cost
+    )
+
+    assert UserAccount.load(account_path).is_valid(password=password)
+    assert _params(UserAccount.load(account_path).password_hash).memory_cost == (
+        PASSWORD_HASHER.memory_cost
+    )
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["argon2_defaults", "sha256"])
+def test_rehash_that_cannot_be_stored_still_accepts_the_password(
+    tmp_path: Path, legacy: bool
+) -> None:
+    """A correct password whose re-hash cannot be written is still accepted, the failure logged, and the old hash kept."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    old_hash = LEGACY_SHA256_HASH if legacy else argon2.PasswordHasher().hash(password)
+    UserAccount(password_hash=old_hash, path=account_path).store()
+    account = UserAccount.load(account_path)
+
+    with (
+        patch.object(UserAccount, "store", side_effect=OSError("disk full")),
+        patch("operate.account.user.logger") as logger,
+    ):
+        assert account.is_valid(password=password)
+
+    logger.error.assert_called_once()
+    assert UserAccount.load(account_path).password_hash == old_hash
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["argon2_defaults", "sha256"])
+def test_rehash_whose_replace_is_skipped_is_logged(
+    tmp_path: Path, legacy: bool
+) -> None:
+    """A re-hash the file store skips without raising is logged, and the old hash stays on disk."""
+    password = "correct_password"  # nosec B105
+    account_path = tmp_path / "user.json"
+    old_hash = LEGACY_SHA256_HASH if legacy else argon2.PasswordHasher().hash(password)
+    UserAccount(password_hash=old_hash, path=account_path).store()
+    account = UserAccount.load(account_path)
+
+    with (
+        patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        patch("operate.account.user.logger") as logger,
+    ):
+        assert account.is_valid(password=password)
+
+    logger.error.assert_called_once()
+    assert UserAccount.load(account_path).password_hash == old_hash
