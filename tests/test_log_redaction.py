@@ -1224,6 +1224,68 @@ class TestStreamFlushAndThreads:
         stream.write("xyzfake-long-value-0001\n")
         assert out.getvalue() == f"{SEED_PHRASE_MARKER}[REDACTED:env:FAKE_LONG]\n"
 
+    def test_flush_cut_moved_back_by_words_stays_out_of_a_held_value(self) -> None:
+        """A cut moved back over words that may join a phrase is moved out of the held value it lands in."""
+        register_held_value("fake-held-0010 aban", PASSWORD_KIND)
+        register_held_value("xyz", env_kind("ABOUT"))
+        line = "fake-held-0010 abandon ability able ABOUT=xyz\n"
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(line[:-4])
+        stream.flush()
+        assert not out.getvalue()
+        stream.write(line[-4:])
+        assert out.getvalue() == redact(line)
+
+    def test_flush_keeps_back_words_glued_to_a_key_after_a_held_value(self) -> None:
+        """Words glued to a labelled key, after a held value of another length than its marker, wait for their phrase."""
+        register_held_value("fake-held-0099", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("fake-held-0099 key=" + "7c" * 32 + "zoo zoo zoo ")
+        stream.flush()
+        assert out.getvalue() == f"[REDACTED:password] key={PRIVATE_KEY_MARKER}"
+        stream.write(" ".join(["zoo"] * 9) + "\n")
+        assert out.getvalue() == (
+            f"[REDACTED:password] key={PRIVATE_KEY_MARKER}{SEED_PHRASE_MARKER}\n"
+        )
+
+    def test_flush_keeps_back_only_the_last_word_after_a_quote(self) -> None:
+        """Words split by quotes cannot join one phrase, so only the last word and its quote wait."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("x" + "'abandon" * 3)
+        stream.flush()
+        assert out.getvalue() == "x'abandon'abandon"
+
+    def test_flush_writes_a_whole_phrase_before_a_held_value(self) -> None:
+        """Twelve words before the cut are a phrase on their own, so they are written as one."""
+        register_held_value(LONG_HELD, PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(SEED_12 + " fake-held-0010-")
+        stream.flush()
+        assert out.getvalue() == f"{SEED_PHRASE_MARKER} "
+
+    @pytest.mark.parametrize(
+        "build",
+        [lambda size: "token=" + "vvvv,qqtoken=" * size + "vvv"],
+    )
+    def test_flush_hold_back_stays_linear(self, build: t.Callable[[int], str]) -> None:
+        """Finding the cut takes time linear in the partial line, also on a chain of overlapping held and label spans."""
+        register_held_value("vvvv,qq", PASSWORD_KIND)
+
+        def best(text: str) -> float:
+            times = []
+            for _ in range(3):
+                start = time.perf_counter()
+                redaction._unfinished_start(text)  # pylint: disable=protected-access
+                times.append(time.perf_counter() - start)
+            return min(times)
+
+        small = best(build(1000))
+        assert best(build(8000)) < 20 * small
+
     def test_flush_keeps_back_a_label_glued_to_a_held_value(self) -> None:
         """A label right after a held value is found as the redactor finds it, once that value is a marker."""
         register_held_value("fake-held-0099", redaction.TOKEN_KIND)
@@ -1351,6 +1413,12 @@ class TestStreamFlushAndThreads:
                 'password": "fake-pass"}\n',
                 "{",
                 f'{{"password": "{TOKEN_MARKER}"}}\n',
+            ),
+            (
+                "auth: Bearer abc.token:",
+                " x\n",
+                "auth: ",
+                f"auth: Bearer {TOKEN_MARKER}: x\n",
             ),
             (
                 "private_key=0x" + "1f" * 32 + "pass",

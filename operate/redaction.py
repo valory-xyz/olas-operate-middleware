@@ -139,6 +139,7 @@ _LABEL_WORD_STARTS = frozenset(
     for size in range(1, len(word))
 )
 _LONGEST_LABEL_WORD_START = max(map(len, _LABEL_WORD_STARTS))
+_QUOTES = "'\""
 #: Only the last this many characters of a name ending a partial line are looked at.
 _LONGEST_LABEL_NAME = 256
 #: A run of BIP-39 words longer than this is kept back only by its last ``_HELD_PHRASE_WORDS``.
@@ -206,6 +207,18 @@ def _splice(text: str, replacements: t.Iterable[t.Tuple[int, int, str]]) -> str:
         copied = end
     parts.append(text[copied:])
     return "".join(parts)
+
+
+def _splice_with_segments(
+    text: str, replacements: t.Sequence[t.Tuple[int, int, str]]
+) -> t.Tuple[str, t.List["_Segment"]]:
+    """``_splice``, and where each replacement went."""
+    segments: t.List[_Segment] = []
+    shift = 0
+    for start, end, replaced in replacements:
+        segments.append((start, end, start + shift, start + shift + len(replaced)))
+        shift += len(replaced) - (end - start)
+    return _splice(text, replacements), segments
 
 
 #: A replaced span: (start, end) in the original text, then (start, end) in the result.
@@ -343,12 +356,7 @@ class HeldValueRegistry:
                 )
             else:
                 groups.append((start, end, replaced, kind))
-        segments: t.List[_Segment] = []
-        shift = 0
-        for start, end, replaced, _ in groups:
-            segments.append((start, end, start + shift, start + shift + len(replaced)))
-            shift += len(replaced) - (end - start)
-        return _splice(text, [(s, e, r) for s, e, r, _ in groups]), segments
+        return _splice_with_segments(text, [(s, e, r) for s, e, r, _ in groups])
 
     def _redact_named(self, text: str) -> str:
         with self._lock:
@@ -749,7 +757,7 @@ def _rule_unfinished_start(text: str) -> int:
     tail = _RULE_TAIL.search(text, max(0, len(text) - _RULE_TAIL_REACH))
     start = min(tail.start() if tail else len(text), _label_word_start(text))
     # A label is a BIP-39 word too, so the words before it may yet join it in a phrase.
-    return min(_phrase_tail_start(text), _phrase_tail_start(text[:start]))
+    return min(_phrase_tail_start(text), _phrase_tail_start(text, start))
 
 
 def _is_word_char(char: str) -> bool:
@@ -770,19 +778,27 @@ def _label_word_start(text: str) -> int:
         for size in range(1, min(len(name), _LONGEST_LABEL_WORD_START) + 1)
     ):
         return len(text)
-    return start - 1 if start > 0 and text[start - 1] in "'\"" else start
+    return _before_quote(text, start)
 
 
-def _phrase_tail_start(text: str) -> int:
-    """Where the run of whitespace-separated BIP-39 words that ends ``text`` starts (its last word may be cut short; a long run, its last ``_HELD_PHRASE_WORDS``); ``len(text)`` if none."""
+def _before_quote(text: str, index: int) -> int:
+    """``index``, moved back over a quote right before it, which a quoted name needs."""
+    return index - 1 if index > 0 and text[index - 1] in _QUOTES else index
+
+
+def _phrase_tail_start(text: str, stop: t.Optional[int] = None) -> int:
+    """Where the run of whitespace-separated BIP-39 words that ends ``text[:stop]`` starts (its last word may be cut short; a long run, its last ``_HELD_PHRASE_WORDS``); ``stop`` if none."""
+    stop = len(text) if stop is None else stop
     word_starts: t.List[int] = []
-    end = len(text.rstrip())
+    end = stop
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
     while len(word_starts) <= _LONGEST_HELD_RUN:
         word_end = end
         while end > 0 and text[end - 1].isascii() and text[end - 1].isalpha():
             end -= 1
         word = text[end:word_end].lower()
-        cut_short = word_end == len(text) and word in _BIP39_PREFIXES
+        cut_short = word_end == stop and word in _BIP39_PREFIXES
         if not word or not (word in _BIP39_WORDS or cut_short):
             break
         if end > 0 and _is_word_char(text[end - 1]):
@@ -795,7 +811,7 @@ def _phrase_tail_start(text: str) -> int:
             break
     if len(word_starts) > _LONGEST_HELD_RUN:
         return word_starts[_HELD_PHRASE_WORDS - 1]
-    return word_starts[-1] if word_starts else len(text)
+    return word_starts[-1] if word_starts else stop
 
 
 def _unfinished_start(text: str) -> int:
@@ -814,25 +830,21 @@ def _unfinished_start(text: str) -> int:
             to_original(keyed_tail, keyed_tail)[0],
         )
         start = _REGISTRY.unfinished_start(text, before=start)
-        # Never split a held value, a labelled key or a secret value, nor a run of them that
-        # overlap; keep back the words before the cut that could join a phrase, and a quote
-        # right before it, which a quoted name needs.
+        # A quoted name needs its opening quote, and fewer than 12 words may still join a phrase.
         groups = _merge_overlapping(
-            _REGISTRY.spans(text)
-            + _label_spans(text)
-            + [to_original(*span) for span in _label_spans(plain)]
+            _cut_guard_spans(text)
+            + [to_original(*span) for span in _cut_guard_spans(plain)]
+            + _REGISTRY.spans(text)
         )
         while True:
             moved = _out_of_spans(start, groups)
-            run_start = _phrase_tail_start(text[:moved])
-            # A run of a phrase's length is redacted on its own, whatever follows it.
+            run_start = _phrase_tail_start(text, moved)
             if len(_WORD.findall(text, run_start, moved)) < _MIN_SEED_PHRASE_WORDS:
                 moved = run_start
-            if moved > 0 and text[moved - 1] in "'\"":
-                moved -= 1
             if moved == start:
-                return start
+                break
             start = moved
+        return _out_of_spans(_before_quote(text, start), groups)
     except Exception as e:  # pylint: disable=broad-except
         _report_redaction_failure(e)
         return 0
@@ -856,17 +868,22 @@ def _span_map(
 def _keys_redacted(
     text: str,
 ) -> t.Tuple[str, t.Callable[[int, int], t.Tuple[int, int]]]:
-    """``text`` with its labelled keys' values replaced, and a map from a span in that back to ``text``."""
-    marker = _marker(PRIVATE_KEY_KIND)
-    segments: t.List[_Segment] = []
-    shift = 0
-    replacements = []
-    for match in _LABELLED_KEY.finditer(text):
-        start, end = match.end("label"), match.end()
-        segments.append((start, end, start + shift, start + shift + len(marker)))
-        shift += len(marker) - (end - start)
-        replacements.append((start, end, marker))
-    return _splice(text, replacements), _span_map(segments)
+    """``text`` with its labelled keys replaced as ``_redact_private_keys`` does, and a map from a span in that back to ``text``."""
+    replace = _keep_label(PRIVATE_KEY_KIND)
+    keyed, segments = _splice_with_segments(
+        text,
+        [(*match.span(), replace(match)) for match in _LABELLED_KEY.finditer(text)],
+    )
+    return keyed, _span_map(segments)
+
+
+def _cut_guard_spans(text: str) -> t.List[t.Tuple[int, int]]:
+    """The spans a flush must not cut: labelled keys, secret values, ``Bearer`` tokens and JWTs."""
+    return (
+        _label_spans(text)
+        + [match.span() for match in _BEARER.finditer(text)]
+        + [match.span() for match in _JWT.finditer(text)]
+    )
 
 
 def _out_of_spans(cut: int, groups: t.Sequence[t.Tuple[int, int]]) -> int:
