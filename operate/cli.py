@@ -633,7 +633,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     kill_endpoint = kill_route(kill_route_id)
     operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
-    # One per service, made on first use; only the event loop touches it.
+    # Only the event loop touches this, so asyncio.Lock needs no thread guard.
     service_update_locks: t.DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
@@ -2019,7 +2019,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         "/api/v2/service/{service_config_id}",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
-    async def _update_service(
+    async def _update_service(  # pylint: disable=too-many-return-statements
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
@@ -2032,26 +2032,38 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         template = await request.json()
         partial_update = request.method != "PUT"
         error = _template_error(template)
-        if error is None and "agent_release" in template:
-            sent = _parse_agent_release(template["agent_release"])
-            error = sent if isinstance(sent, JSONResponse) else None
-        error = error or _service_rpc_error(template)
+        if error is not None:
+            return error
+        sent_release: t.Optional[AgentRelease] = None
+        if "agent_release" in template:
+            parsed = _parse_agent_release(template["agent_release"])
+            if isinstance(parsed, JSONResponse):
+                return parsed
+            sent_release = parsed
+        error = _service_rpc_error(template)
         if error is not None:
             return error
         # Held across the GitHub check, so no other update moves this service in between.
         async with service_update_locks[service_config_id]:
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):
-                resulting_hash, agent_release = resulting_package_source(
-                    service, template
-                )
-                release = _parse_agent_release(agent_release)
-                error = (
-                    release
-                    if isinstance(release, JSONResponse)
-                    else await _release_check_error(
-                        resulting_hash, release, service_config_id
-                    )
+                resulting_hash, _ = resulting_package_source(service, template)
+                release = sent_release
+                if release is None:
+                    try:
+                        release = AgentRelease.from_json(service.agent_release)
+                    except ValueError as e:
+                        logger.warning(
+                            f"Stored agent_release of {service_config_id} is unusable: {e}"
+                        )
+                        return JSONResponse(
+                            content={
+                                "error": "The service's stored 'agent_release' is unusable; send a well-formed 'agent_release' with this update."
+                            },
+                            status_code=HTTPStatus.BAD_REQUEST,
+                        )
+                error = await _release_check_error(
+                    resulting_hash, release, service_config_id
                 )
                 if error is not None:
                     return error

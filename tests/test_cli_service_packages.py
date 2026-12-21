@@ -394,17 +394,19 @@ class TestApi:
         assert response.json()["error_code"] == "SERVICE_PACKAGE_DOWNLOAD_FAILED"
 
     def test_hash_change_refuses_malformed_stored_release(self, client: t.Any) -> None:
-        """A hash change on a service whose stored agent_release is malformed is refused before any lookup."""
+        """A hash change on a service whose stored agent_release is malformed is refused before any lookup, naming the stored release and logging the service."""
         client.manager.load.return_value.agent_release = {"repository": "trader"}
-        with patch("operate.services.agent_assets.requests.get") as get:
+        with (
+            patch("operate.services.agent_assets.requests.get") as get,
+            patch("operate.cli.logger") as logger,
+        ):
             response = client.patch(
                 "/api/v2/service/sc-1", json={"hash": POLYSTRAT_HASH}
             )
 
         assert response.status_code == 400
-        assert response.json() == {
-            "error": "'agent_release' must name a supported agent release."
-        }
+        assert "stored 'agent_release' is unusable" in response.json()["error"]
+        assert "sc-1" in logger.warning.call_args.args[0]
         get.assert_not_called()
         client.manager.update.assert_not_called()
 

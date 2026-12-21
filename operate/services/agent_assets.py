@@ -59,6 +59,9 @@ from operate.utils import pyinstaller_bundle_root
 # indefinitely in a long-running daemon.
 _CACHE_TTL_SECONDS = 300  # 5 minutes
 _release_metadata_cache: Dict[Tuple[str, str, str], Tuple[dict, float]] = {}
+# A release vouches only for its own packages (dev), not its dependencies (third_party).
+_OWN_PACKAGES_SECTION = PackageManagerV1.LocalPackageType.DEV.value
+_SERVICE_KEY_PREFIX = f"{PackageType.SERVICE.value}/"
 
 
 def clear_release_metadata_cache() -> None:
@@ -176,11 +179,6 @@ def _fetch_json(url: str) -> Any:
         raise AgentReleaseLookupError(
             f"Agent release lookup failed: {url} is not JSON."
         ) from e
-
-
-# The packages.json section listing a release's own packages, and its service keys' prefix.
-_OWN_PACKAGES_SECTION = PackageManagerV1.LocalPackageType.DEV.value
-_SERVICE_KEY_PREFIX = f"{PackageType.SERVICE.value}/"
 
 
 def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:

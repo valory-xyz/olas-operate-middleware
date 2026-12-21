@@ -1054,6 +1054,17 @@ class TestCheckAgentRelease:
                 {
                     "is_aea": True,
                     "repository": {
+                        "owner": "valory-xyz",
+                        "name": ["trader"],
+                        "version": "v1",
+                    },
+                },
+                id="name-not-string",
+            ),
+            pytest.param(
+                {
+                    "is_aea": True,
+                    "repository": {
                         "owner": ["valory-xyz"],
                         "name": "trader",
                         "version": "v1",

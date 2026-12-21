@@ -43,7 +43,7 @@ from tests.test_service_package_download import (
 from tests.test_service_unit2 import _make_service
 
 TRADER_PEARL = PACKAGES_DIR / "trader_pearl"
-# Every name the middleware may never be given, plus the prefixes in any case.
+# The forbidden names, plus each forbidden prefix in mixed case.
 FORBIDDEN = [
     "NODE_OPTIONS",
     "PATH",

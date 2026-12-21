@@ -4883,15 +4883,25 @@ class TestAgentReleaseShape:
         assert resp.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
         get.assert_not_called()
 
-    def test_create_refuses_non_object_template(self) -> None:
-        """A template that is not a JSON object is refused."""
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("post", "/api/v2/service"),
+            ("put", "/api/v2/service/svc1"),
+            ("patch", "/api/v2/service/svc1"),
+        ],
+    )
+    def test_refuses_non_object_template(self, method: str, path: str) -> None:
+        """A template that is not a JSON object is refused, on create and on update."""
         m = self._operate()
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
-                resp = c.post("/api/v2/service", json=["valory-xyz"])
+                resp = getattr(c, method)(path, json=["valory-xyz"])
         assert resp.status_code == HTTPStatus.BAD_REQUEST
+        assert resp.json() == {"error": "Service template must be a JSON object."}
         m.service_manager.return_value.create.assert_not_called()
+        m.service_manager.return_value.update.assert_not_called()
 
     @pytest.mark.parametrize("method", ["put", "patch"])
     @pytest.mark.parametrize(
