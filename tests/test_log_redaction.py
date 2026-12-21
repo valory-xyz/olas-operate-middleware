@@ -85,14 +85,18 @@ def registry(fresh_redaction_registry: HeldValueRegistry) -> HeldValueRegistry:
     return fresh_redaction_registry
 
 
-def _grows_linearly(build: t.Callable[[int], str], size: int) -> bool:
-    """Redaction time grows with the input's size, not its square; best of three runs each, so any machine."""
+def _grows_linearly(
+    build: t.Callable[[int], str],
+    size: int,
+    run: t.Callable[[str], object] = redact,
+) -> bool:
+    """``run``'s time grows with the input's size, not its square; best of three runs each, so any machine."""
 
     def best(text: str) -> float:
         times = []
         for _ in range(3):
             start = time.perf_counter()
-            redact(text)
+            run(text)
             times.append(time.perf_counter() - start)
         return min(times)
 
@@ -1271,12 +1275,13 @@ class TestStreamFlushAndThreads:
     def test_flush_keeps_back_a_chain_of_overlapping_held_and_label_spans(
         self, size: int
     ) -> None:
-        """Held values and labels that overlap one another in a chain are kept back as one run."""
+        """One overlap left unmerged would put the cut inside a held value, and moving out of each in turn would take quadratic time."""
         register_held_value("vvvv,qq", PASSWORD_KIND)
-        text = "token=" + "vvvv,qqtoken=" * size + "vvv"
-        assert (
-            redaction._unfinished_start(text) == 0
-        )  # pylint: disable=protected-access
+        cut = redaction._unfinished_start  # pylint: disable=protected-access
+        assert cut("token=" + "vvvv,qqtoken=" * size + "vvv") == 0
+        assert _grows_linearly(
+            lambda n: "token=" + "vvvv,qqtoken=" * n + "vvv", 100, run=cut
+        )
 
     def test_flush_keeps_back_a_label_glued_to_a_held_value(self) -> None:
         """A label right after a held value is found as the redactor finds it, once that value is a marker."""
