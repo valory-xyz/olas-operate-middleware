@@ -100,7 +100,7 @@ class AgentRelease:
         return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
 
     @property
-    def name(self) -> str:
+    def label(self) -> str:
         """`owner/repo@release`, as logs and refusals name it."""
         return f"{self.owner}/{self.repo}@{self.release}"
 
@@ -188,7 +188,7 @@ def _fetch_json(url: str) -> Any:
 
 def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
     """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release; AgentReleaseLookupError when the lookup fails."""
-    name = agent_release.name
+    name = agent_release.label
     repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
     if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_TAG.fullmatch(
         agent_release.release

@@ -1920,7 +1920,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return _refusal(e, service_config_id)
         except AgentReleaseLookupError as e:
             return _package_download_error(
-                e, f"{service_config_id or service_hash}, {agent_release.name}"
+                e, f"{service_config_id or service_hash}, {agent_release.label}"
             )
         return None
 
