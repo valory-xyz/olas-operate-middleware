@@ -357,6 +357,37 @@ class TestRules:
         """An unlabelled 64-hex value is kept."""
         assert redact(f"tx sent: {TX_HASH}") == f"tx sent: {TX_HASH}"
 
+    def test_line_that_is_only_a_tx_hash_kept(self) -> None:
+        """A line holding only an unlabelled 64-hex value is kept, like any unlabelled one."""
+        for text in (TX_HASH, f"  {TX_HASH[2:]}\n"):
+            assert redact(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                f"{HELD_HEX}fake8888",
+                f"{PRIVATE_KEY_MARKER}[REDACTED:env:FAKE_EIGHT]",
+            ),
+            (
+                f"key={'1f' * 32}{' '.join(['zoo'] * 12)}",
+                f"key={PRIVATE_KEY_MARKER}{SEED_PHRASE_MARKER}",
+            ),
+            (
+                f"key={'1f' * 32}private_key={'1f' * 32}",
+                f"key={PRIVATE_KEY_MARKER}private_key={PRIVATE_KEY_MARKER}",
+            ),
+        ],
+    )
+    def test_secret_glued_to_another_redacted_in_one_pass(
+        self, text: str, expected: str
+    ) -> None:
+        """A secret glued to a held key or labelled key is redacted in the same pass, so a second changes nothing."""
+        register_held_value(HELD_HEX, PRIVATE_KEY_KIND)
+        register_held_value("fake8888", "env:FAKE_EIGHT")
+        assert redact(text) == expected
+        assert redact(expected) == expected
+
     def test_address_kept(self) -> None:
         """A wallet address is kept."""
         assert redact(f"Master Safe {ADDRESS}") == f"Master Safe {ADDRESS}"

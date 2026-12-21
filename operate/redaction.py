@@ -60,15 +60,16 @@ _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
 _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
+# A label right after 64 hex follows a key it is glued to, so it starts a label too.
+_KEY_LABEL_START = rf"(?:(?<![{_NAME_CHARS}])|(?<=[0-9a-fA-F]{{64}}))"
 _LABELLED_KEY = re.compile(
     r"(?P<label>"
-    rf"(?<![{_NAME_CHARS}])private_?key[\"']?{_SPACE}*[:=]{_SPACE}*[\"']?"
-    rf"|(?<![{_NAME_CHARS}])key{_SPACE}*={_SPACE}*[\"']?"
+    rf"{_KEY_LABEL_START}private_?key[\"']?{_SPACE}*[:=]{_SPACE}*[\"']?"
+    rf"|{_KEY_LABEL_START}key{_SPACE}*={_SPACE}*[\"']?"
     rf"|[\"']key[\"']{_SPACE}*:{_SPACE}*[\"']?"
     rf"){_HEX64}",
     re.IGNORECASE | re.ASCII,
 )
-_KEY_FILE = re.compile(rf"(?P<lead>\s*){_HEX64}(?P<trail>\s*)")
 _BEARER = re.compile(
     rf"(?P<label>\bBearer{_SPACE}+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE | re.ASCII
 )
@@ -215,9 +216,7 @@ class HeldValueRegistry:
         marker = _marker(kind)
         if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
             digits = value[2:] if value[:2].lower() == "0x" else value
-            pattern = re.compile(
-                rf"(?<![0-9a-fA-F])(?:0x)?{digits}(?![0-9a-fA-F])", re.IGNORECASE
-            )
+            pattern = re.compile(rf"(?:0x)?{digits}", re.IGNORECASE)
             return [(pattern, lambda _: marker, kind)]
         escaped = _json_escaped(value)
         if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
@@ -408,9 +407,6 @@ def _keep_label(kind: str) -> t.Callable[[t.Match[str]], str]:
 
 
 def _redact_private_keys(text: str) -> str:
-    key_file = _KEY_FILE.fullmatch(text)
-    if key_file:
-        return f"{key_file.group('lead')}{_marker(PRIVATE_KEY_KIND)}{key_file.group('trail')}"
     return _LABELLED_KEY.sub(_keep_label(PRIVATE_KEY_KIND), text)
 
 
@@ -443,8 +439,8 @@ def redact(text: str) -> str:
     # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
-    text = _redact_seed_phrases(text)
     text = _redact_private_keys(text)
+    text = _redact_seed_phrases(text)
     return _redact_tokens(text)
 
 

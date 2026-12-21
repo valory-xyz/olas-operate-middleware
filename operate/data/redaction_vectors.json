@@ -227,9 +227,9 @@
       "expected": "{\"key\": \"[REDACTED:private_key]\"}"
     },
     {
-      "name": "whole key file content",
+      "name": "a line that is only 64 hex kept",
       "input": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n",
-      "expected": "[REDACTED:private_key]\n"
+      "expected": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n"
     },
     {
       "name": "transaction hash kept",
@@ -587,9 +587,9 @@
       "expected": "abc1legal winner thank year wave sausage worth useful legal winner thank yellow"
     },
     {
-      "name": "key file with leading spaces",
+      "name": "a line that is only 64 hex, after spaces, kept",
       "input": "  6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n",
-      "expected": "  [REDACTED:private_key]\n"
+      "expected": "  6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\n"
     },
     {
       "name": "a kept token id after 11 BIP-39 words is not taken into the phrase",
@@ -755,6 +755,21 @@
       "name": "user env value of 40 hex without 0x held",
       "input": "value 9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b set",
       "expected": "value [REDACTED:env:FAKE_HEX40] set"
+    },
+    {
+      "name": "held private key glued to a held value starting with a hex letter redacted in one pass",
+      "input": "signer 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeffake8888",
+      "expected": "signer [REDACTED:private_key][REDACTED:env:FAKE_EIGHT]"
+    },
+    {
+      "name": "labelled key glued to a seed phrase redacted in one pass",
+      "input": "key=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fzoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo",
+      "expected": "key=[REDACTED:private_key][REDACTED:seed_phrase]"
+    },
+    {
+      "name": "labelled key glued to another labelled key redacted in one pass",
+      "input": "key=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1fkey=1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "expected": "key=[REDACTED:private_key]key=[REDACTED:private_key]"
     }
   ]
 }
