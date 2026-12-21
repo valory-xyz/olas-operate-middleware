@@ -909,7 +909,13 @@ class TestFilterAndStreams:
                 "ss-0001\n",
                 "pw [REDACTED:password]\n",
             ),
-            ("ab1", env_kind("SHORT"), "x SHORT=", "ab1\n", "x SHORT=[REDACTED:env:SHORT]\n"),
+            (
+                "ab1",
+                env_kind("SHORT"),
+                "x SHORT=",
+                "ab1\n",
+                "x SHORT=[REDACTED:env:SHORT]\n",
+            ),
             (
                 "ab1",
                 env_kind("SHORT"),
@@ -1211,7 +1217,8 @@ class TestFilterAndStreams:
         self, registry: HeldValueRegistry
     ) -> None:
         """After the fork reset, a stream and the registry whose locks another thread holds are usable."""
-        stream = RedactingStream(io.StringIO())
+        out = io.StringIO()
+        stream = RedactingStream(out)
         held, release = threading.Event(), threading.Event()
 
         def hold_locks() -> None:
@@ -1226,7 +1233,7 @@ class TestFilterAndStreams:
         try:
             redaction._reset_after_fork()  # pylint: disable=protected-access
             _finishes_within(lambda: stream.write("child\n"))
-            assert stream.wrapped.getvalue() == "child\n"
+            assert out.getvalue() == "child\n"
             assert not stream._pending  # pylint: disable=protected-access
         finally:
             release.set()

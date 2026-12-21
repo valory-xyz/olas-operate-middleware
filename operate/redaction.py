@@ -174,7 +174,9 @@ class HeldValueRegistry:
         """Initialise an empty registry."""
         # Reentrant: a signal handler can log while this thread holds the lock.
         self._lock = threading.RLock()
-        self._held: t.Dict[t.Tuple[str, str], t.Tuple[t.List[_Rule], _PartialCheck]] = {}
+        self._held: t.Dict[t.Tuple[str, str], t.Tuple[t.List[_Rule], _PartialCheck]] = (
+            {}
+        )
         self._ordered: t.List[_Rule] = []
         self._partial_checks: t.List[_PartialCheck] = []
 
@@ -253,7 +255,9 @@ class HeldValueRegistry:
             rf"(?:[:=]{_SPACE}*[\"']?[^{_SPACE_CHARS}\"']{{0,{len(value) - 1}}})?\Z"
         )
         reach = len(name) + len(value) + 64
-        return lambda text: name_tail.search(text, max(0, len(text) - reach)) is not None
+        return (
+            lambda text: name_tail.search(text, max(0, len(text) - reach)) is not None
+        )
 
     def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
         """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
