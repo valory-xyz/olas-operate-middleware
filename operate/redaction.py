@@ -183,6 +183,10 @@ class HeldValueRegistry:
         self._all_starts = _Starts((), (), ())
         _REGISTRIES.add(self)
 
+    def reset_after_fork(self) -> None:
+        """Give a forked child's copy a fresh lock: one another parent thread held is never released there."""
+        self._lock = threading.RLock()
+
     def register(self, value: str, kind: str) -> None:
         """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
         if not isinstance(value, str) or not value:
@@ -192,10 +196,11 @@ class HeldValueRegistry:
         with self._lock:
             if (kind, value) in self._rules:
                 return
-            self._rules[(kind, value)] = self._rules_for(value, kind)
+            forms = _held_forms(value, kind)
+            self._rules[(kind, value)] = self._rules_for(value, kind, forms)
             ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
             self._ordered = [rule for _, rules in ordered for rule in rules]
-            self._starts[(kind, value)] = _starts_for(value, kind)
+            self._starts[(kind, value)] = forms
             held = self._starts.values()
             self._all_starts = _Starts(
                 exact=tuple(text for starts in held for text in starts.exact),
@@ -226,29 +231,26 @@ class HeldValueRegistry:
         return start
 
     @staticmethod
-    def _rules_for(value: str, kind: str) -> t.List[_Rule]:
+    def _rules_for(value: str, kind: str, forms: "_Starts") -> t.List[_Rule]:
         marker = _marker(kind)
-        if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
-            digits = value[2:] if value[:2].lower() == "0x" else value
-            pattern = re.compile(rf"(?:0x)?{digits}", re.IGNORECASE)
+        if forms.folded or forms.exact:
+            pattern = re.compile(
+                "|".join(map(re.escape, forms.folded or forms.exact)),
+                re.IGNORECASE if forms.folded else 0,
+            )
             return [(pattern, lambda _: marker, kind)]
-        escaped = _json_escaped(value)
-        if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
-            pattern = re.compile(f"{re.escape(escaped)}|{re.escape(value)}")
-            return [(pattern, lambda _: marker, kind)]
-        name = kind[len(ENV_KIND_PREFIX) :]
-        if not name:
-            return []
+        written = _written_forms(value)
         return [
             (
                 after_name,
                 lambda m: (
                     _replace_named_value(m, marker)
-                    if (m.group("quoted") or m.group("bare")) in (value, escaped)
+                    if (m.group("quoted") or m.group("bare")) in written
                     else m.group(0)
                 ),
                 kind,
             )
+            for name in forms.names
             for after_name in _named_value_patterns(re.escape(name))
         ]
 
@@ -314,22 +316,28 @@ class HeldValueRegistry:
 
 
 class _Starts(t.NamedTuple):
-    """The texts a held match starts with: matched as written, matched lower-cased, and names a short value follows."""
+    """How a held value is matched: as these texts, these texts in any case, or after one of these names (a short value)."""
 
     exact: t.Tuple[str, ...]
     folded: t.Tuple[str, ...]
     names: t.Tuple[str, ...]
 
 
-def _starts_for(value: str, kind: str) -> _Starts:
-    """The texts a match of ``value``'s held rules starts with."""
+def _held_forms(value: str, kind: str) -> _Starts:
+    """How ``value``, held as ``kind``, is matched; the one place that decides it, for the rules and the flush hold-back alike."""
     if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
         digits = (value[2:] if value[:2].lower() == "0x" else value).lower()
-        return _Starts((), (digits, f"0x{digits}"), ())
+        return _Starts((), (f"0x{digits}", digits), ())
     if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
-        return _Starts((value, _json_escaped(value)), (), ())
+        return _Starts(_written_forms(value), (), ())
     name = kind[len(ENV_KIND_PREFIX) :]
     return _Starts((), (), (name,) if name else ())
+
+
+def _written_forms(value: str) -> t.Tuple[str, ...]:
+    """``value`` as written, JSON-escaped and as Python's ``repr`` writes it inside its quotes; longest first."""
+    forms = {value, _json_escaped(value), repr(value)[1:-1]}
+    return tuple(sorted(forms, key=lambda form: (-len(form), form)))
 
 
 def _is_proper_prefix(text: str, candidates: t.Iterable[str]) -> bool:
@@ -398,7 +406,7 @@ def _label_spans(text: str) -> t.List[t.Tuple[int, int]]:
 
 
 def _secret_value_matches(text: str) -> t.List[t.Match[str]]:
-    """The secret-name matches in ``text`` whose value is redacted, under either quoted reading."""
+    """The secret-name matches in ``text`` whose value is redacted, under every quoted reading."""
     return [
         match
         for pattern in _SECRET_NAMED_VALUES
@@ -449,7 +457,7 @@ def _redact_tokens(text: str) -> str:
 
 
 def _redact_secret_values(text: str) -> str:
-    """Replace the union of the value spans both quoted readings find."""
+    """Replace the union of the value spans every quoted reading finds."""
     spans = _merge_overlapping(
         match.span("quoted" if match.group("q2") else "bare")
         for match in _secret_value_matches(text)
@@ -574,7 +582,7 @@ class RedactingStream(io.TextIOBase):
         self._reentered = ""
         _STREAMS.add(self)
 
-    def _reset_after_fork(self) -> None:
+    def reset_after_fork(self) -> None:
         """Start a forked child's copy unlocked and idle; a partial line it inherited is the parent's to write."""
         self._lock = threading.RLock()
         self._writing = False
@@ -670,9 +678,9 @@ def _unfinished_start(text: str) -> int:
 def _reset_after_fork() -> None:
     """Give a forked child fresh registry and stream locks: a lock another parent thread held is never released there."""
     for registry in list(_REGISTRIES):
-        registry._lock = threading.RLock()  # pylint: disable=protected-access
+        registry.reset_after_fork()
     for stream in list(_STREAMS):
-        stream._reset_after_fork()  # pylint: disable=protected-access
+        stream.reset_after_fork()
 
 
 def _write_all_partial_lines() -> None:

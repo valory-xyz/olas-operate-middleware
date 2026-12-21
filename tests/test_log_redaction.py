@@ -358,6 +358,13 @@ class TestRules:
         """An unlabelled 64-hex value is kept."""
         assert redact(f"tx sent: {TX_HASH}") == f"tx sent: {TX_HASH}"
 
+    def test_held_value_redacted_as_python_repr_writes_it(self) -> None:
+        """A held value with both quote kinds is found as repr() writes it, in a dict or alone."""
+        value = "fake'both\"pw-0001"
+        register_held_value(value, PASSWORD_KIND)
+        assert redact(f"pw {value!r}") == "pw '[REDACTED:password]'"
+        assert redact(str({"p": value})) == "{'p': '[REDACTED:password]'}"
+
     def test_line_that_is_only_a_tx_hash_kept(self) -> None:
         """A line holding only an unlabelled 64-hex value is kept, like any unlabelled one."""
         for text in (TX_HASH, f"  {TX_HASH[2:]}\n"):
@@ -1187,6 +1194,26 @@ class TestStreamFlushAndThreads:
         assert out.getvalue() == "pw "
         stream.write("\n")
         assert out.getvalue() == f"pw {LONG_HELD_MARKER}\n"
+
+    @pytest.mark.parametrize(
+        ("value", "kind", "written", "marker"),
+        [
+            (HELD_HEX, PRIVATE_KEY_KIND, "0x" + HELD_HEX, PRIVATE_KEY_MARKER),
+            (LONG_HELD, PASSWORD_KIND, LONG_HELD, LONG_HELD_MARKER),
+        ],
+    )
+    def test_flush_keeps_back_a_held_value_one_character_short(
+        self, value: str, kind: str, written: str, marker: str
+    ) -> None:
+        """A held value missing only its last character, the longest tail checked, is kept back whole."""
+        register_held_value(value, kind)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("k " + written[:-1])
+        stream.flush()
+        assert out.getvalue() == "k "
+        stream.write(written[-1] + "\n")
+        assert out.getvalue() == f"k {marker}\n"
 
     def test_flush_keeps_back_a_private_key_in_any_case(self) -> None:
         """A partial private key is kept back however its prefix and digits are cased."""
