@@ -40,11 +40,11 @@ TOKEN_KIND = "token"  # nosec B105
 KEY_SECRET_KIND = "key_secret"  # nosec B105
 ENV_KIND_PREFIX = "env:"
 SEED_PHRASE_KIND = "seed_phrase"
+UNPARSEABLE_KIND = "unparseable"
 _MARKER_PREFIX = "[REDACTED:"
 #: One redaction marker; a value that is exactly one is already redacted.
 _MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 
-UNPARSEABLE_KIND = "unparseable"
 #: Every fixed kind this module writes a marker for (user env values add ``env:<name>``).
 _MARKER_KINDS = (
     PRIVATE_KEY_KIND,
@@ -285,10 +285,7 @@ class HeldValueRegistry:
             ):
                 start = index
                 break
-        for span_start, span_end in reversed(self.spans(text)):
-            if span_start < start < span_end:
-                start = span_start
-        return start
+        return _out_of_spans(start, self.spans(text))
 
     @staticmethod
     def _rules_for(value: str, kind: str, forms: "_HeldForms") -> t.List[_Rule]:
@@ -361,23 +358,26 @@ class HeldValueRegistry:
                 text = pattern.sub(replacement, text)
         return text
 
-    def held_redacted(self, text: str) -> t.Tuple[str, t.Callable[[int], int]]:
-        """``text`` with its plain held values replaced, and a map from a position in that back to ``text``."""
+    def held_redacted(
+        self, text: str
+    ) -> t.Tuple[str, t.List[_Segment], t.Callable[[int, int], t.Tuple[int, int]]]:
+        """``text`` with its plain held values replaced, where each replacement went, and a map from a span in that back to ``text``."""
         plain, segments = self._redact_plain(text)
         new_starts = [segment[2] for segment in segments]
-        return plain, lambda position: _original_position(
-            position, segments, new_starts, is_end=False
-        )
 
-    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
-        """The spans of ``text`` that ``redact`` replaces, a short value's with its name, in order."""
-        plain, segments = self._redact_plain(text)
-        new_starts = [segment[2] for segment in segments]
-        named = [
-            (
+        def to_original(start: int, end: int) -> t.Tuple[int, int]:
+            return (
                 _original_position(start, segments, new_starts, is_end=False),
                 _original_position(end, segments, new_starts, is_end=True),
             )
+
+        return plain, segments, to_original
+
+    def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
+        """The spans of ``text`` that ``redact`` replaces, a short value's with its name, in order."""
+        plain, segments, to_original = self.held_redacted(text)
+        named = [
+            to_original(start, end)
             for start, end, _, _ in self._matches(plain, named=True)
         ]
         return sorted({(start, end) for start, end, _, _ in segments} | set(named))
@@ -809,28 +809,31 @@ def _phrase_tail_start(text: str) -> int:
 def _unfinished_start(text: str) -> int:
     """Where the part of ``text`` a flush must keep back starts (a held value's or a rule's unfinished match); on a failure, the start of ``text``."""
     try:
-        # Held values first, as in ``redact``, so a label right after one has its boundary.
-        plain, to_original = _REGISTRY.held_redacted(text)
+        # Rules on the held-redacted text too, as ``redact`` runs held values first, so a
+        # label right after a held value has its boundary.
+        plain, _, to_original = _REGISTRY.held_redacted(text)
+        plain_tail = _rule_unfinished_start(plain)
         start = min(
-            _rule_unfinished_start(text), to_original(_rule_unfinished_start(plain))
+            _rule_unfinished_start(text), to_original(plain_tail, plain_tail)[0]
         )
-        while True:
-            moved = _out_of_label_spans(
-                text, _REGISTRY.unfinished_start(text, before=start)
-            )
-            if moved == start:
-                return start
-            start = moved
+        start = _REGISTRY.unfinished_start(text, before=start)
+        # Never split a held value, a labelled key or a secret value, nor a run of them that overlap.
+        return _out_of_spans(
+            start,
+            _REGISTRY.spans(text)
+            + _label_spans(text)
+            + [to_original(*span) for span in _label_spans(plain)],
+        )
     except Exception as e:  # pylint: disable=broad-except
         _report_redaction_failure(e)
         return 0
 
 
-def _out_of_label_spans(text: str, cut: int) -> int:
-    """``cut``, moved back to the start of any labelled key or secret-name value it would split."""
-    for start, end in sorted(_label_spans(text), reverse=True):
+def _out_of_spans(cut: int, spans: t.Iterable[t.Tuple[int, int]]) -> int:
+    """``cut``, moved back to the start of the run of overlapping spans it falls strictly inside."""
+    for start, end in _merge_overlapping(spans):
         if start < cut < end:
-            cut = start
+            return start
     return cut
 
 

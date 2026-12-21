@@ -1122,6 +1122,7 @@ class TestFilterAndStreams:
 
 
 LONG_HELD = "fake-held-0010-longpw"
+BIP39_ELEVEN_AND_MORE = "abandon ability able about above absent absorb abstract absurd abuse access accident".split()
 LONG_HELD_MARKER = "[REDACTED:password]"
 FORK_DEADLINE_SECONDS = 10
 WRITER_THREADS = 8
@@ -1214,6 +1215,40 @@ class TestStreamFlushAndThreads:
         assert out.getvalue() == TOKEN_MARKER
         stream.write("1f" * 32 + "\n")
         assert out.getvalue() == f"{TOKEN_MARKER}private_key={PRIVATE_KEY_MARKER}\n"
+
+    def test_flush_keeps_back_a_key_labelled_only_after_a_held_value(self) -> None:
+        """A key whose label follows a held value, and which ends like a held key starts, is not split."""
+        register_held_value("fake-held-0099", PASSWORD_KIND)
+        register_held_value("1f" + "2e" * 31, PRIVATE_KEY_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("fake-held-0099private_key=0x" + "cd" * 31 + "1f")
+        stream.flush()
+        assert out.getvalue() == "[REDACTED:password]"
+        stream.write("\n")
+        assert (
+            out.getvalue() == f"[REDACTED:password]private_key={PRIVATE_KEY_MARKER}\n"
+        )
+
+    def test_flush_does_not_split_a_held_value_overlapping_a_label(self) -> None:
+        """A held value that overlaps the start of a labelled key is kept back with it, not cut in two."""
+        register_held_value("ab-x private", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("ab-x private_key=0x" + "1f" * 32 + "pass")
+        stream.flush()
+        assert not out.getvalue()
+
+    def test_flush_keeps_back_a_phrase_that_starts_with_a_held_value(self) -> None:
+        """BIP-39 words after a held value are found in the text as written, so the phrase stays whole."""
+        register_held_value("abandon ability", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("x " + " ".join(BIP39_ELEVEN_AND_MORE))
+        stream.flush()
+        assert out.getvalue() == "x "
+        stream.write(" account\n")
+        assert out.getvalue() == f"x {SEED_PHRASE_MARKER}\n"
 
     def test_flush_keeps_back_only_the_end_of_a_long_run_of_words(self) -> None:
         """A run of BIP-39 words longer than any phrase is written but for its end, as a phrase, so held text stays bounded."""
