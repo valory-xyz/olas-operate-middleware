@@ -1625,9 +1625,11 @@ class Service(LocalResource):
             try:
                 check_package(self.package_absolute_path)
                 check_package = None
-            except PackageServiceConfigError:
-                # The stored copy is unreadable: check the fresh download, which replaces it.
-                pass
+            except PackageServiceConfigError as e:
+                logger.warning(
+                    f"Stored package of {self.service_config_id} is unreadable ({e}); "
+                    f"checking the fresh download of {resulting_hash}, which replaces it."
+                )
 
         target_hash = service_template.get("hash")
         if target_hash:

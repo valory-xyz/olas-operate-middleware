@@ -43,6 +43,29 @@ from tests.test_service_package_download import (
 from tests.test_service_unit2 import _make_service
 
 TRADER_PEARL = PACKAGES_DIR / "trader_pearl"
+# Every name the middleware may never be given, plus the prefixes in any case.
+FORBIDDEN = [
+    "NODE_OPTIONS",
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "SHELL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "REQUESTS_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "SSLKEYLOGFILE",
+    "LD_PRELOAD",
+    "Ld_Preload",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH",
+    "pythonstartup",
+]
 DECLARED = frozenset({"GENAI_API_KEY", "MECH_URL"})
 
 
@@ -186,11 +209,21 @@ class TestCheckEnvVariables:
         with pytest.raises(EnvVariableNotAllowedError, match="JSON object"):
             check_env_variables(["GENAI_API_KEY"], DECLARED)
 
-    def test_check_env_names_guards_builds(self) -> None:
-        """The build-time name check accepts ordinary names and refuses forbidden ones."""
-        check_env_names(["MY_PATH", "SAFE_HOME", "GENAI_API_KEY", "XPYTHON"])
+    @pytest.mark.parametrize("name", FORBIDDEN)
+    def test_refuses_forbidden_name_even_if_declared(self, name: str) -> None:
+        """A forbidden name is refused even when the package declares it."""
         with pytest.raises(EnvVariableNotAllowedError, match="may not be set"):
-            check_env_names(["GENAI_API_KEY", "PYTHONPATH"])
+            check_env_variables({name: _var("x")}, DECLARED | {name})
+
+    @pytest.mark.parametrize("name", FORBIDDEN)
+    def test_check_env_names_guards_builds(self, name: str) -> None:
+        """The build-time name check refuses every forbidden name."""
+        with pytest.raises(EnvVariableNotAllowedError, match="may not be set"):
+            check_env_names(["GENAI_API_KEY", name])
+
+    def test_check_env_names_accepts_ordinary_names(self) -> None:
+        """Names that only contain a forbidden one, or a prefix not at the start, pass."""
+        check_env_names(["MY_PATH", "SAFE_HOME", "GENAI_API_KEY", "XPYTHON", "OLD_X"])
 
 
 @pytest.fixture(name="ipfs")
@@ -353,9 +386,13 @@ class TestServiceEnvCheck:
         (service.path / "trader_pearl" / "service.yaml").write_text("", "utf-8")
         template: t.Dict[str, t.Any] = {"env_variables": {"UNDECLARED": _var("1")}}
 
-        with pytest.raises(EnvVariableNotAllowedError, match="UNDECLARED"):
+        with (
+            pytest.raises(EnvVariableNotAllowedError, match="UNDECLARED"),
+            patch("operate.services.service.logger") as logger,
+        ):
             service.update(template, partial_update=True)  # type: ignore[arg-type]
         ipfs.return_value.download.assert_called_once()
+        assert "is unreadable" in logger.warning.call_args.args[0]
 
         template["env_variables"] = {"GENAI_API_KEY": _var("new")}
         with patch.object(ServiceHelper, "ledger_configs", return_value={}):

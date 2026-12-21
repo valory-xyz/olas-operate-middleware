@@ -2916,7 +2916,7 @@ class ServiceManager:
         partial_update: bool = True,
         check_env: bool = True,
     ) -> Service:
-        """Update a service; `check_env` is passed to `Service.update`."""
+        """Update a service."""
 
         self.logger.info(f"Updating {service_config_id=}")
         service = self.load(service_config_id=service_config_id)
