@@ -43,7 +43,7 @@ from tests.test_service_package_download import (
 from tests.test_service_unit2 import _make_service
 
 TRADER_PEARL = PACKAGES_DIR / "trader_pearl"
-# The forbidden names, plus each forbidden prefix in mixed case.
+# The forbidden names, plus names under each forbidden prefix, some not upper case.
 FORBIDDEN = [
     "NODE_OPTIONS",
     "PATH",

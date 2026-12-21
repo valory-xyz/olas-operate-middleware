@@ -1836,6 +1836,23 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 status_code=HTTPStatus.BAD_REQUEST,
             )
 
+    def _resulting_release(
+        agent_release: t.Any, service_config_id: str
+    ) -> t.Union[AgentRelease, JSONResponse]:
+        """The `AgentRelease` an update ends on, or the 400 for a malformed one; a sent release is already checked, so a failure here is the stored one's."""
+        try:
+            return AgentRelease.from_json(agent_release)
+        except ValueError as e:
+            logger.warning(
+                f"Stored agent_release of {service_config_id} is unusable: {e}"
+            )
+            return JSONResponse(
+                content={
+                    "error": "The service's stored 'agent_release' is unusable; send a well-formed 'agent_release' with this update."
+                },
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
+
     def _service_rpc_error(template: t.Dict) -> t.Optional[JSONResponse]:
         """Return an error response unless each chain RPC in the template is that chain's configured RPC."""
         configurations = template.get("configurations", {})
@@ -2034,12 +2051,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         error = _template_error(template)
         if error is not None:
             return error
-        sent_release: t.Optional[AgentRelease] = None
         if "agent_release" in template:
-            parsed = _parse_agent_release(template["agent_release"])
-            if isinstance(parsed, JSONResponse):
-                return parsed
-            sent_release = parsed
+            sent = _parse_agent_release(template["agent_release"])
+            if isinstance(sent, JSONResponse):
+                return sent
         error = _service_rpc_error(template)
         if error is not None:
             return error
@@ -2047,23 +2062,16 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         async with service_update_locks[service_config_id]:
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):
-                resulting_hash, _ = resulting_package_source(service, template)
-                release = sent_release
-                if release is None:
-                    try:
-                        release = AgentRelease.from_json(service.agent_release)
-                    except ValueError as e:
-                        logger.warning(
-                            f"Stored agent_release of {service_config_id} is unusable: {e}"
-                        )
-                        return JSONResponse(
-                            content={
-                                "error": "The service's stored 'agent_release' is unusable; send a well-formed 'agent_release' with this update."
-                            },
-                            status_code=HTTPStatus.BAD_REQUEST,
-                        )
-                error = await _release_check_error(
-                    resulting_hash, release, service_config_id
+                resulting_hash, resulting_release = resulting_package_source(
+                    service, template
+                )
+                release = _resulting_release(resulting_release, service_config_id)
+                error = (
+                    release
+                    if isinstance(release, JSONResponse)
+                    else await _release_check_error(
+                        resulting_hash, release, service_config_id
+                    )
                 )
                 if error is not None:
                     return error

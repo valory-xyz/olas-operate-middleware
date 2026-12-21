@@ -410,6 +410,22 @@ class TestApi:
         get.assert_not_called()
         client.manager.update.assert_not_called()
 
+    def test_sent_release_recovers_a_malformed_stored_one(self, client: t.Any) -> None:
+        """A hash change that also sends a well-formed agent_release is checked against the sent one, so a malformed stored release does not block it."""
+        client.manager.load.return_value.agent_release = {"repository": "trader"}
+        with (
+            patch("operate.services.agent_assets.requests.get", side_effect=_github()),
+            patch("operate.cli.logger") as logger,
+        ):
+            response = client.patch(
+                "/api/v2/service/sc-1",
+                json={"hash": POLYSTRAT_HASH, "agent_release": STORED_RELEASE},
+            )
+
+        assert response.status_code == 200
+        client.manager.update.assert_called_once()
+        logger.warning.assert_not_called()
+
     def test_revoked_release_existing_service_keeps_working(
         self, client: t.Any
     ) -> None:

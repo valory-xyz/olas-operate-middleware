@@ -244,7 +244,6 @@ class TestServiceManager:
         operate.password = password
         service_manager = operate.service_manager()
         service_template = get_template(**DEFAULT_CONFIG_KWARGS)
-        # These tests cover the update mechanics with made-up variables, not the API's env rule.
         service = service_manager.create(service_template, check_env=False)
         service_config_id = service.service_config_id
         service_json = service_manager.load(service_config_id).json
