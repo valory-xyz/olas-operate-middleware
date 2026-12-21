@@ -48,7 +48,9 @@ _MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 MIN_ENV_VALUE_LENGTH = 8
 
 _BIP39_WORDS = frozenset(get_wordlist("english"))
-_BIP39_PREFIXES = frozenset(word[:size] for word in _BIP39_WORDS for size in range(1, len(word)))
+_BIP39_PREFIXES = frozenset(
+    word[:size] for word in _BIP39_WORDS for size in range(1, len(word))
+)
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
@@ -72,13 +74,16 @@ _KEY_LABEL = (
 _LABELLED_KEY = re.compile(
     rf"(?P<label>{_KEY_LABEL}){_HEX64}", re.IGNORECASE | re.ASCII
 )
+_BEARER_VALUE = r"[A-Za-z0-9\-._~+/]"
 _BEARER = re.compile(
-    rf"(?P<label>\bBearer{_SPACE}+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE | re.ASCII
+    rf"(?P<label>\bBearer{_SPACE}+){_BEARER_VALUE}+=*", re.IGNORECASE | re.ASCII
 )
 # Starts only at the start of a run: a `\b` start backtracks quadratically on `eyJ-eyJ-…`.
-_JWT = re.compile(
-    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
-)
+_JWT_START = r"(?<![A-Za-z0-9_\-])eyJ"
+_BASE64URL = r"[A-Za-z0-9_\-]"
+_JWT = re.compile(rf"{_JWT_START}{_BASE64URL}+\.{_BASE64URL}+\.{_BASE64URL}+")
+#: A value under a name, unquoted, ends at whitespace, a quote or a separator.
+_BARE_VALUE = rf"[^{_SPACE_CHARS}\"',;&(){{}}\[\]]"
 #: A held value's pattern, its replacement for a match (the match itself when it is not the value), and its kind.
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str], str]
 # Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
@@ -87,21 +92,40 @@ _SECRET_NAME = (
 )
 
 
-#: A partial line's end that a rule could still complete: a key label (or its start) and part of a
-#: key, a secret name with part of its value, ``Bearer`` and part of a token, or part of a JWT.
+#: A partial line's end a rule could still complete; see CLAUDE.md, "Redaction (`operate/redaction.py`)" → Streams.
 _RULE_TAIL = re.compile(
     r"(?:"
     rf"(?:{_KEY_LABEL})(?:0x?)?[0-9a-fA-F]{{0,63}}"
     rf"|(?:{_KEY_LABEL_START}|[\"'])(?:private_?)?key[\"']?{_SPACE}*"
     rf"|(?:[\"']|(?<![{_NAME_CHARS}])){_SECRET_NAME}[\"']?{_SPACE}*"
-    rf"(?:[:=]{_SPACE}*(?:[\"'][^\n]*|[^{_SPACE_CHARS}\"',;&(){{}}\[\]]*))?"
-    rf"|\bBearer(?:{_SPACE}+[A-Za-z0-9\-._~+/]*=*)?"
-    r"|(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-.]*"
+    rf"(?:[:=]{_SPACE}*(?:[\"'][^\n]*|{_BARE_VALUE}*))?"
+    rf"|\bBearer(?:{_SPACE}+{_BEARER_VALUE}*=*)?"
+    rf"|{_JWT_START}(?:{_BASE64URL}|\.)*"
     r")\Z",
     re.IGNORECASE | re.ASCII,
 )
-#: How far back from a partial line's end a rule's unfinished match is looked for.
-_RULE_TAIL_REACH = 512
+# Bounds each flush's search, which is tried at every position in reach.
+_RULE_TAIL_REACH = 4096
+#: Words a label or name starts with; a partial line ending partway through one is kept back.
+_LABEL_WORD_STARTS = frozenset(
+    word[:size]
+    for word in (
+        "private_key",
+        "privatekey",
+        "password",
+        "secret",
+        "token",
+        "api_key",
+        "bearer",
+        "eyj",
+    )
+    for size in range(1, len(word))
+)
+#: Only the last this many characters of a name ending a partial line are looked at.
+_LONGEST_LABEL_NAME = 256
+#: A run of BIP-39 words longer than this is kept back only by its last ``_HELD_PHRASE_WORDS``.
+_LONGEST_HELD_RUN = 36
+_HELD_PHRASE_WORDS = 24
 
 
 def env_kind(name: str) -> str:
@@ -131,7 +155,7 @@ def _named_value_patterns(name: str, flags: int = 0) -> t.Tuple[t.Pattern[str], 
         re.compile(
             rf"(?P<label>(?:(?P<q1>[\"'])|(?<![{_NAME_CHARS}])){name}(?(q1)(?P=q1)){_SPACE}*[:=]{_SPACE}*)"
             rf"(?:(?P<q2>[\"'])(?P<quoted>{quoted})(?P=q2)"
-            rf"|(?P<bare>[^{_SPACE_CHARS}\"',;&(){{}}\[\]]+))",
+            rf"|(?P<bare>{_BARE_VALUE}+))",
             flags,
         )
         for quoted in _QUOTED_READINGS
@@ -197,8 +221,8 @@ class HeldValueRegistry:
         self._lock = threading.RLock()
         self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
-        self._starts: t.Dict[t.Tuple[str, str], _Starts] = {}
-        self._all_starts = _Starts((), (), ())
+        self._forms: t.Dict[t.Tuple[str, str], _HeldForms] = {}
+        self._all_forms = _HeldForms((), (), ())
         _REGISTRIES.add(self)
 
     def reset_after_fork(self) -> None:
@@ -218,28 +242,28 @@ class HeldValueRegistry:
             self._rules[(kind, value)] = self._rules_for(value, kind, forms)
             ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
             self._ordered = [rule for _, rules in ordered for rule in rules]
-            self._starts[(kind, value)] = forms
-            held = self._starts.values()
-            self._all_starts = _Starts(
-                exact=tuple(text for starts in held for text in starts.exact),
-                folded=tuple(text for starts in held for text in starts.folded),
-                names=tuple(text for starts in held for text in starts.names),
+            self._forms[(kind, value)] = forms
+            held = self._forms.values()
+            self._all_forms = _HeldForms(
+                exact=tuple(text for forms in held for text in forms.exact),
+                folded=tuple(text for forms in held for text in forms.folded),
+                names=tuple(text for forms in held for text in forms.names),
             )
 
     def unfinished_start(self, text: str, before: t.Optional[int] = None) -> int:
         """Where a held match that more text could still complete starts in ``text`` (or ``before``, if earlier), moved back out of any match it would split; ``len(text)`` if none."""
         with self._lock:
-            starts = self._all_starts
+            forms = self._all_forms
         start = len(text) if before is None else min(before, len(text))
-        for name in starts.names:
+        for name in forms.names:
             found = text.find(name)
             if found != -1:
                 start = min(start, found)
-        longest = max(map(len, starts.exact + starts.folded + starts.names), default=0)
+        longest = max(map(len, forms.exact + forms.folded + forms.names), default=0)
         for index in range(max(0, len(text) - longest + 1), start):
             tail = text[index:]
-            if _is_proper_prefix(tail, starts.exact + starts.names) or (
-                _is_proper_prefix(tail.lower(), starts.folded)
+            if _is_proper_prefix(tail, forms.exact + forms.names) or (
+                _is_proper_prefix(tail.lower(), forms.folded)
             ):
                 start = index
                 break
@@ -249,7 +273,7 @@ class HeldValueRegistry:
         return start
 
     @staticmethod
-    def _rules_for(value: str, kind: str, forms: "_Starts") -> t.List[_Rule]:
+    def _rules_for(value: str, kind: str, forms: "_HeldForms") -> t.List[_Rule]:
         marker = _marker(kind)
         if forms.folded or forms.exact:
             pattern = re.compile(
@@ -333,7 +357,7 @@ class HeldValueRegistry:
         return self._redact_named(self._redact_plain(text)[0])
 
 
-class _Starts(t.NamedTuple):
+class _HeldForms(t.NamedTuple):
     """How a held value is matched: as these texts, these texts in any case, or after one of these names (a short value)."""
 
     exact: t.Tuple[str, ...]
@@ -341,15 +365,15 @@ class _Starts(t.NamedTuple):
     names: t.Tuple[str, ...]
 
 
-def _held_forms(value: str, kind: str) -> _Starts:
+def _held_forms(value: str, kind: str) -> _HeldForms:
     """How ``value``, held as ``kind``, is matched; the one place that decides it, for the rules and the flush hold-back alike."""
     if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
         digits = (value[2:] if value[:2].lower() == "0x" else value).lower()
-        return _Starts((), (f"0x{digits}", digits), ())
+        return _HeldForms((), (f"0x{digits}", digits), ())
     if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
-        return _Starts(_written_forms(value), (), ())
+        return _HeldForms(_written_forms(value), (), ())
     name = kind[len(ENV_KIND_PREFIX) :]
-    return _Starts((), (), (name,) if name else ())
+    return _HeldForms((), (), (name,) if name else ())
 
 
 def _written_forms(value: str) -> t.Tuple[str, ...]:
@@ -685,31 +709,56 @@ class RedactingStream(io.TextIOBase):
 
 
 def _rule_unfinished_start(text: str) -> int:
-    """Where a rule's match that more text could still complete starts at the end of ``text``: a seed phrase, or a ``_RULE_TAIL``; ``len(text)`` if none."""
+    """Where a rule's match that more text could still complete starts at the end of ``text``; ``len(text)`` if none."""
     tail = _RULE_TAIL.search(text, max(0, len(text) - _RULE_TAIL_REACH))
-    return min(_phrase_tail_start(text), tail.start() if tail else len(text))
+    start = min(tail.start() if tail else len(text), _label_word_start(text))
+    # A label is a BIP-39 word too, so the words before it may yet join it in a phrase.
+    return min(_phrase_tail_start(text), _phrase_tail_start(text[:start]))
+
+
+def _is_word_char(char: str) -> bool:
+    """Whether ``char`` joins a word for ``_WORD``'s boundaries."""
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def _label_word_start(text: str) -> int:
+    """Where the name that ends ``text`` starts (with its opening quote), if it ends partway through a label word; ``len(text)`` if not."""
+    start = len(text)
+    while start > max(0, len(text) - _LONGEST_LABEL_NAME) and (
+        _is_word_char(text[start - 1]) or text[start - 1] in ".-"
+    ):
+        start -= 1
+    name = text[start:].lower()
+    if not any(
+        name[-size:] in _LABEL_WORD_STARTS for size in range(1, min(len(name), 11) + 1)
+    ):
+        return len(text)
+    return start - 1 if start > 0 and text[start - 1] in "'\"" else start
 
 
 def _phrase_tail_start(text: str) -> int:
-    """Where the run of whitespace-separated BIP-39 words that ends ``text`` starts (its last word may be cut short); ``len(text)`` if none."""
-    start = len(text)
+    """Where the run of whitespace-separated BIP-39 words that ends ``text`` starts (its last word may be cut short; a long run, its last ``_HELD_PHRASE_WORDS``); ``len(text)`` if none."""
+    word_starts: t.List[int] = []
     end = len(text.rstrip())
-    while True:
+    while len(word_starts) <= _LONGEST_HELD_RUN:
         word_end = end
         while end > 0 and text[end - 1].isascii() and text[end - 1].isalpha():
             end -= 1
         word = text[end:word_end].lower()
         cut_short = word_end == len(text) and word in _BIP39_PREFIXES
         if not word or not (word in _BIP39_WORDS or cut_short):
-            return start
-        if end > 0 and (text[end - 1].isalnum() or text[end - 1] == "_"):
-            return start
-        start = end
+            break
+        if end > 0 and _is_word_char(text[end - 1]):
+            break
+        word_starts.append(end)
         gap_end = end
         while end > 0 and text[end - 1].isspace():
             end -= 1
         if end == gap_end:
-            return start
+            break
+    if len(word_starts) > _LONGEST_HELD_RUN:
+        return word_starts[_HELD_PHRASE_WORDS - 1]
+    return word_starts[-1] if word_starts else len(text)
 
 
 def _unfinished_start(text: str) -> int:

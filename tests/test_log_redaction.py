@@ -1187,17 +1187,120 @@ class TestStreamFlushAndThreads:
         assert out.getvalue() == partial
 
     @pytest.mark.parametrize(
+        ("offset", "kept_back"),
+        [
+            (redaction._RULE_TAIL_REACH - 20, True),
+            (redaction._RULE_TAIL_REACH + 20, False),
+        ],  # pylint: disable=protected-access
+    )
+    def test_flush_looks_for_a_secret_name_within_its_reach(
+        self, offset: int, kept_back: bool
+    ) -> None:
+        """A secret name whose quoted value runs to the flush is kept back if it starts within the reach, the stated limit."""
+        partial = 'x password: "' + "v" * (offset - len('password: "'))
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(partial)
+        stream.flush()
+        assert out.getvalue() == ("x " if kept_back else partial)
+
+    def test_flush_keeps_back_only_the_end_of_a_long_run_of_words(self) -> None:
+        """A run of BIP-39 words longer than any phrase is written but for its end, as a phrase, so held text stays bounded."""
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("got " + " ".join(["zoo"] * 40))
+        stream.flush()
+        assert out.getvalue() == f"got {SEED_PHRASE_MARKER} "
+        stream.write(" zoo\n")
+        assert out.getvalue() == f"got {SEED_PHRASE_MARKER} {SEED_PHRASE_MARKER}\n"
+
+    @pytest.mark.parametrize(
         ("first", "rest", "written", "expected"),
         [
-            ("private_key=", "1f" * 32 + "\n", "", f"private_key={PRIVATE_KEY_MARKER}\n"),
+            (
+                "private_key=",
+                "1f" * 32 + "\n",
+                "",
+                f"private_key={PRIVATE_KEY_MARKER}\n",
+            ),
             ("key", "=" + "1f" * 32 + "\n", "", f"key={PRIVATE_KEY_MARKER}\n"),
-            ("auth: Bearer ", "fake.bearer-01\n", "auth: ", f"auth: Bearer {TOKEN_MARKER}\n"),
+            (
+                "auth: Bearer ",
+                "fake.bearer-01\n",
+                "auth: ",
+                f"auth: Bearer {TOKEN_MARKER}\n",
+            ),
             ("password=", "fake-pass\n", "", f"password={TOKEN_MARKER}\n"),
-            ('{"api_key": "fa', 'ke-api"}\n', "{", f'{{"api_key": "{TOKEN_MARKER}"}}\n'),
-            ("Enter password: ", "fake-pass\n", "Enter ", f"Enter password: {TOKEN_MARKER}\n"),
+            (
+                '{"api_key": "fa',
+                'ke-api"}\n',
+                "{",
+                f'{{"api_key": "{TOKEN_MARKER}"}}\n',
+            ),
+            (
+                "Your password: ",
+                "fake-pass\n",
+                "Your ",
+                f"Your password: {TOKEN_MARKER}\n",
+            ),
+            (
+                "private_key=0x" + "1f" * 16,
+                "1f" * 16 + "\n",
+                "",
+                f"private_key={PRIVATE_KEY_MARKER}\n",
+            ),
+            (
+                '{"key": "4c4c',
+                "4c" * 30 + '"}\n',
+                "{",
+                f'{{"key": "{PRIVATE_KEY_MARKER}"}}\n',
+            ),
+            ("password=fake-p", "ass\n", "", f"password={TOKEN_MARKER}\n"),
+            (
+                "auth: Bearer fake.be",
+                "arer-01\n",
+                "auth: ",
+                f"auth: Bearer {TOKEN_MARKER}\n",
+            ),
+            (
+                "private_k",
+                "ey=" + "1f" * 32 + "\n",
+                "",
+                f"private_key={PRIVATE_KEY_MARKER}\n",
+            ),
+            ("passw", "ord=fake-pass\n", "", f"password={TOKEN_MARKER}\n"),
+            (
+                '{"passw',
+                'ord": "fake-pass"}\n',
+                "{",
+                f'{{"password": "{TOKEN_MARKER}"}}\n',
+            ),
+            (
+                "auth: Bear",
+                "er fake.bearer-01\n",
+                "auth: ",
+                f"auth: Bearer {TOKEN_MARKER}\n",
+            ),
+            (
+                " ".join(SEED_12.split()[:11]) + " secret:",
+                " fake-pass\n",
+                "",
+                f"{SEED_PHRASE_MARKER}\n",
+            ),
+            ("é" + SEED_12[:-2], SEED_12[-2:] + "\n", "é", f"é{SEED_PHRASE_MARKER}\n"),
             (f"jwt {JWT[:20]}", JWT[20:] + "\n", "jwt ", f"jwt {TOKEN_MARKER}\n"),
-            ("got " + SEED_12[:30], SEED_12[30:] + "\n", "got ", f"got {SEED_PHRASE_MARKER}\n"),
-            ("got " + SEED_12[:29], SEED_12[29:] + "\n", "got ", f"got {SEED_PHRASE_MARKER}\n"),
+            (
+                "got " + SEED_12[:30],
+                SEED_12[30:] + "\n",
+                "got ",
+                f"got {SEED_PHRASE_MARKER}\n",
+            ),
+            (
+                "got " + SEED_12[:29],
+                SEED_12[29:] + "\n",
+                "got ",
+                f"got {SEED_PHRASE_MARKER}\n",
+            ),
         ],
     )
     def test_flush_keeps_back_what_a_rule_could_still_match(
