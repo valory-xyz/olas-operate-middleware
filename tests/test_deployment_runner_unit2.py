@@ -1858,6 +1858,7 @@ class TestPasswordStdinProbe:
                 is False
             )
 
+    @pytest.mark.usefixtures("fresh_redaction_registry")
     def test_probe_failure_warning_keeps_its_error(self, tmp_path: Path) -> None:
         """The error text does not follow `password:`, so redaction keeps it readable."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
