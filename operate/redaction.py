@@ -51,7 +51,7 @@ _BIP39_WORDS = frozenset(get_wordlist("english"))
 _MIN_SEED_PHRASE_WORDS = min(VALID_WORD_COUNTS)
 
 _NAME_CHARS = r"A-Za-z0-9_.\-"
-# Unicode `\s` for the re.ASCII patterns; see CLAUDE.md, "Redaction (`operate/redaction.py`)".
+# Unicode `\s` for the re.ASCII patterns; see CLAUDE.md "Redaction (`operate/redaction.py`)".
 _SPACE_CHARS = (
     r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 )
@@ -61,7 +61,7 @@ _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 _WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
 _GAP = re.compile(r"\s+")
 _BARE_INTEGER = re.compile(r"[0-9]+")
-# `(?=[pk])` first: the 64-character lookbehind is slow to try at every position of a hex run.
+# A label may follow 64 hex it is glued to; `(?=[pk])` first, as that lookbehind is slow to try at every position of a hex run.
 _KEY_LABEL_START = rf"(?=[pk])(?:(?<![{_NAME_CHARS}])|(?<=[0-9a-fA-F]{{64}}))"
 _LABELLED_KEY = re.compile(
     r"(?P<label>"
@@ -80,8 +80,6 @@ _JWT = re.compile(
 )
 #: A held value's pattern, its replacement for a match (the match itself when it is not the value), and its kind.
 _Rule = t.Tuple[t.Pattern[str], t.Callable[[t.Match[str]], str], str]
-#: Whether a partial line ends with the start of a held value.
-_PartialCheck = t.Callable[[str], bool]
 # Keyword in a lookahead: inside the name itself the pattern backtracks quadratically.
 _SECRET_NAME = (
     rf"(?=[{_NAME_CHARS}]*?(?:password|secret|token|api_key))[{_NAME_CHARS}]+"
@@ -167,6 +165,11 @@ def _original_position(
     return position - new_end + end
 
 
+#: Every live registry and stream, so a forked child can replace the locks it inherits.
+_REGISTRIES: "weakref.WeakSet[HeldValueRegistry]" = weakref.WeakSet()
+_STREAMS: "weakref.WeakSet[RedactingStream]" = weakref.WeakSet()
+
+
 class HeldValueRegistry:
     """Secret values the process holds, each redacted wherever it appears."""
 
@@ -174,16 +177,11 @@ class HeldValueRegistry:
         """Initialise an empty registry."""
         # Reentrant: a signal handler can log while this thread holds the lock.
         self._lock = threading.RLock()
-        self._held: t.Dict[t.Tuple[str, str], t.Tuple[t.List[_Rule], _PartialCheck]] = (
-            {}
-        )
+        self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
-        self._partial_checks: t.List[_PartialCheck] = []
-
-    def reset_after_fork(self) -> None:
-        """Replace the lock, which a thread that does not exist in a forked child may hold, and rebuild what that thread may have left half-built."""
-        self._lock = threading.RLock()
-        self._rebuild()
+        self._starts: t.Dict[t.Tuple[str, str], _Starts] = {}
+        self._all_starts = _Starts((), (), ())
+        _REGISTRIES.add(self)
 
     def register(self, value: str, kind: str) -> None:
         """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
@@ -192,37 +190,55 @@ class HeldValueRegistry:
         if kind.startswith(ENV_KIND_PREFIX) and _ADDRESS.fullmatch(value):
             return
         with self._lock:
-            if (kind, value) in self._held:
+            if (kind, value) in self._rules:
                 return
-            self._held[(kind, value)] = (
-                self._rules_for(value, kind),
-                self._partial_check(value, kind),
+            self._rules[(kind, value)] = self._rules_for(value, kind)
+            ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
+            self._ordered = [rule for _, rules in ordered for rule in rules]
+            self._starts[(kind, value)] = _starts_for(value, kind)
+            held = self._starts.values()
+            self._all_starts = _Starts(
+                exact=tuple(text for starts in held for text in starts.exact),
+                folded=tuple(text for starts in held for text in starts.folded),
+                names=tuple(text for starts in held for text in starts.names),
             )
-            self._rebuild()
 
-    def _rebuild(self) -> None:
-        """Derive the longest-first rule list and the partial checks from the held values."""
-        ordered = sorted(self._held.items(), key=lambda item: -len(item[0][1]))
-        self._ordered = [rule for _, (rules, _) in ordered for rule in rules]
-        self._partial_checks = [check for _, check in self._held.values()]
-
-    def ends_with_partial_value(self, text: str) -> bool:
-        """Whether ``text`` ends with the start, not the whole, of a held value (a short one with its name), so a later write could complete it."""
+    def unfinished_start(self, text: str) -> int:
+        """Where a held match that more text could still complete starts in ``text``, moved back out of any match it would split; ``len(text)`` if none."""
         with self._lock:
-            checks = self._partial_checks
-        return any(check(text) for check in checks)
+            starts = self._all_starts
+        start = len(text)
+        for name in starts.names:
+            found = text.find(name)
+            if found != -1:
+                start = min(start, found)
+        longest = max(map(len, starts.exact + starts.folded + starts.names), default=0)
+        for index in range(max(0, len(text) - longest + 1), start):
+            tail = text[index:]
+            if _is_proper_prefix(tail, starts.exact + starts.names) or (
+                _is_proper_prefix(tail.lower(), starts.folded)
+            ):
+                start = index
+                break
+        for span_start, span_end in reversed(self.spans(text)):
+            if span_start < start < span_end:
+                start = span_start
+        return start
 
     @staticmethod
     def _rules_for(value: str, kind: str) -> t.List[_Rule]:
         marker = _marker(kind)
-        forms, flags = _plain_forms(value, kind)
-        if forms:
-            pattern = re.compile("|".join(map(re.escape, forms)), flags)
+        if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
+            digits = value[2:] if value[:2].lower() == "0x" else value
+            pattern = re.compile(rf"(?:0x)?{digits}", re.IGNORECASE)
+            return [(pattern, lambda _: marker, kind)]
+        escaped = _json_escaped(value)
+        if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
+            pattern = re.compile(f"{re.escape(escaped)}|{re.escape(value)}")
             return [(pattern, lambda _: marker, kind)]
         name = kind[len(ENV_KIND_PREFIX) :]
         if not name:
             return []
-        escaped = _json_escaped(value)
         return [
             (
                 after_name,
@@ -235,29 +251,6 @@ class HeldValueRegistry:
             )
             for after_name in _named_value_patterns(re.escape(name))
         ]
-
-    @staticmethod
-    def _partial_check(value: str, kind: str) -> _PartialCheck:
-        forms, flags = _plain_forms(value, kind)
-        if forms:
-            if flags & re.IGNORECASE:
-                folded = [form.lower() for form in forms]
-                return lambda text: any(
-                    _ends_with_start_of(text.lower(), form) for form in folded
-                )
-            return lambda text: any(_ends_with_start_of(text, form) for form in forms)
-        name = kind[len(ENV_KIND_PREFIX) :]
-        if not name:
-            return lambda _: False
-        # The name, then what may start its value; spaces are not bounded, so look back far enough for most.
-        name_tail = re.compile(
-            rf"{re.escape(name)}[\"']?{_SPACE}*"
-            rf"(?:[:=]{_SPACE}*[\"']?[^{_SPACE_CHARS}\"']{{0,{len(value) - 1}}})?\Z"
-        )
-        reach = len(name) + len(value) + 64
-        return (
-            lambda text: name_tail.search(text, max(0, len(text) - reach)) is not None
-        )
 
     def _matches(self, text: str, named: bool) -> t.List[t.Tuple[int, int, str, str]]:
         """Each match in ``text`` of the plain or the name-anchored held rules, as (start, end, replacement, kind), earliest and longest first."""
@@ -320,20 +313,28 @@ class HeldValueRegistry:
         return self._redact_named(self._redact_plain(text)[0])
 
 
-def _plain_forms(value: str, kind: str) -> t.Tuple[t.List[str], int]:
-    """The forms ``value`` is matched in wherever it appears, longest first, and their regex flags; none for a short env value."""
+class _Starts(t.NamedTuple):
+    """The texts a held match starts with: matched as written, matched lower-cased, and names a short value follows."""
+
+    exact: t.Tuple[str, ...]
+    folded: t.Tuple[str, ...]
+    names: t.Tuple[str, ...]
+
+
+def _starts_for(value: str, kind: str) -> _Starts:
+    """The texts a match of ``value``'s held rules starts with."""
     if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
-        digits = value[2:] if value[:2].lower() == "0x" else value
-        return [f"0x{digits}", digits], re.IGNORECASE
-    if kind.startswith(ENV_KIND_PREFIX) and len(value) < MIN_ENV_VALUE_LENGTH:
-        return [], 0
-    return [_json_escaped(value), value], 0
+        digits = (value[2:] if value[:2].lower() == "0x" else value).lower()
+        return _Starts((), (digits, f"0x{digits}"), ())
+    if not kind.startswith(ENV_KIND_PREFIX) or len(value) >= MIN_ENV_VALUE_LENGTH:
+        return _Starts((value, _json_escaped(value)), (), ())
+    name = kind[len(ENV_KIND_PREFIX) :]
+    return _Starts((), (), (name,) if name else ())
 
 
-def _ends_with_start_of(text: str, value: str) -> bool:
-    """Whether ``text`` ends with a non-empty proper prefix of ``value``."""
-    tail = text[max(0, len(text) - len(value) + 1) :] if len(value) > 1 else ""
-    return any(value.startswith(tail[index:]) for index in range(len(tail)))
+def _is_proper_prefix(text: str, candidates: t.Iterable[str]) -> bool:
+    """Whether ``text`` begins, but is shorter than, any of ``candidates``."""
+    return any(len(text) < len(c) and c.startswith(text) for c in candidates)
 
 
 def _is_named(pattern: t.Pattern[str]) -> bool:
@@ -458,21 +459,38 @@ def _redact_secret_values(text: str) -> str:
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
-    """Redact a secret-shaped name's value; CLAUDE.md, "Redaction (`operate/redaction.py`)", says what is kept."""
+    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction (`operate/redaction.py`)* for what is kept."""
     is_token_name = "token" in match.group("label").lower()
-    if is_token_name and _BARE_INTEGER.fullmatch(match.group("bare") or ""):
+    value = match.group("quoted") or match.group("bare") or ""
+    if is_token_name and (
+        _BARE_INTEGER.fullmatch(match.group("bare") or "") or _ADDRESS.fullmatch(value)
+    ):
         return match.group(0)
     return _replace_named_value(match, _marker(TOKEN_KIND))
 
 
-def redact(text: str) -> str:
-    """Apply every redaction rule to ``text``, in order."""
-    # Order, and why seed phrases run twice: CLAUDE.md, "Redaction (`operate/redaction.py`)".
+#: Passes until the output stops changing; a replaced value can expose a secret written right after it.
+_MAX_PASSES = 4
+
+
+def _redact_once(text: str) -> str:
+    """Apply every redaction rule to ``text`` once, in order."""
+    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction (`operate/redaction.py`)*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
     text = _redact_private_keys(text)
     text = _redact_seed_phrases(text)
     return _redact_tokens(text)
+
+
+def redact(text: str) -> str:
+    """Apply every redaction rule to ``text`` until a further pass changes nothing."""
+    for _ in range(_MAX_PASSES):
+        redacted = _redact_once(text)
+        if redacted == text:
+            break
+        text = redacted
+    return text
 
 
 #: The redactor failures already reported on the raw stderr, as (type, file, line).
@@ -556,11 +574,11 @@ class RedactingStream(io.TextIOBase):
         self._reentered = ""
         _STREAMS.add(self)
 
-    def reset_after_fork(self) -> None:
-        """Drop the lock and partial lines that another thread of the parent held at a fork."""
+    def _reset_after_fork(self) -> None:
+        """Start a forked child's copy unlocked and idle; a partial line it inherited is the parent's to write."""
         self._lock = threading.RLock()
-        self._pending = ""
         self._writing = False
+        self._pending = ""
         self._reentered = ""
 
     @property
@@ -606,24 +624,29 @@ class RedactingStream(io.TextIOBase):
         return rest
 
     def flush(self) -> None:
-        """Write out any partial line, redacted, unless a write is in progress or it ends with the start of a held value; then flush the wrapped stream."""
-        self._flush(hold_partial_value=True)
+        """Write out the partial line up to any held value it may end partway through, redacted; then flush the wrapped stream."""
+        self._write_partial(final=False)
 
-    def flush_held_back(self) -> None:
-        """Write out any partial line, redacted, also one a flush held back; for exit, when no write can complete it."""
-        self._flush(hold_partial_value=False)
+    def close(self) -> None:
+        """Write out all of any partial line, redacted, then close."""
+        self._write_partial(final=True)
+        super().close()
 
-    def _flush(self, hold_partial_value: bool) -> None:
+    def _write_partial(self, final: bool) -> None:
+        """Write the partial line, all of it if ``final``, unless a write is in progress; then flush the wrapped stream."""
         if self._wrapped.closed:
             return
         with self._lock:
-            held_back = hold_partial_value and _REGISTRY.ends_with_partial_value(
-                self._pending
-            )
-            if self._pending and not self._writing and not held_back:
+            if self._pending and not self._writing:
                 with self._outer_write():
-                    self._wrapped.write(_redact_or_unparseable(self._pending))
-                    self._pending = ""
+                    cut = (
+                        len(self._pending)
+                        if final
+                        else _unfinished_start(self._pending)
+                    )
+                    if cut:
+                        self._wrapped.write(_redact_or_unparseable(self._pending[:cut]))
+                    self._pending = self._pending[cut:]
         self._wrapped.flush()
 
     def fileno(self) -> int:
@@ -635,26 +658,33 @@ class RedactingStream(io.TextIOBase):
         return self._wrapped.isatty()
 
 
-#: Every redacting stream, so a forked child can reset each one.
-_STREAMS: "weakref.WeakSet[RedactingStream]" = weakref.WeakSet()
+def _unfinished_start(text: str) -> int:
+    """``HeldValueRegistry.unfinished_start`` on the process-wide registry; on a failure, the start of ``text``."""
+    try:
+        return _REGISTRY.unfinished_start(text)
+    except Exception as e:  # pylint: disable=broad-except
+        _report_redaction_failure(e)
+        return 0
 
 
 def _reset_after_fork() -> None:
-    """In a forked child, reset the locks and buffers that only the parent's other threads could release."""
-    _REGISTRY.reset_after_fork()
+    """Give a forked child fresh registry and stream locks: a lock another parent thread held is never released there."""
+    for registry in list(_REGISTRIES):
+        registry._lock = threading.RLock()  # pylint: disable=protected-access
     for stream in list(_STREAMS):
-        stream.reset_after_fork()
+        stream._reset_after_fork()  # pylint: disable=protected-access
 
 
-def _flush_held_back_lines() -> None:
-    """At exit, write out every partial line a flush held back."""
+def _write_all_partial_lines() -> None:
+    """Write out every stream's partial line in full, as the process exits."""
     for stream in list(_STREAMS):
-        stream.flush_held_back()
+        with suppress(Exception):
+            stream._write_partial(final=True)  # pylint: disable=protected-access
 
 
-atexit.register(_flush_held_back_lines)
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_after_fork)
+atexit.register(_write_all_partial_lines)
 
 
 def install_redaction() -> None:
