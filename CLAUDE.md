@@ -225,7 +225,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `health_checker.py`: Monitors service health via healthcheck.json
 - `prestart_check.py`: Runs the agent runner's own `prestart-check` command before a start, when the app asks
 - `agent_assets.py`: `AgentRelease`, the runner download, and `check_agent_release`, which accepts a service package only from a trusted agent's GitHub release
-- `service_env.py`: the env rule the create/update API apply (names the package's `service.yaml` declares); `check_env_names`, the env names no service may set
+- `service_env.py`: the env rule the create/update API applies (names the package's `service.yaml` declares); `check_env_names`, the env names no service may set
 
 **Wallet Management (`operate/wallet/`)**
 - `master.py`: `MasterWalletManager` handles Master EOA (Externally Owned Account) and Master Safe (Gnosis Safe)

@@ -395,7 +395,7 @@ class ServiceManager:
 
         :param service_template: Service template
         :param agent_addresses: Agents' addresses to be used for the service.
-        :param check_env: Apply the env rule (`check_env_variables`) to the env variables.
+        :param check_env: Passed to `Service.new`.
         :return: Service instance
         """
         service = Service.new(
@@ -2916,7 +2916,7 @@ class ServiceManager:
         partial_update: bool = True,
         check_env: bool = True,
     ) -> Service:
-        """Update a service; with `check_env`, apply the env rule (`check_env_variables`)."""
+        """Update a service; `check_env` is passed to `Service.update`."""
 
         self.logger.info(f"Updating {service_config_id=}")
         service = self.load(service_config_id=service_config_id)

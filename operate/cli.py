@@ -1884,7 +1884,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         )
 
     def _package_download_error(e: ServicePackageDownloadError) -> JSONResponse:
-        """Return the 502 response for a service package that failed to download or verify."""
+        """Return the 502 response for a service package that failed to download or verify, or whose agent release lookup failed."""
         logger.error(
             f"Failed to download the service package: {e}\n{traceback.format_exc()}"
         )
@@ -2043,8 +2043,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         )
         if error is not None:
             return error
-        # The release check awaits GitHub: hold this service's lock so no other update
-        # can change its hash or release between the check and the stored update.
+        # Held across the GitHub check, so no other update moves this service in between.
         async with service_update_locks.get(service_config_id):
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):

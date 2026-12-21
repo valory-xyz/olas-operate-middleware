@@ -409,7 +409,7 @@ class TestApi:
 
 
 def test_starts_without_service_list() -> None:
-    """The middleware ships no service list and its app starts without one."""
+    """`operate/data` holds no list file, and building the app does not look for one."""
     assert not (DATA_DIR / "service_allowlist.json").exists()
     stack, app, _, _ = _open_app(_make_mock_operate(), check_releases=True)
     with stack:

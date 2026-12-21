@@ -1272,7 +1272,7 @@ class Service(LocalResource):
         storage: Path,
         check_env: bool = True,
     ) -> "Service":
-        """Create a new service; with `check_env`, apply the env rule (`check_env_variables`) to its env variables."""
+        """Create a new service; with `check_env`, `_env_check` runs on its package."""
 
         service_config_id = Service.get_new_service_config_id(storage)
         path = storage / service_config_id
@@ -1614,7 +1614,7 @@ class Service(LocalResource):
         partial_update: bool = False,
         check_env: bool = True,
     ) -> None:
-        """Update service; with `check_env`, apply the env rule (`check_env_variables`) against the package it ends on."""
+        """Update service; with `check_env`, `_env_check` runs on the package it ends on."""
 
         resulting_hash, resulting_release = resulting_package_source(
             self, service_template

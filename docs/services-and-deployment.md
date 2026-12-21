@@ -86,6 +86,8 @@ The create and update API accept a service package only from a trusted agent rel
 
 A refusal is a `400` `SERVICE_PACKAGE_NOT_ALLOWED`; a lookup GitHub does not answer (network error, timeout, 5xx, rate limit, unreadable `packages.json`) is the download-failure `502`. An update keeping both the hash and the release makes no GitHub request (it still downloads its package again from IPFS, as every update does), so settings edits and the start-time env sync work while GitHub is unreachable, and nothing already stored is checked again: a service whose release is later deleted or marked prerelease keeps starting and accepting such updates. Adding an agent repository is a middleware release.
 
+Agents.fun (`valory-xyz/meme-ooorr`) and Pett AI (`valory-xyz/pettai-agent`) are not trusted, by design: Pearl has phased both out (`isPhasedOut`, `isAddingNewBlocked`), so it creates no new one and starts none, and neither template has the `DISABLE_TRADING` a withdrawal-only start needs. A create or package change for either is refused; stop and withdraw send neither.
+
 A Pearl RC build accepts prereleases only when the file named by `RC_BUILD_MARKER` (`operate/constants.py`) is at the root of its PyInstaller bundle, which Pearl's release workflows add only for `-rc<N>` tags. Nothing at runtime turns it on; a source run (development, Quickstart, tests) refuses prereleases.
 
 The env rule, per variable the API is sent, applied after the package has been downloaded and verified and before anything is stored or replaced; for an unchanged hash, to the stored package without downloading it:
@@ -97,7 +99,7 @@ The env rule, per variable the API is sent, applied after the package has been d
 
 ### Agent releases
 
-An agent release needs no middleware change: publish the agent's GitHub release, then update the template's `hash` and `agent_release` in Pearl, as in *Agent Releases* of Pearl's [agent integration checklist](https://github.com/valory-xyz/olas-operate-app/blob/staging/docs/agent-integration-checklist.md#agent-releases). A variable Pearl sets must be declared by the package first.
+A release of a repository already in `TRUSTED_AGENT_REPOS` needs no middleware change: publish the agent's GitHub release, then update the template's `hash` and `agent_release` in Pearl, as in *Agent Releases* of Pearl's [agent integration checklist](https://github.com/valory-xyz/olas-operate-app/blob/staging/docs/agent-integration-checklist.md#agent-releases). A variable Pearl sets must be declared by the package first.
 
 ## On-chain service lifecycle
 
