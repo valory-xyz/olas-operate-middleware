@@ -593,12 +593,6 @@ def _get_service_template_trader() -> ServiceTemplate:
                     "value": "",
                     "provision_type": ServiceEnvProvisionType.COMPUTED,
                 },
-                "MECH_REQUEST_PRICE": {
-                    "name": "Mech request price",
-                    "description": "",
-                    "value": "",
-                    "provision_type": ServiceEnvProvisionType.COMPUTED,
-                },
                 "USE_MECH_MARKETPLACE": {
                     "name": "Use Mech marketplace",
                     "description": "",
@@ -735,12 +729,6 @@ def _get_service_template_multichain_service() -> ServiceTemplate:
                 },
                 "MECH_CONTRACT_ADDRESS": {
                     "name": "Mech contract address",
-                    "description": "",
-                    "value": "",
-                    "provision_type": ServiceEnvProvisionType.COMPUTED,
-                },
-                "MECH_REQUEST_PRICE": {
-                    "name": "Mech request price",
                     "description": "",
                     "value": "",
                     "provision_type": ServiceEnvProvisionType.COMPUTED,

@@ -92,6 +92,7 @@ from operate.exceptions import (
     PackageCidMismatchError,
     PackageFilesOutsideCidError,
     PackageOutsideTargetDirError,
+    PackageServiceConfigError,
     ServicePackageDownloadError,
 )
 from operate.keys import KeysManager
@@ -130,11 +131,16 @@ from operate.services.deployment_runner import (
     stop_host_deployment,
     without_account_password,
 )
-from operate.services.service_allowlist import check_env_names
+from operate.services.service_env import (
+    check_env_names,
+    check_env_variables,
+    declared_env_names,
+)
 from operate.services.utils import tendermint
 from operate.utils import (
     delete_key_file,
     iter_lines_backwards,
+    pyinstaller_bundle_root,
     secure_copy_private_key,
     unrecoverable_delete,
     write_private_file,
@@ -176,9 +182,12 @@ def direct_child_path(directory: Path, path: t.Union[str, Path]) -> t.Optional[s
 
 
 def download_verified(
-    hash_id: str, target_dir: Path, replaces: t.Optional[Path] = None
+    hash_id: str,
+    target_dir: Path,
+    replaces: t.Optional[Path] = None,
+    check: t.Optional[t.Callable[[Path], None]] = None,
 ) -> Path:
-    """Download a package into `target_dir` and, once its CID matches, replace any same-named package and `replaces` (a package directory in `target_dir`)."""
+    """Download a package into `target_dir` and, once its CID matches and `check` passes on it, replace any same-named package and `replaces` (a package directory in `target_dir`)."""
     if not re.fullmatch(IPFS_HASH_REGEX, hash_id):
         raise ServicePackageDownloadError(f"{hash_id!r} is not a package CID.")
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -205,6 +214,8 @@ def download_verified(
             raise PackageOutsideTargetDirError(
                 f"Downloaded package {hash_id} is not named as a directory in {target_dir}."
             )
+        if check is not None:
+            check(package_temp_path)
         if os.path.exists(target):
             shutil.rmtree(target)
         shutil.move(package_temp_path, target)
@@ -213,6 +224,43 @@ def download_verified(
         if old is not None and old != target and os.path.isdir(old):
             shutil.rmtree(old)
     return Path(target)
+
+
+def _repository(agent_release: t.Any) -> t.Any:
+    """The `repository` an `agent_release` names, or `None`."""
+    return agent_release.get("repository") if isinstance(agent_release, dict) else None
+
+
+def resulting_package_source(
+    service: "Service", service_template: t.Any
+) -> t.Tuple[t.Any, t.Any]:
+    """The package hash and `agent_release` an update with `service_template` leaves `service` on."""
+    return (
+        service_template.get("hash", service.hash),
+        service_template.get("agent_release", service.agent_release),
+    )
+
+
+def changes_package_source(service: "Service", service_template: t.Any) -> bool:
+    """Whether an update moves `service` to another package hash or agent release (`is_aea` aside)."""
+    resulting_hash, resulting_release = resulting_package_source(
+        service, service_template
+    )
+    return resulting_hash != service.hash or _repository(
+        resulting_release
+    ) != _repository(service.agent_release)
+
+
+def _env_check(service_template: ServiceTemplate) -> t.Callable[[Path], None]:
+    """A `download_verified` check applying the env rule (`check_env_variables`) to the template's env variables."""
+
+    def check(package_path: Path) -> None:
+        check_env_variables(
+            service_template.get("env_variables", {}),
+            declared_env_names(package_path),
+        )
+
+    return check
 
 
 def mkdirs(build_dir: Path) -> None:
@@ -382,7 +430,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
                 Path(os.path.dirname(sys.executable)) / "tendermint.exe"
             )
 
-        if not (getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")):
+        if pyinstaller_bundle_root() is None:
             # we dont run inside pyinstaller, mean DEV mode!
             tendermint_executable = "tendermint"
             if platform.system() == "Windows":
@@ -509,10 +557,7 @@ def remove_key_copies(service_path: Path) -> None:
 
 def agent_release_version(service: "Service") -> t.Optional[str]:
     """The release tag in the service's agent_release, or None when it has none; an unusable one is logged."""
-    agent_release = service.agent_release
-    repository = (
-        agent_release.get("repository") if isinstance(agent_release, dict) else None
-    )
+    repository = _repository(service.agent_release)
     if repository is None:
         return None
     if not isinstance(repository, dict):
@@ -1239,8 +1284,9 @@ class Service(LocalResource):
         agent_addresses: t.List[str],
         service_template: ServiceTemplate,
         storage: Path,
+        check_env: bool = True,
     ) -> "Service":
-        """Create a new service."""
+        """Create a new service; with `check_env`, `_env_check` runs on its package."""
 
         service_config_id = Service.get_new_service_config_id(storage)
         path = storage / service_config_id
@@ -1251,6 +1297,7 @@ class Service(LocalResource):
                 service_config_id=service_config_id,
                 agent_addresses=agent_addresses,
                 service_template=service_template,
+                check_env=check_env,
             )
             service.register_user_env_values()
             service.store()
@@ -1266,10 +1313,13 @@ class Service(LocalResource):
         service_config_id: str,
         agent_addresses: t.List[str],
         service_template: ServiceTemplate,
+        check_env: bool = True,
     ) -> "Service":
         """Download the service package into `path` and build the service."""
         package_absolute_path = download_verified(
-            hash_id=service_template["hash"], target_dir=path
+            hash_id=service_template["hash"],
+            target_dir=path,
+            check=_env_check(service_template) if check_env else None,
         )
 
         chain_configs = {}
@@ -1577,8 +1627,23 @@ class Service(LocalResource):
         service_template: ServiceTemplate,
         allow_different_service_public_id: bool = False,
         partial_update: bool = False,
+        check_env: bool = True,
     ) -> None:
-        """Update service."""
+        """Update service; with `check_env`, `_env_check` runs on the package it ends on."""
+
+        resulting_hash, resulting_release = resulting_package_source(
+            self, service_template
+        )
+        check_package = _env_check(service_template) if check_env else None
+        if check_package is not None and resulting_hash == self.hash:
+            try:
+                check_package(self.package_absolute_path)
+                check_package = None
+            except PackageServiceConfigError as e:
+                logger.warning(
+                    f"Stored package of {self.service_config_id} is unreadable ({e}); "
+                    f"checking the fresh download of {resulting_hash}, which replaces it."
+                )
 
         target_hash = service_template.get("hash")
         if target_hash:
@@ -1593,7 +1658,17 @@ class Service(LocalResource):
                     f"Trying to update a service with a different public id: {self.service_public_id()=} {self.hash=} {target_service_public_id=} {target_hash=}."
                 )
 
-        self.hash = service_template.get("hash", self.hash)
+        package_absolute_path = download_verified(
+            hash_id=resulting_hash,
+            target_dir=self.path,
+            replaces=(
+                (self.path / self.package_path) if self.package_path.name else None
+            ),
+            check=check_package,
+        )
+        self.package_path = Path(package_absolute_path.name)
+
+        self.hash = resulting_hash
 
         # hash_history - Only update if latest inserted hash is different
         if self.hash_history[max(self.hash_history.keys())] != self.hash:
@@ -1604,16 +1679,7 @@ class Service(LocalResource):
         self.description = service_template.get("description", self.description)
         self.name = service_template.get("name", self.name)
 
-        package_absolute_path = download_verified(
-            hash_id=self.hash,
-            target_dir=self.path,
-            replaces=(
-                (self.path / self.package_path) if self.package_path.name else None
-            ),
-        )
-        self.package_path = Path(package_absolute_path.name)
-
-        self.agent_release = service_template.get("agent_release", self.agent_release)
+        self.agent_release = resulting_release
 
         # env_variables
         if partial_update:

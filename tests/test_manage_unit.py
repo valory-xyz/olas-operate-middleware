@@ -486,7 +486,7 @@ class TestLoadOrCreate:
             )
 
         mock_create.assert_called_once_with(
-            service_template=mock_template, agent_addresses=["0x1"]
+            service_template=mock_template, agent_addresses=["0x1"], check_env=False
         )
         assert result == mock_service
 
@@ -2916,11 +2916,15 @@ class TestStopServiceLocally:
 class TestUpdate:
     """Tests for update()."""
 
-    def test_update_delegates_to_service(self, tmp_path: Path) -> None:
-        """Loads service and calls service.update()."""
+    @pytest.mark.parametrize("check_env", [None, False, True])
+    def test_update_delegates_to_service(
+        self, tmp_path: Path, check_env: t.Optional[bool]
+    ) -> None:
+        """Loads service and calls service.update(), forwarding check_env (on unless turned off)."""
         manager = _make_manager(tmp_path)
         mock_service = _make_mock_service()
         mock_template: t.Dict[str, t.Any] = {"name": "updated"}
+        extra = {} if check_env is None else {"check_env": check_env}
 
         with patch.object(manager, "load", return_value=mock_service):
             result = manager.update(
@@ -2928,12 +2932,14 @@ class TestUpdate:
                 service_template=mock_template,  # type: ignore
                 allow_different_service_public_id=True,
                 partial_update=False,
+                **extra,
             )
 
         mock_service.update.assert_called_once_with(
             service_template=mock_template,
             allow_different_service_public_id=True,
             partial_update=False,
+            check_env=check_env is not False,
         )
         assert result == mock_service
 
