@@ -23,9 +23,10 @@ from pathlib import Path
 
 from aea.configurations.constants import DEFAULT_SERVICE_CONFIG_FILE
 from aea.helpers.env_vars import ENV_VARIABLE_RE
+import yaml
 from aea.helpers.yaml_utils import yaml_load_all
 
-from operate.exceptions import EnvVariableNotAllowedError
+from operate.exceptions import EnvVariableNotAllowedError, PackageServiceConfigError
 
 ENV_VALUE_MAX_BYTES = 16 * 1024
 
@@ -78,8 +79,14 @@ def _string_values(node: t.Any) -> t.Iterator[str]:
 
 def declared_env_names(package_path: Path) -> frozenset[str]:
     """The names of whole-value ${NAME…} placeholders in the override documents of the package's service.yaml."""
-    with (package_path / DEFAULT_SERVICE_CONFIG_FILE).open("r", encoding="utf-8") as fp:
-        _, *overrides = yaml_load_all(fp)
+    config_path = package_path / DEFAULT_SERVICE_CONFIG_FILE
+    try:
+        with config_path.open("r", encoding="utf-8") as fp:
+            _, *overrides = yaml_load_all(fp)
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        raise PackageServiceConfigError(
+            f"{config_path} is not a readable service configuration: {e}"
+        ) from e
     names = set()
     for value in _string_values(overrides):
         match = ENV_VARIABLE_RE.fullmatch(value)

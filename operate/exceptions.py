@@ -72,6 +72,10 @@ class PackageOutsideTargetDirError(ServicePackageDownloadError):
     """A downloaded package is not named as a directory in its target directory."""
 
 
+class PackageServiceConfigError(ServicePackageDownloadError):
+    """A package's service.yaml is missing or not readable YAML."""
+
+
 class AgentReleaseLookupError(ServicePackageDownloadError):
     """The agent release or its packages.json could not be read."""
 

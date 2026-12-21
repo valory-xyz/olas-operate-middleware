@@ -26,7 +26,11 @@ import pytest
 import requests
 
 from operate.data import DATA_DIR
-from operate.exceptions import EnvVariableNotAllowedError, ServicePackageDownloadError
+from operate.exceptions import (
+    EnvVariableNotAllowedError,
+    PackageServiceConfigError,
+    ServicePackageDownloadError,
+)
 
 from tests.constants import launch_client
 from tests.test_agent_assets import (
@@ -342,11 +346,20 @@ class TestApi:
         assert response.status_code == 200
 
     @pytest.mark.parametrize("method", ["put", "patch"])
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ServicePackageDownloadError("ipfs down"), id="download"),
+            pytest.param(
+                PackageServiceConfigError("service.yaml is empty"), id="service-yaml"
+            ),
+        ],
+    )
     def test_update_package_download_failure_is_502(
-        self, client: t.Any, method: str
+        self, client: t.Any, method: str, error: Exception
     ) -> None:
-        """A package that fails to download on update answers the download-failure 502."""
-        client.manager.update.side_effect = ServicePackageDownloadError("ipfs down")
+        """A package that fails to download, or whose service.yaml is unreadable, answers the download-failure 502."""
+        client.manager.update.side_effect = error
         response = getattr(client, method)("/api/v2/service/sc-1", json={})
 
         assert response.status_code == 502

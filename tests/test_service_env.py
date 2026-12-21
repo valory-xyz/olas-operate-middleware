@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from operate.exceptions import EnvVariableNotAllowedError
+from operate.exceptions import EnvVariableNotAllowedError, PackageServiceConfigError
 from operate.services.service import Service, ServiceHelper
 from operate.services.service_env import (
     ENV_VALUE_MAX_BYTES,
@@ -92,6 +92,28 @@ class TestDeclaredEnvNames:
         )
 
         assert declared_env_names(package) == frozenset({"IN_LIST", "PLAIN"})
+
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param(b"", id="empty"),
+            pytest.param(b"name: [unclosed\n", id="invalid-yaml"),
+            pytest.param(b"name: \xff\xfe\n", id="undecodable"),
+        ],
+    )
+    def test_unreadable_service_yaml_is_a_package_error(
+        self, tmp_path: Path, content: t.Optional[bytes]
+    ) -> None:
+        """A service.yaml that cannot be read as YAML raises the package error the API maps, not a bare one."""
+        package = tmp_path / "package"
+        package.mkdir()
+        if content is not None:
+            (package / "service.yaml").write_bytes(content)
+
+        with pytest.raises(PackageServiceConfigError, match="service.yaml"):
+            declared_env_names(package)
 
 
 class TestCheckEnvVariables:
