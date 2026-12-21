@@ -463,7 +463,7 @@ def _redact_secret_values(text: str) -> str:
 
 
 def _replace_secret_value(match: t.Match[str]) -> str:
-    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction* for what is kept."""
+    """Redact a secret-shaped name's value; see CLAUDE.md *Redaction (`operate/redaction.py`)* for what is kept."""
     is_token_name = "token" in match.group("label").lower()
     value = match.group("quoted") or match.group("bare") or ""
     if is_token_name and (
@@ -479,7 +479,7 @@ _MAX_PASSES = 4
 
 def _redact_once(text: str) -> str:
     """Apply every redaction rule to ``text`` once, in order."""
-    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction*.
+    # Order, and why seed phrases run twice: see CLAUDE.md *Redaction (`operate/redaction.py`)*.
     text = _redact_seed_phrases(text)
     text = _REGISTRY.redact(text)
     text = _redact_seed_phrases(text)
