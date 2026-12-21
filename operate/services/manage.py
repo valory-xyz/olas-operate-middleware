@@ -395,7 +395,7 @@ class ServiceManager:
 
         :param service_template: Service template
         :param agent_addresses: Agents' addresses to be used for the service.
-        :param check_env: Apply the API env rule to the package; Quickstart, load_or_create and fund recovery pass False.
+        :param check_env: Apply the API env rule to the package; internal callers that already trust it pass False.
         :return: Service instance
         """
         service = Service.new(
