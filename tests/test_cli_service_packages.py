@@ -282,6 +282,34 @@ class TestApi:
             f"update {{'agent_release': {NEXT_RELEASE}}}",
         ]
 
+    def test_updates_of_other_services_do_not_wait(self, client: t.Any) -> None:
+        """The lock is per service: an update of one service goes on while another's release check is in progress."""
+        first_check_started = threading.Event()
+        release_first_check = threading.Event()
+
+        def check(_hash: str, _release: t.Any) -> None:
+            first_check_started.set()
+            assert release_first_check.wait(timeout=10)
+
+        stored = {"hash": TRADER_HASH, "agent_release": STORED_RELEASE}
+        client.manager.load.side_effect = lambda **_: MagicMock(**stored)
+        client.manager.update.return_value = MagicMock(json={})
+        with patch("operate.cli.check_agent_release", side_effect=check):
+            first = threading.Thread(
+                target=client.patch,
+                args=("/api/v2/service/sc-1",),
+                kwargs={"json": {"hash": POLYSTRAT_HASH}},
+            )
+            first.start()
+            try:
+                assert first_check_started.wait(timeout=10)
+                other = client.patch("/api/v2/service/sc-2", json={"name": "other"})
+                assert other.status_code == 200
+                assert first.is_alive()
+            finally:
+                release_first_check.set()
+                first.join(timeout=10)
+
     def test_hash_change_runs_release_check(self, client: t.Any) -> None:
         """A hash change is checked against the stored release, then reaches the manager."""
         with patch(

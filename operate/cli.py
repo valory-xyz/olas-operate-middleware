@@ -30,6 +30,7 @@ import sys
 import traceback
 import typing as t
 import uuid
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
@@ -151,7 +152,7 @@ from operate.services.service import (
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
-from operate.utils.locks import AsyncKeyedLocks, KeyedLocks
+from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
 from operate.validators import (
     SAFE_ID_PATTERN,
@@ -632,7 +633,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     kill_endpoint = kill_route(kill_route_id)
     operate.kill_file.write_text(kill_route_id)
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
-    service_update_locks: AsyncKeyedLocks[str] = AsyncKeyedLocks()
+    # One per service, made on first use; only the event loop touches it.
+    service_update_locks: t.DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def run_in_executor(fn: t.Callable[..., T], *args: t.Any) -> T:
         loop = asyncio.get_event_loop()
@@ -1811,37 +1813,28 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    def _agent_release_error(
-        template: t.Any, required: bool
-    ) -> t.Optional[JSONResponse]:
-        """Return an error response unless the template's agent release is well formed; `check_agent_release` decides whether it is trusted."""
-        if not isinstance(template, dict):
-            return JSONResponse(
-                content={"error": "Service template must be a JSON object."},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        if "agent_release" not in template and not required:
+    def _template_error(template: t.Any) -> t.Optional[JSONResponse]:
+        """Return an error response unless the template is a JSON object."""
+        if isinstance(template, dict):
             return None
-        agent_release = template.get("agent_release")
-        repository = (
-            agent_release.get("repository") if isinstance(agent_release, dict) else None
+        return JSONResponse(
+            content={"error": "Service template must be a JSON object."},
+            status_code=HTTPStatus.BAD_REQUEST,
         )
-        if not isinstance(repository, dict):
-            repository = {}
-        owner, name, version = (
-            repository.get(key) for key in ("owner", "name", "version")
-        )
-        if not isinstance(agent_release, dict) or not (
-            isinstance(agent_release.get("is_aea"), bool)
-            and all(isinstance(part, str) for part in (owner, name, version))
-        ):
+
+    def _parse_agent_release(
+        agent_release: t.Any,
+    ) -> t.Union[AgentRelease, JSONResponse]:
+        """The `AgentRelease` an `agent_release` names, or the 400 for a malformed one; `check_agent_release` decides whether it is trusted."""
+        try:
+            return AgentRelease.from_json(agent_release)
+        except ValueError:
             return JSONResponse(
                 content={
                     "error": "'agent_release' must name a supported agent release."
                 },
                 status_code=HTTPStatus.BAD_REQUEST,
             )
-        return None
 
     def _service_rpc_error(template: t.Dict) -> t.Optional[JSONResponse]:
         """Return an error response unless each chain RPC in the template is that chain's configured RPC."""
@@ -1898,14 +1891,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
     async def _release_check_error(
         service_hash: t.Any,
-        agent_release: t.Dict,
+        agent_release: AgentRelease,
         service_config_id: t.Optional[str] = None,
     ) -> t.Optional[JSONResponse]:
-        """Return an error response unless the hash is a service of a trusted, accepted agent release (`agent_release` already well formed)."""
+        """Return an error response unless the hash is a service of a trusted, accepted agent release."""
         try:
-            await run_in_executor(
-                check_agent_release, service_hash, AgentRelease.from_json(agent_release)
-            )
+            await run_in_executor(check_agent_release, service_hash, agent_release)
         except ServicePackageNotAllowedError as e:
             return _refusal(e, service_config_id)
         except AgentReleaseLookupError as e:
@@ -1916,12 +1907,14 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _create_services_v2(request: Request) -> JSONResponse:
         """Create a service."""
         template = await request.json()
-        error = (
-            _agent_release_error(template, required=True)
-            or _service_rpc_error(template)
-            or await _release_check_error(
-                template.get("hash"), template["agent_release"]
-            )
+        error = _template_error(template)
+        if error is not None:
+            return error
+        release = _parse_agent_release(template.get("agent_release"))
+        if isinstance(release, JSONResponse):
+            return release
+        error = _service_rpc_error(template) or await _release_check_error(
+            template.get("hash"), release
         )
         if error is not None:
             return error
@@ -2038,22 +2031,27 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         template = await request.json()
         partial_update = request.method != "PUT"
-        error = _agent_release_error(template, required=False) or _service_rpc_error(
-            template
-        )
+        error = _template_error(template)
+        if error is None and "agent_release" in template:
+            sent = _parse_agent_release(template["agent_release"])
+            error = sent if isinstance(sent, JSONResponse) else None
+        error = error or _service_rpc_error(template)
         if error is not None:
             return error
         # Held across the GitHub check, so no other update moves this service in between.
-        async with service_update_locks.get(service_config_id):
+        async with service_update_locks[service_config_id]:
             service = manager.load(service_config_id=service_config_id)
             if changes_package_source(service, template):
                 resulting_hash, agent_release = resulting_package_source(
                     service, template
                 )
-                error = _agent_release_error(
-                    {"agent_release": agent_release}, required=True
-                ) or await _release_check_error(
-                    resulting_hash, agent_release, service_config_id
+                release = _parse_agent_release(agent_release)
+                error = (
+                    release
+                    if isinstance(release, JSONResponse)
+                    else await _release_check_error(
+                        resulting_hash, release, service_config_id
+                    )
                 )
                 if error is not None:
                     return error

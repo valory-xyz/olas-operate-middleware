@@ -736,13 +736,6 @@ def fixture_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 class TestCheckAgentRelease:
     """check_agent_release, accepts_prereleases and AgentRelease.from_json."""
 
-    @pytest.fixture(autouse=True)
-    def _clean_cache(self) -> t.Iterator[None]:
-        """Each test starts and ends with an empty release cache."""
-        clear_release_metadata_cache()
-        yield
-        clear_release_metadata_cache()
-
     def test_create_accepts_hash_from_trusted_release(self) -> None:
         """A service hash in the dev section of a trusted, full release is accepted, with unauthenticated requests."""
         with patch("operate.services.agent_assets.requests.get") as get:
@@ -768,6 +761,14 @@ class TestCheckAgentRelease:
             pytest.param(
                 AgentRelease("valory-xyz", "trader", "../../x/releases/tags/v1", True),
                 id="tag-path",
+            ),
+            pytest.param(
+                AgentRelease("valory-xyz", "trader", "v0.44.0/../../../x", True),
+                id="tag-valid-prefix-then-path",
+            ),
+            pytest.param(
+                AgentRelease("valory-xyz", "trader", "v0.44.0/", True),
+                id="tag-trailing-slash",
             ),
         ],
     )
@@ -1015,6 +1016,59 @@ class TestCheckAgentRelease:
         with patch("operate.services.agent_assets.requests.get", return_value=missing):
             with pytest.raises(requests.HTTPError):
                 TRADER.get_url_and_hash("agent_runner_linux_x64")
+
+    @pytest.mark.parametrize(
+        "agent_release",
+        [
+            pytest.param(None, id="null"),
+            pytest.param({"repository": "trader"}, id="repository-not-object"),
+            pytest.param(
+                {
+                    "repository": {
+                        "owner": "valory-xyz",
+                        "name": "trader",
+                        "version": "v1",
+                    }
+                },
+                id="no-is-aea",
+            ),
+            pytest.param(
+                {
+                    "is_aea": "true",
+                    "repository": {
+                        "owner": "valory-xyz",
+                        "name": "trader",
+                        "version": "v1",
+                    },
+                },
+                id="is-aea-not-bool",
+            ),
+            pytest.param(
+                {
+                    "is_aea": True,
+                    "repository": {"owner": "valory-xyz", "name": "trader"},
+                },
+                id="no-version",
+            ),
+            pytest.param(
+                {
+                    "is_aea": True,
+                    "repository": {
+                        "owner": ["valory-xyz"],
+                        "name": "trader",
+                        "version": "v1",
+                    },
+                },
+                id="owner-not-string",
+            ),
+        ],
+    )
+    def test_agent_release_from_json_refuses_malformed(
+        self, agent_release: t.Any
+    ) -> None:
+        """A malformed agent_release raises ValueError, not KeyError or AttributeError."""
+        with pytest.raises(ValueError, match="Not an agent release"):
+            AgentRelease.from_json(agent_release)
 
     def test_agent_release_from_json(self) -> None:
         """A template's agent_release reads into an AgentRelease."""

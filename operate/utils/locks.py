@@ -20,32 +20,13 @@
 
 """Locking helpers."""
 
-import asyncio
 import threading
 import typing as t
 
 Key = t.TypeVar("Key", bound=t.Hashable)
-Lock = t.TypeVar("Lock")
 
 
-class _LazyKeyedLocks(t.Generic[Key, Lock]):
-    """Lazily created locks of one kind, one per key."""
-
-    def __init__(self, factory: t.Callable[[], Lock]) -> None:
-        """Initialize the keyed locks."""
-        self._factory = factory
-        self._mutex = threading.Lock()
-        self._locks: t.Dict[Key, Lock] = {}
-
-    def get(self, key: Key) -> Lock:
-        """Return the lock for a key, creating it on first use."""
-        with self._mutex:
-            if key not in self._locks:
-                self._locks[key] = self._factory()
-            return self._locks[key]
-
-
-class KeyedLocks(_LazyKeyedLocks[Key, threading.Lock]):
+class KeyedLocks(t.Generic[Key]):
     """Lazily created locks, one per key.
 
     Serialises work per subject (a service, a chain, a pair of both) without
@@ -54,12 +35,12 @@ class KeyedLocks(_LazyKeyedLocks[Key, threading.Lock]):
 
     def __init__(self) -> None:
         """Initialize the keyed locks."""
-        super().__init__(threading.Lock)
+        self._mutex = threading.Lock()
+        self._locks: t.Dict[Key, threading.Lock] = {}
 
-
-class AsyncKeyedLocks(_LazyKeyedLocks[Key, asyncio.Lock]):
-    """`KeyedLocks` for work that awaits while it holds the lock."""
-
-    def __init__(self) -> None:
-        """Initialize the keyed locks."""
-        super().__init__(asyncio.Lock)
+    def get(self, key: Key) -> threading.Lock:
+        """Return the lock for a key, creating it on first use."""
+        with self._mutex:
+            if key not in self._locks:
+                self._locks[key] = threading.Lock()
+            return self._locks[key]

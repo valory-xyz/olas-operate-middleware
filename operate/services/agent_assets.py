@@ -37,8 +37,9 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict, Tuple
 
 import requests
-from aea.configurations.data_types import PublicId
+from aea.configurations.data_types import PackageType, PublicId
 from aea.helpers.logging import setup_logger
+from aea.package_manager.v1 import PackageManagerV1
 
 from operate.constants import (
     AGENT_RELEASE_TAG,
@@ -75,15 +76,25 @@ class AgentRelease:
     is_aea: bool
 
     @classmethod
-    def from_json(cls, agent_release: Dict[str, Any]) -> "AgentRelease":
-        """The release a service template or config names in `agent_release`."""
-        repository = agent_release["repository"]
-        return cls(
-            is_aea=agent_release["is_aea"],
-            owner=repository["owner"],
-            repo=repository["name"],
-            release=repository["version"],
+    def from_json(cls, agent_release: Any) -> "AgentRelease":
+        """The release a service template or config names in `agent_release`; ValueError unless it has string owner, name and version and a boolean `is_aea`."""
+        repository = (
+            agent_release.get("repository") if isinstance(agent_release, dict) else None
         )
+        if not isinstance(repository, dict):
+            raise ValueError(f"Not an agent release: {agent_release!r}")
+        owner, repo, release = (
+            repository.get(key) for key in ("owner", "name", "version")
+        )
+        is_aea = agent_release.get("is_aea")
+        if not (
+            isinstance(is_aea, bool)
+            and isinstance(owner, str)
+            and isinstance(repo, str)
+            and isinstance(release, str)
+        ):
+            raise ValueError(f"Not an agent release: {agent_release!r}")
+        return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
 
     @property
     def release_url(self) -> str:
@@ -167,6 +178,11 @@ def _fetch_json(url: str) -> Any:
         ) from e
 
 
+# The packages.json section listing a release's own packages, and its service keys' prefix.
+_OWN_PACKAGES_SECTION = PackageManagerV1.LocalPackageType.DEV.value
+_SERVICE_KEY_PREFIX = f"{PackageType.SERVICE.value}/"
+
+
 def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
     """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release; AgentReleaseLookupError when the lookup fails."""
     name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
@@ -203,14 +219,14 @@ def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
         raise ServicePackageNotAllowedError(
             f"The agent release {name} has no packages/packages.json."
         )
-    dev = packages.get("dev") if isinstance(packages, dict) else None
-    if not isinstance(dev, dict):
+    own = packages.get(_OWN_PACKAGES_SECTION) if isinstance(packages, dict) else None
+    if not isinstance(own, dict):
         raise AgentReleaseLookupError(
-            f"Agent release lookup failed: packages/packages.json of {name} has no 'dev' object."
+            f"Agent release lookup failed: packages/packages.json of {name} has no '{_OWN_PACKAGES_SECTION}' object."
         )
     if not any(
-        key.startswith("service/") and value == service_hash
-        for key, value in dev.items()
+        key.startswith(_SERVICE_KEY_PREFIX) and value == service_hash
+        for key, value in own.items()
     ):
         raise ServicePackageNotAllowedError(
             f"The service package {service_hash} is not a service of the agent release {name}."
