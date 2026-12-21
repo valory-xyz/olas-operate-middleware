@@ -553,6 +553,7 @@ def get_service(manager: ServiceManager, template: ServiceTemplate) -> Service:
                     allow_different_service_public_id=template.get(
                         "allow_different_service_public_id", False
                     ),
+                    check_env=False,
                 )
 
             for env_var_name, env_var_data in template["env_variables"].items():

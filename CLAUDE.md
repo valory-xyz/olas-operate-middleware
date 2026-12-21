@@ -225,7 +225,8 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `funding_manager.py`: Manages wallet funding operations with cooldown mechanisms
 - `health_checker.py`: Monitors service health via healthcheck.json
 - `prestart_check.py`: Runs the agent runner's own `prestart-check` command before a start, when the app asks
-- `service_allowlist.py`: `ServiceAllowlist`, the packages, agent releases and env variables the create/update API accept; `check_env_names`, the env names no service may set
+- `agent_assets.py`: `AgentRelease`, the runner download, and `check_agent_release`, which accepts a service package only from a trusted agent's GitHub release
+- `service_env.py`: the env rule the create/update API applies (names the package's `service.yaml` declares); `check_env_names`, the env names no service may set
 
 **Wallet Management (`operate/wallet/`)**
 - `master.py`: `MasterWalletManager` handles Master EOA (Externally Owned Account) and Master Safe (Gnosis Safe)
@@ -254,6 +255,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - Order in `redact()`: seed phrases → held values → labelled private keys → seed phrases again → tokens, repeated until a pass changes nothing (at most `_MAX_PASSES`). Each log line is redacted twice (filter, then stream), so the output must not change on a second pass:
   - phrases first, so a held word inside a phrase cannot split it; a phrase span grows over any held value (a short one with its name) or label it overlaps (`key`, `token`, `secret` are BIP-39 words)
   - overlapping held values become one marker; short values' name-anchored rules run on that output
+  - a held value inside a marker this module writes (`_KNOWN_MARKER`: a known kind or `env:<name>`) is not matched again, so a value such as `password` or `REDACTED` cannot nest markers; text only shaped like a marker is still searched
   - phrases again after private keys, since a held value or 64-hex key glued to a phrase's edge word hides that word until its marker goes in
 - Seed phrases: any run of 12 or more whitespace-separated BIP-39 words, not only valid mnemonic lengths, because ordinary words before a phrase ("seed", "phrase", "word") are on the list
 - Private keys: 64 hex after `private_key`, `privateKey`, `key=` or `"key":`; a label right after 64 hex also counts, so glued keys go in one pass. Unlabelled 64-hex values (tx and block hashes), even alone on a line, and wallet addresses are kept
@@ -295,7 +297,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - **Operate home:** `~/.olas/operate/` (or `OPERATE_HOME`) with `services/`, `keys/`, `wallets/`, `funding_runs/`, and `settings.json`
 - **Service config:** `service.yaml` from open-autonomy with chain-specific `chain_configs` and IPFS hash history
 - **Code exclusions:** `operate/data/` is auto-generated and excluded from linting; see `tox.ini` for mypy exclusions
-- **Service allowlist:** see `docs/services-and-deployment.md#service-allowlist`
+- **Accepted service packages:** see `docs/services-and-deployment.md#accepted-service-packages`
 
 ## Working with Smart Contracts
 

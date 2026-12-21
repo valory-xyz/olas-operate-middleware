@@ -25,6 +25,7 @@ import logging
 import os
 import platform
 import shutil
+import sys
 import time
 import typing as t
 import warnings
@@ -37,6 +38,13 @@ from operate.constants import DEFAULT_TIMEOUT, KILL_FILE, OPERATE_HOME
 from operate.serialization import BigInt
 
 logger = logging.getLogger(__name__)
+
+
+def pyinstaller_bundle_root() -> t.Optional[Path]:
+    """The root of the PyInstaller bundle this process runs from; `None` in a source run."""
+    if not getattr(sys, "frozen", False) or not hasattr(sys, "_MEIPASS"):
+        return None
+    return Path(sys._MEIPASS)  # pylint: disable=protected-access
 
 
 def kill_route(secret: str) -> str:

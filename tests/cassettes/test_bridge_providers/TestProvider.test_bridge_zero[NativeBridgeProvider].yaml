@@ -16,7 +16,7 @@ interactions:
       User-Agent:
       - web3.py/7.14.0/web3.providers.rpc.rpc.HTTPProvider
     method: POST
-    uri: https://rpc-gate.autonolas.tech/base-rpc/
+    uri: https://proxy.autonolas.tech/base-rpc/
   response:
     body:
       string: '{"jsonrpc":"2.0","id":0,"result":"0x0000000000000000000000000001a500a6b18995b03f44bb040a5ffc28e45cb0"}'

@@ -1915,6 +1915,8 @@ def patch_update_deps(service: Service, public_id: str = _CURRENT_PUBLIC_ID) -> 
     )
     stack.enter_context(patch("operate.services.service.shutil.rmtree"))
     stack.enter_context(patch("operate.services.service.shutil.move"))
+    # These tests cover the stored fields; the env rule has its own tests.
+    stack.enter_context(patch("operate.services.service._env_check"))
     return stack
 
 
