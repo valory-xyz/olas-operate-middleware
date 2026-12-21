@@ -44,19 +44,20 @@ _MARKER_PREFIX = "[REDACTED:"
 #: One redaction marker; a value that is exactly one is already redacted.
 _MARKER = re.compile(r"\[REDACTED:[^\]\n]*\]")
 
+UNPARSEABLE_KIND = "unparseable"
+#: Every fixed kind this module writes a marker for (user env values add ``env:<name>``).
+_MARKER_KINDS = (
+    PRIVATE_KEY_KIND,
+    PASSWORD_KIND,
+    TOKEN_KIND,
+    KEY_SECRET_KIND,
+    SEED_PHRASE_KIND,
+    UNPARSEABLE_KIND,
+)
 #: A marker this module writes; a held value inside one is part of that marker, not a fresh match.
 _KNOWN_MARKER = re.compile(
     r"\[REDACTED:(?:"
-    + "|".join(
-        re.escape(kind)
-        for kind in (
-            PRIVATE_KEY_KIND,
-            PASSWORD_KIND,
-            TOKEN_KIND,
-            KEY_SECRET_KIND,
-            SEED_PHRASE_KIND,
-        )
-    )
+    + "|".join(map(re.escape, _MARKER_KINDS))
     + rf"|{re.escape(ENV_KIND_PREFIX)}[A-Za-z0-9_]+)\]"
 )
 
@@ -137,6 +138,7 @@ _LABEL_WORD_STARTS = frozenset(
     )
     for size in range(1, len(word))
 )
+_LONGEST_LABEL_WORD_START = max(map(len, _LABEL_WORD_STARTS))
 #: Only the last this many characters of a name ending a partial line are looked at.
 _LONGEST_LABEL_NAME = 256
 #: A run of BIP-39 words longer than this is kept back only by its last ``_HELD_PHRASE_WORDS``.
@@ -153,7 +155,7 @@ def _marker(kind: str) -> str:
     return f"{_MARKER_PREFIX}{kind}]"
 
 
-UNPARSEABLE = _marker("unparseable")
+UNPARSEABLE = _marker(UNPARSEABLE_KIND)
 
 
 #: A quoted value ending at its own quote, read past backslash-escaped characters (as JSON
@@ -359,6 +361,14 @@ class HeldValueRegistry:
                 text = pattern.sub(replacement, text)
         return text
 
+    def held_redacted(self, text: str) -> t.Tuple[str, t.Callable[[int], int]]:
+        """``text`` with its plain held values replaced, and a map from a position in that back to ``text``."""
+        plain, segments = self._redact_plain(text)
+        new_starts = [segment[2] for segment in segments]
+        return plain, lambda position: _original_position(
+            position, segments, new_starts, is_end=False
+        )
+
     def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
         """The spans of ``text`` that ``redact`` replaces, a short value's with its name, in order."""
         plain, segments = self._redact_plain(text)
@@ -451,7 +461,7 @@ def _merge_overlapping(
 def _widen(
     spans: t.List[t.Tuple[int, int]], covered: t.Sequence[t.Tuple[int, int]]
 ) -> t.List[t.Tuple[int, int]]:
-    """Grow each span over every held or label span it overlaps, then merge overlapping spans."""
+    """Grow each span over every held or label span it overlaps, then merge spans that overlap or touch."""
     groups = _merge_overlapping(covered)
     merged: t.List[t.Tuple[int, int]] = []
     first = 0
@@ -709,8 +719,12 @@ class RedactingStream(io.TextIOBase):
 
     def close(self) -> None:
         """Write out all of any partial line, redacted, then close."""
-        self._write_partial(final=True)
+        self.write_held_back()
         super().close()
+
+    def write_held_back(self) -> None:
+        """Write out all of any partial line, redacted, also what a flush kept back; then flush the wrapped stream."""
+        self._write_partial(final=True)
 
     def _write_partial(self, final: bool) -> None:
         """Write the partial line, all of it if ``final``, unless a write is in progress; then flush the wrapped stream."""
@@ -760,7 +774,8 @@ def _label_word_start(text: str) -> int:
         start -= 1
     name = text[start:].lower()
     if not any(
-        name[-size:] in _LABEL_WORD_STARTS for size in range(1, min(len(name), 11) + 1)
+        name[-size:] in _LABEL_WORD_STARTS
+        for size in range(1, min(len(name), _LONGEST_LABEL_WORD_START) + 1)
     ):
         return len(text)
     return start - 1 if start > 0 and text[start - 1] in "'\"" else start
@@ -794,10 +809,29 @@ def _phrase_tail_start(text: str) -> int:
 def _unfinished_start(text: str) -> int:
     """Where the part of ``text`` a flush must keep back starts (a held value's or a rule's unfinished match); on a failure, the start of ``text``."""
     try:
-        return _REGISTRY.unfinished_start(text, before=_rule_unfinished_start(text))
+        # Held values first, as in ``redact``, so a label right after one has its boundary.
+        plain, to_original = _REGISTRY.held_redacted(text)
+        start = min(
+            _rule_unfinished_start(text), to_original(_rule_unfinished_start(plain))
+        )
+        while True:
+            moved = _out_of_label_spans(
+                text, _REGISTRY.unfinished_start(text, before=start)
+            )
+            if moved == start:
+                return start
+            start = moved
     except Exception as e:  # pylint: disable=broad-except
         _report_redaction_failure(e)
         return 0
+
+
+def _out_of_label_spans(text: str, cut: int) -> int:
+    """``cut``, moved back to the start of any labelled key or secret-name value it would split."""
+    for start, end in sorted(_label_spans(text), reverse=True):
+        if start < cut < end:
+            cut = start
+    return cut
 
 
 def _reset_after_fork() -> None:
@@ -812,7 +846,7 @@ def _write_all_partial_lines() -> None:
     """Write out every stream's partial line in full, as the process exits."""
     for stream in list(_STREAMS):
         with suppress(Exception):
-            stream._write_partial(final=True)  # pylint: disable=protected-access
+            stream.write_held_back()
 
 
 if hasattr(os, "register_at_fork"):

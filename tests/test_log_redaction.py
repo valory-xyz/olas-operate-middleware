@@ -1204,6 +1204,17 @@ class TestStreamFlushAndThreads:
         stream.flush()
         assert out.getvalue() == ("x " if kept_back else partial)
 
+    def test_flush_keeps_back_a_label_glued_to_a_held_value(self) -> None:
+        """A label right after a held value is found as the redactor finds it, once that value is a marker."""
+        register_held_value("fake-held-0099", redaction.TOKEN_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("fake-held-0099private_key=0x")
+        stream.flush()
+        assert out.getvalue() == TOKEN_MARKER
+        stream.write("1f" * 32 + "\n")
+        assert out.getvalue() == f"{TOKEN_MARKER}private_key={PRIVATE_KEY_MARKER}\n"
+
     def test_flush_keeps_back_only_the_end_of_a_long_run_of_words(self) -> None:
         """A run of BIP-39 words longer than any phrase is written but for its end, as a phrase, so held text stays bounded."""
         out = io.StringIO()
@@ -1269,6 +1280,26 @@ class TestStreamFlushAndThreads:
                 f"private_key={PRIVATE_KEY_MARKER}\n",
             ),
             ("passw", "ord=fake-pass\n", "", f"password={TOKEN_MARKER}\n"),
+            (
+                "cfg client_secr",
+                "et=fake-value\n",
+                "cfg ",
+                f"cfg client_secret={TOKEN_MARKER}\n",
+            ),
+            ("auth_tok", "en=fake-value\n", "", f"auth_token={TOKEN_MARKER}\n"),
+            ("my_api_k", "ey=fake-value\n", "", f"my_api_key={TOKEN_MARKER}\n"),
+            (
+                "x privatek",
+                "ey=" + "1f" * 32 + "\n",
+                "x ",
+                f"x privatekey={PRIVATE_KEY_MARKER}\n",
+            ),
+            (
+                "private_key=0x" + "1f" * 32 + "pass",
+                "word=fake-value\n",
+                "",
+                f"private_key={PRIVATE_KEY_MARKER}password={TOKEN_MARKER}\n",
+            ),
             (
                 '{"passw',
                 'ord": "fake-pass"}\n',
