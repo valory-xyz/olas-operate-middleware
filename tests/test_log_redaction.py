@@ -22,12 +22,15 @@
 import io
 import json
 import logging
+import os
 import re
+import signal
 import sys
 import threading
 import time
 import traceback
 import typing as t
+import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1068,3 +1071,79 @@ class TestFilterAndStreams:
         logger = _logger_writing_to(out, "test.redaction.args")
         logger.warning("pw %s", "fake-held-0006")
         assert out.getvalue() == "test.redaction.args WARNING pw [REDACTED:password]\n"
+
+    def test_reset_after_fork_frees_locks_another_thread_holds(
+        self, registry: HeldValueRegistry
+    ) -> None:
+        """After the fork reset, a stream and the registry whose locks another thread holds are usable."""
+        stream = RedactingStream(io.StringIO())
+        held, release = threading.Event(), threading.Event()
+
+        def hold_locks() -> None:
+            with stream._lock, registry._lock:  # pylint: disable=protected-access
+                stream._pending = "parent-part"  # pylint: disable=protected-access
+                held.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold_locks, daemon=True)
+        holder.start()
+        held.wait(5)
+        try:
+            redaction._reset_after_fork()  # pylint: disable=protected-access
+            _finishes_within(lambda: stream.write("child\n"))
+            assert stream.wrapped.getvalue() == "child\n"
+        finally:
+            release.set()
+            holder.join(5)
+
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX only")
+    def test_forked_child_writes_while_a_parent_thread_is_mid_write(
+        self, registry: HeldValueRegistry
+    ) -> None:
+        """A child forked while another thread is inside a write, holding the stream's and registry's locks, does not hang."""
+        read_end, write_end = os.pipe()
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockingOnce(io.StringIO):
+            """Blocks the parent's write of ``block``; writes everything else to the pipe."""
+
+            def write(self, text: str) -> int:
+                if text == "block\n":
+                    entered.set()
+                    release.wait(10)
+                else:
+                    os.write(write_end, text.encode())
+                return len(text)
+
+        stream = RedactingStream(BlockingOnce())
+
+        def mid_write() -> None:
+            with registry._lock:  # pylint: disable=protected-access
+                stream.write("block\n")
+
+        writer = threading.Thread(target=mid_write, daemon=True)
+        writer.start()
+        assert entered.wait(5)
+        with warnings.catch_warnings():
+            # Python warns that forking a multi-threaded process can deadlock: the case under test.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover
+            try:
+                stream.write("child\n")
+            finally:
+                os._exit(0)
+        try:
+            deadline = time.monotonic() + 5
+            while os.waitpid(pid, os.WNOHANG) == (0, 0):
+                if time.monotonic() > deadline:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    pytest.fail("the forked child still hangs after 5 s")
+                time.sleep(0.01)
+            os.close(write_end)
+            with os.fdopen(read_end) as child_output:
+                assert child_output.read() == "child\n"
+        finally:
+            release.set()
+            writer.join(5)

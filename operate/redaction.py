@@ -28,6 +28,7 @@ import sys
 import threading
 import types
 import typing as t
+import weakref
 from contextlib import contextmanager, suppress
 
 from eth_account.hdaccount.mnemonic import VALID_WORD_COUNTS, get_wordlist
@@ -171,6 +172,10 @@ class HeldValueRegistry:
         self._lock = threading.RLock()
         self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
+
+    def reset_lock_after_fork(self) -> None:
+        """Replace the lock, which a thread that does not exist in a forked child may hold."""
+        self._lock = threading.RLock()
 
     def register(self, value: str, kind: str) -> None:
         """Hold ``value`` for the life of the process; empty or non-text values, and env values that are addresses, are ignored."""
@@ -496,6 +501,14 @@ class RedactingStream(io.TextIOBase):
         self._lock = threading.RLock()
         self._writing = False
         self._reentered = ""
+        _STREAMS.add(self)
+
+    def reset_after_fork(self) -> None:
+        """Drop the lock and partial lines that another thread of the parent held at a fork."""
+        self._lock = threading.RLock()
+        self._pending = ""
+        self._writing = False
+        self._reentered = ""
 
     @property
     def wrapped(self) -> t.TextIO:
@@ -557,6 +570,21 @@ class RedactingStream(io.TextIOBase):
     def isatty(self) -> bool:
         """Whether the wrapped stream is a terminal."""
         return self._wrapped.isatty()
+
+
+#: Every redacting stream, so a forked child can reset each one.
+_STREAMS: "weakref.WeakSet[RedactingStream]" = weakref.WeakSet()
+
+
+def _reset_after_fork() -> None:
+    """In a forked child, reset the locks and buffers that only the parent's other threads could release."""
+    _REGISTRY.reset_lock_after_fork()
+    for stream in list(_STREAMS):
+        stream.reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 def install_redaction() -> None:
