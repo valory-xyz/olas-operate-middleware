@@ -269,7 +269,7 @@ class HeldValueRegistry:
             )
 
     def unfinished_start(self, text: str, before: t.Optional[int] = None) -> int:
-        """Where a held match that more text could still complete starts in ``text`` (or ``before``, if earlier), moved back out of any match it would split; ``len(text)`` if none."""
+        """Where a held match that more text could still complete starts in ``text`` (or ``before``, if earlier); ``len(text)`` if none."""
         with self._lock:
             forms = self._all_forms
         start = len(text) if before is None else min(before, len(text))
@@ -285,7 +285,7 @@ class HeldValueRegistry:
             ):
                 start = index
                 break
-        return _out_of_spans(start, self.spans(text))
+        return start
 
     @staticmethod
     def _rules_for(value: str, kind: str, forms: "_HeldForms") -> t.List[_Rule]:
@@ -363,15 +363,7 @@ class HeldValueRegistry:
     ) -> t.Tuple[str, t.List[_Segment], t.Callable[[int, int], t.Tuple[int, int]]]:
         """``text`` with its plain held values replaced, where each replacement went, and a map from a span in that back to ``text``."""
         plain, segments = self._redact_plain(text)
-        new_starts = [segment[2] for segment in segments]
-
-        def to_original(start: int, end: int) -> t.Tuple[int, int]:
-            return (
-                _original_position(start, segments, new_starts, is_end=False),
-                _original_position(end, segments, new_starts, is_end=True),
-            )
-
-        return plain, segments, to_original
+        return plain, segments, _span_map(segments)
 
     def spans(self, text: str) -> t.List[t.Tuple[int, int]]:
         """The spans of ``text`` that ``redact`` replaces, a short value's with its name, in order."""
@@ -812,28 +804,76 @@ def _unfinished_start(text: str) -> int:
         # Rules on the held-redacted text too, as ``redact`` runs held values first, so a
         # label right after a held value has its boundary.
         plain, _, to_original = _REGISTRY.held_redacted(text)
+        # And with labelled keys replaced, as a word glued to a key starts a run only then.
+        keyed, keyed_to_plain = _keys_redacted(plain)
         plain_tail = _rule_unfinished_start(plain)
+        keyed_tail = keyed_to_plain(*(_rule_unfinished_start(keyed),) * 2)[0]
         start = min(
-            _rule_unfinished_start(text), to_original(plain_tail, plain_tail)[0]
+            _rule_unfinished_start(text),
+            to_original(plain_tail, plain_tail)[0],
+            to_original(keyed_tail, keyed_tail)[0],
         )
         start = _REGISTRY.unfinished_start(text, before=start)
-        # Never split a held value, a labelled key or a secret value, nor a run of them that overlap.
-        return _out_of_spans(
-            start,
+        # Never split a held value, a labelled key or a secret value, nor a run of them that
+        # overlap; keep back the words before the cut that could join a phrase, and a quote
+        # right before it, which a quoted name needs.
+        groups = _merge_overlapping(
             _REGISTRY.spans(text)
             + _label_spans(text)
-            + [to_original(*span) for span in _label_spans(plain)],
+            + [to_original(*span) for span in _label_spans(plain)]
         )
+        while True:
+            moved = _out_of_spans(start, groups)
+            run_start = _phrase_tail_start(text[:moved])
+            # A run of a phrase's length is redacted on its own, whatever follows it.
+            if len(_WORD.findall(text, run_start, moved)) < _MIN_SEED_PHRASE_WORDS:
+                moved = run_start
+            if moved > 0 and text[moved - 1] in "'\"":
+                moved -= 1
+            if moved == start:
+                return start
+            start = moved
     except Exception as e:  # pylint: disable=broad-except
         _report_redaction_failure(e)
         return 0
 
 
-def _out_of_spans(cut: int, spans: t.Iterable[t.Tuple[int, int]]) -> int:
-    """``cut``, moved back to the start of the run of overlapping spans it falls strictly inside."""
-    for start, end in _merge_overlapping(spans):
-        if start < cut < end:
-            return start
+def _span_map(
+    segments: t.List[_Segment],
+) -> t.Callable[[int, int], t.Tuple[int, int]]:
+    """A map from a span in a spliced text back to the text ``segments`` were replaced in."""
+    new_starts = [segment[2] for segment in segments]
+
+    def to_original(start: int, end: int) -> t.Tuple[int, int]:
+        return (
+            _original_position(start, segments, new_starts, is_end=False),
+            _original_position(end, segments, new_starts, is_end=True),
+        )
+
+    return to_original
+
+
+def _keys_redacted(
+    text: str,
+) -> t.Tuple[str, t.Callable[[int, int], t.Tuple[int, int]]]:
+    """``text`` with its labelled keys' values replaced, and a map from a span in that back to ``text``."""
+    marker = _marker(PRIVATE_KEY_KIND)
+    segments: t.List[_Segment] = []
+    shift = 0
+    replacements = []
+    for match in _LABELLED_KEY.finditer(text):
+        start, end = match.end("label"), match.end()
+        segments.append((start, end, start + shift, start + shift + len(marker)))
+        shift += len(marker) - (end - start)
+        replacements.append((start, end, marker))
+    return _splice(text, replacements), _span_map(segments)
+
+
+def _out_of_spans(cut: int, groups: t.Sequence[t.Tuple[int, int]]) -> int:
+    """``cut``, moved back to the start of the merged ``groups`` run it falls strictly inside."""
+    index = bisect.bisect_right(groups, (cut, len(groups) and groups[-1][1])) - 1
+    if index >= 0 and groups[index][0] < cut < groups[index][1]:
+        return groups[index][0]
     return cut
 
 

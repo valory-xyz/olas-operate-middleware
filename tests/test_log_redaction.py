@@ -64,6 +64,7 @@ from operate.wallet.master import EthereumMasterWallet
 
 HELD_HEX = "0123456789abcdef" * 4
 SEED_12 = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+BIP39_TWELVE_WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident".split()
 SEED_24 = (
     "letter advice cage absurd amount doctor acoustic avoid "
     "letter advice cage absurd amount doctor acoustic avoid "
@@ -1129,7 +1130,6 @@ class TestFilterAndStreams:
 
 
 LONG_HELD = "fake-held-0010-longpw"
-BIP39_ELEVEN_AND_MORE = "abandon ability able about above absent absorb abstract absurd abuse access accident".split()
 LONG_HELD_MARKER = "[REDACTED:password]"
 FORK_DEADLINE_SECONDS = 10
 WRITER_THREADS = 8
@@ -1212,6 +1212,18 @@ class TestStreamFlushAndThreads:
         stream.flush()
         assert out.getvalue() == ("x " if kept_back else partial)
 
+    def test_flush_keeps_back_words_before_a_short_values_name(self) -> None:
+        """The words before a short held value's name may join a phrase with what follows, so they wait too."""
+        register_held_value("xyz", env_kind("ABOUT"))
+        register_held_value("fake-long-value-0001", env_kind("FAKE_LONG"))
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("abandon " * 11 + "ABOUT=")
+        stream.flush()
+        assert not out.getvalue()
+        stream.write("xyzfake-long-value-0001\n")
+        assert out.getvalue() == f"{SEED_PHRASE_MARKER}[REDACTED:env:FAKE_LONG]\n"
+
     def test_flush_keeps_back_a_label_glued_to_a_held_value(self) -> None:
         """A label right after a held value is found as the redactor finds it, once that value is a marker."""
         register_held_value("fake-held-0099", redaction.TOKEN_KIND)
@@ -1251,7 +1263,7 @@ class TestStreamFlushAndThreads:
         register_held_value("abandon ability", PASSWORD_KIND)
         out = io.StringIO()
         stream = RedactingStream(out)
-        stream.write("x " + " ".join(BIP39_ELEVEN_AND_MORE))
+        stream.write("x " + " ".join(BIP39_TWELVE_WORDS))
         stream.flush()
         assert out.getvalue() == "x "
         stream.write(" account\n")
@@ -1322,6 +1334,24 @@ class TestStreamFlushAndThreads:
                 f"private_key={PRIVATE_KEY_MARKER}\n",
             ),
             ("passw", "ord=fake-pass\n", "", f"password={TOKEN_MARKER}\n"),
+            (
+                "private_ke",
+                "y=" + "1f" * 32 + "\n",
+                "",
+                f"private_key={PRIVATE_KEY_MARKER}\n",
+            ),
+            (
+                "key=" + "7c" * 32 + "zoo ",
+                " ".join(["zoo"] * 11) + "\n",
+                f"key={PRIVATE_KEY_MARKER}",
+                f"key={PRIVATE_KEY_MARKER}{SEED_PHRASE_MARKER}\n",
+            ),
+            (
+                '{"',
+                'password": "fake-pass"}\n',
+                "{",
+                f'{{"password": "{TOKEN_MARKER}"}}\n',
+            ),
             (
                 "private_key=0x" + "1f" * 32 + "pass",
                 "word=fake-value\n",
