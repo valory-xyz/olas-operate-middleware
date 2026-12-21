@@ -224,7 +224,8 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `funding_manager.py`: Manages wallet funding operations with cooldown mechanisms
 - `health_checker.py`: Monitors service health via healthcheck.json
 - `prestart_check.py`: Runs the agent runner's own `prestart-check` command before a start, when the app asks
-- `service_allowlist.py`: `ServiceAllowlist`, the packages, agent releases and env variables the create/update API accept; `check_env_names`, the env names no service may set
+- `agent_assets.py`: `AgentRelease`, the runner download, and `check_agent_release`, which accepts a service package only from a trusted agent's GitHub release
+- `service_env.py`: the env rule the create/update API applies (names the package's `service.yaml` declares); `check_env_names`, the env names no service may set
 
 **Wallet Management (`operate/wallet/`)**
 - `master.py`: `MasterWalletManager` handles Master EOA (Externally Owned Account) and Master Safe (Gnosis Safe)
@@ -274,7 +275,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - **Operate home:** `~/.olas/operate/` (or `OPERATE_HOME`) with `services/`, `keys/`, `wallets/`, `funding_runs/`, and `settings.json`
 - **Service config:** `service.yaml` from open-autonomy with chain-specific `chain_configs` and IPFS hash history
 - **Code exclusions:** `operate/data/` is auto-generated and excluded from linting; see `tox.ini` for mypy exclusions
-- **Service allowlist:** see `docs/services-and-deployment.md#service-allowlist`
+- **Accepted service packages:** see `docs/services-and-deployment.md#accepted-service-packages`
 
 ## Working with Smart Contracts
 
