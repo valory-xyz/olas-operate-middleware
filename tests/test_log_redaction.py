@@ -825,6 +825,35 @@ class TestFilterAndStreams:
         stream.flush()
         assert out.getvalue() == "pw [REDACTED:password]"
 
+    @pytest.mark.parametrize(
+        ("value", "kind", "first", "rest"),
+        [
+            ("fake-pass-0001-tail", PASSWORD_KIND, "pw fake-pass-", "0001-tail\n"),
+            (HELD_HEX, PRIVATE_KEY_KIND, "key 0X0123456789ABCDEF", HELD_HEX[16:] + "\n"),
+        ],
+    )
+    def test_flush_holds_a_partial_held_value(
+        self, value: str, kind: str, first: str, rest: str
+    ) -> None:
+        """A flush mid-value writes nothing, so the value is redacted whole once its line ends."""
+        register_held_value(value, kind)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write(first)
+        stream.flush()
+        assert not out.getvalue()
+        stream.write(rest)
+        assert out.getvalue() == f"{first.split()[0]} [REDACTED:{kind}]\n"
+
+    def test_flush_writes_a_partial_line_ending_in_a_whole_held_value(self) -> None:
+        """A partial line that ends with a complete held value, not only its start, is flushed."""
+        register_held_value("fake-pass-0001", PASSWORD_KIND)
+        out = io.StringIO()
+        stream = RedactingStream(out)
+        stream.write("pw fake-pass-0001")
+        stream.flush()
+        assert out.getvalue() == "pw [REDACTED:password]"
+
     def test_stream_wrapper_flush_after_wrapped_closed(self) -> None:
         """Flushing once the wrapped stream is closed writes nothing and does not raise."""
         out = io.StringIO()

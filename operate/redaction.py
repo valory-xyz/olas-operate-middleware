@@ -172,6 +172,8 @@ class HeldValueRegistry:
         self._lock = threading.RLock()
         self._rules: t.Dict[t.Tuple[str, str], t.List[_Rule]] = {}
         self._ordered: t.List[_Rule] = []
+        #: Each held value as it is matched, and whether case is ignored.
+        self._forms: t.List[t.Tuple[str, bool]] = []
 
     def reset_lock_after_fork(self) -> None:
         """Replace the lock, which a thread that does not exist in a forked child may hold."""
@@ -187,8 +189,26 @@ class HeldValueRegistry:
             if (kind, value) in self._rules:
                 return
             self._rules[(kind, value)] = self._rules_for(value, kind)
+            self._forms = self._forms + self._forms_of(value, kind)
             ordered = sorted(self._rules.items(), key=lambda item: -len(item[0][1]))
             self._ordered = [rule for _, rules in ordered for rule in rules]
+
+    @staticmethod
+    def _forms_of(value: str, kind: str) -> t.List[t.Tuple[str, bool]]:
+        if kind == PRIVATE_KEY_KIND and re.fullmatch(_HEX64, value):
+            digits = value[2:].lower() if value[:2].lower() == "0x" else value.lower()
+            return [(f"0x{digits}", True), (digits, True)]
+        return [(value, False), (_json_escaped(value), False)]
+
+    def ends_with_partial_value(self, text: str) -> bool:
+        """Whether ``text`` ends with the start, not the whole, of a held value, so a later write could complete it."""
+        with self._lock:
+            forms = self._forms
+        folded = text.lower()
+        return any(
+            _ends_with_start_of(folded if ignore_case else text, form)
+            for form, ignore_case in forms
+        )
 
     @staticmethod
     def _rules_for(value: str, kind: str) -> t.List[_Rule]:
@@ -278,6 +298,12 @@ class HeldValueRegistry:
     def redact(self, text: str) -> str:
         """Replace every held value in ``text``."""
         return self._redact_named(self._redact_plain(text)[0])
+
+
+def _ends_with_start_of(text: str, value: str) -> bool:
+    """Whether ``text`` ends with a non-empty proper prefix of ``value``."""
+    tail = text[max(0, len(text) - len(value) + 1) :] if len(value) > 1 else ""
+    return any(value.startswith(tail[index:]) for index in range(len(tail)))
 
 
 def _is_named(pattern: t.Pattern[str]) -> bool:
@@ -553,11 +579,15 @@ class RedactingStream(io.TextIOBase):
         return rest
 
     def flush(self) -> None:
-        """Write out any partial line, redacted, unless a write is in progress; then flush the wrapped stream."""
+        """Write out any partial line, redacted, unless a write is in progress or it ends with the start of a held value; then flush the wrapped stream."""
         if self._wrapped.closed:
             return
         with self._lock:
-            if self._pending and not self._writing:
+            if (
+                self._pending
+                and not self._writing
+                and not _REGISTRY.ends_with_partial_value(self._pending)
+            ):
                 with self._outer_write():
                     self._wrapped.write(_redact_or_unparseable(self._pending))
                     self._pending = ""
