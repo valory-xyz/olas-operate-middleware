@@ -125,7 +125,8 @@ class TestServiceManager:
         operate.password = password
         service_manager = operate.service_manager()
         service_template = get_template(**DEFAULT_CONFIG_KWARGS)
-        service = service_manager.create(service_template)
+        # These tests cover the update mechanics with made-up variables, not the API's env rule.
+        service = service_manager.create(service_template, check_env=False)
         service_config_id = service.service_config_id
         service_json = service_manager.load(service_config_id).json
 
@@ -187,6 +188,7 @@ class TestServiceManager:
             service_template=update_template,
             allow_different_service_public_id=False,
             partial_update=True,
+            check_env=False,
         )
         service_json = service_manager.load(service_config_id).json
 
@@ -242,7 +244,8 @@ class TestServiceManager:
         operate.password = password
         service_manager = operate.service_manager()
         service_template = get_template(**DEFAULT_CONFIG_KWARGS)
-        service = service_manager.create(service_template)
+        # These tests cover the update mechanics with made-up variables, not the API's env rule.
+        service = service_manager.create(service_template, check_env=False)
         service_config_id = service.service_config_id
         service_json = service_manager.load(service_config_id).json
 
@@ -298,6 +301,7 @@ class TestServiceManager:
             service_template=update_template,
             allow_different_service_public_id=False,
             partial_update=False,
+            check_env=False,
         )
         service_json = service_manager.load(service_config_id).json
 
