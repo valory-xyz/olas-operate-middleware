@@ -4868,7 +4868,7 @@ def _release(
 
 
 def _release_with_password_stdin(value: Any) -> dict:
-    """Return a valid service template whose agent release declares `password_stdin`."""
+    """Return the service template from `_release()` with `password_stdin` set to `value`."""
     template = _release()
     template["agent_release"]["password_stdin"] = value
     return template

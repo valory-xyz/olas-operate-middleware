@@ -229,7 +229,6 @@ class TestRunPrestartCheck:
                 patch(f"{MODULE}.logger") as logger,
             ):
                 assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-            # Returned without waiting for the hung host.
             assert not hung_host_returned.is_set()
             assert GAMMA_API_BASE_URL in logger.warning.call_args.args[0]
         finally:
