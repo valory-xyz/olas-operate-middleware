@@ -16,28 +16,38 @@
 #   limitations under the License.
 #
 # ------------------------------------------------------------------------------
-"""Run an agent's own checks before it is started."""
+"""Check, before a start, what the agent needs from this machine's network."""
 
-import json
 import os
-import subprocess  # nosec
 import typing as t
+from concurrent.futures import ThreadPoolExecutor
 
+import requests
+from aea.helpers.env_vars import apply_env_variables
 from aea.helpers.logging import setup_logger
+from aea.helpers.yaml_utils import yaml_load_all
+from autonomy.configurations.constants import DEFAULT_SERVICE_CONFIG_FILE
 
 from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
-from operate.services.agent_assets import get_agent_runner_path
-from operate.services.deployment_runner import (
-    BaseDeploymentRunner,
-    agent_runner_help,
-    inject_runtime_ca_bundle,
-    no_window_creationflags,
-)
+from operate.services.deployment_runner import inject_runtime_ca_bundle
 from operate.services.service import Service, agent_environment
 
-PRESTART_CHECK_COMMAND = "prestart-check"
-PRESTART_CHECK_TIMEOUT = 120  # seconds, the one-file binary's unpack included
-EXIT_CODE_STATUS = {0: PrestartCheckStatus.PASSED, 1: PrestartCheckStatus.FAILED}
+POLYMARKET_CONNECTION = "valory/polymarket_client"
+# These mirror trader's polymarket_hosts (pyinstaller/prestart_check.py); keep them in sync.
+DEFAULT_CLOB_HOST = "https://clob.polymarket.com"
+DATA_API_BASE_URL = "https://data-api.polymarket.com"
+GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
+POLYMARKET_PROBE_TIMEOUT = 10  # seconds per host; hosts probed in parallel
+
+POLYMARKET_UNREACHABLE = AgentIssue(
+    code="polymarket_unreachable",
+    title="Can't reach Polymarket",
+    description=(
+        "Polystrat can't connect to Polymarket's trading service from this "
+        "network, so it can't place bets. Start the agent again once "
+        "Polymarket is reachable from this network."
+    ),
+)
 
 logger = setup_logger(name="operate.prestart_check")
 
@@ -52,107 +62,84 @@ def _result(
     return PrestartCheckResult(status=status, issues=issues or [])
 
 
-def _service_env(service: Service) -> t.Dict[str, str]:
-    """Return the environment the agent is started with, as far as its checks need it."""
-    env = {
-        **agent_environment(service, os.environ),
-        "PYTHONUTF8": "1",
-        "PYTHONIOENCODING": "utf8",
-    }
-    return inject_runtime_ca_bundle(env)
+def polymarket_hosts(service: Service) -> t.List[str]:
+    """The Polymarket hosts the service calls; [] when it doesn't trade on Polymarket.
 
-
-def _parse_output(returncode: int, stdout: bytes) -> PrestartCheckResult:
-    """Parse what the agent runner's prestart check printed.
-
-    :raises PrestartCheckError: when the exit code or the output is not the contract's.
+    :raises PrestartCheckError: when the service package config can't be read.
     """
-    status = EXIT_CODE_STATUS.get(returncode)
-    if status is None:
-        raise PrestartCheckError(f"exited with code {returncode}")
+    env = agent_environment(service, os.environ)
+    service_yaml = service.package_absolute_path / DEFAULT_SERVICE_CONFIG_FILE
     try:
-        output = json.loads(stdout.decode(errors="replace"))
-    except json.JSONDecodeError as e:
-        raise PrestartCheckError(f"printed no JSON result: {e}") from e
-    if (
-        not isinstance(output, dict)
-        or output.get("status") != status.value
-        or not isinstance(output.get("issues"), list)
-    ):
-        raise PrestartCheckError(f"printed {output!r} with exit code {returncode}")
-    issues = output["issues"]
-    if status == PrestartCheckStatus.PASSED:
-        return _result(status)
-    if not issues or not all(_is_issue(issue) for issue in issues):
-        raise PrestartCheckError(f"failed without valid issues: {issues!r}")
-    return _result(
-        status,
-        [
-            AgentIssue(
-                code=issue["code"],
-                title=issue["title"],
-                description=issue["description"],
+        with open(service_yaml, encoding="utf-8") as file:
+            _service, *overrides = yaml_load_all(file)
+        for override in overrides:
+            if not str(override.get("public_id", "")).startswith(
+                f"{POLYMARKET_CONNECTION}:"
+            ):
+                continue
+            raw = override.get("config", {})
+            # Only these two: Pearl passes values it computes at deploy as empty strings before then.
+            config = apply_env_variables(
+                {
+                    key: raw[key]
+                    for key in ("is_running_on_polymarket", "host")
+                    if key in raw
+                },
+                env,
             )
-            for issue in issues
-        ],
-    )
+            if not config.get("is_running_on_polymarket"):
+                return []
+            return [
+                config.get("host") or DEFAULT_CLOB_HOST,
+                DATA_API_BASE_URL,
+                GAMMA_API_BASE_URL,
+            ]
+    except Exception as e:  # pylint: disable=broad-except
+        raise PrestartCheckError(f"cannot read {service_yaml}: {e!r}") from e
+    return []
 
 
-def _is_issue(issue: t.Any) -> bool:
-    return isinstance(issue, dict) and all(
-        isinstance(issue.get(key), str) for key in ("code", "title", "description")
-    )
+def _is_reachable(url: str, ca_bundle: t.Union[str, bool]) -> bool:
+    """Whether a host answers at all; any HTTP status counts as an answer."""
+    try:
+        requests.head(
+            url,
+            timeout=POLYMARKET_PROBE_TIMEOUT,
+            allow_redirects=False,
+            verify=ca_bundle,
+        )
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Polymarket host {url} did not answer: {e!r}")
+        return False
+    return True
 
 
 def run_prestart_check(service: Service) -> PrestartCheckResult:
-    """Run the agent runner's ``prestart-check`` command for a service.
+    """Check that the hosts a Polymarket service calls answer; launches nothing.
 
     Never raises: anything that keeps the check from completing is an ``error``.
     """
     try:
-        binary = get_agent_runner_path(service_dir=service.path)
-        help_result = agent_runner_help(
-            binary=binary, timeout=BaseDeploymentRunner.PASSWORD_STDIN_PROBE_TIMEOUT
-        )
-        help_output = help_result.stdout.decode(errors="replace")
-        if PRESTART_CHECK_COMMAND not in help_output:
-            # A crashing --help says nothing about whether the command exists.
-            if help_result.returncode != 0:
-                raise PrestartCheckError(
-                    f"--help exited with code {help_result.returncode}: "
-                    f"{help_output[:200]!r}"
-                )
-            logger.info(f"Agent runner {binary} has no {PRESTART_CHECK_COMMAND}")
+        hosts = polymarket_hosts(service)
+        if not hosts:
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
-        process = subprocess.run(  # nosec
-            [
-                binary,
-                PRESTART_CHECK_COMMAND,
-                "--service-dir",
-                str(service.package_absolute_path),
-            ],
-            cwd=service.path,
-            env=_service_env(service),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=PRESTART_CHECK_TIMEOUT,
-            check=False,
-            creationflags=no_window_creationflags(),
-        )
+        # The CA bundle the agent itself would use (deployment_runner._child_env).
+        env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
+        ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
+        with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
+            reachable = list(
+                executor.map(lambda url: _is_reachable(url, ca_bundle), hosts)
+            )
     except Exception as e:  # pylint: disable=broad-except
         logger.error(
-            f"Prestart check of {service.service_config_id} could not run: {e!r}"
+            f"Prestart check of {service.service_config_id} could not complete: {e!r}"
         )
         return _result(PrestartCheckStatus.ERROR)
-    try:
-        result = _parse_output(process.returncode, process.stdout)
-    except PrestartCheckError as e:
-        stderr = process.stderr.decode(errors="replace")[-1000:]
-        logger.error(
-            f"Prestart check of {service.service_config_id} {e}; stderr: {stderr}"
-        )
-        return _result(PrestartCheckStatus.ERROR)
+    result = (
+        _result(PrestartCheckStatus.PASSED)
+        if all(reachable)
+        else _result(PrestartCheckStatus.FAILED, [POLYMARKET_UNREACHABLE])
+    )
     logger.info(
         f"Prestart check of {service.service_config_id}: {result['status'].value}"
     )

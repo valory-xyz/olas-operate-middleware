@@ -45,7 +45,6 @@ from operate.services.deployment_runner import (
     agent_runner_help,
 )
 from operate.services.manage import ServiceManager
-from operate.services.prestart_check import run_prestart_check
 from operate.services.service import (
     Deployment,
     HostDeploymentGenerator,
@@ -397,35 +396,6 @@ def test_agent_help_never_inherits_account_password_variables(
         agent_runner_help(str(tmp_path / "missing_runner"), timeout=1)
 
     _assert_no_account_password(run.call_args.kwargs["env"])
-
-
-def test_prestart_check_never_inherits_account_password_variables(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The prestart check runs without the account password variables."""
-    _set_account_password_variables(monkeypatch)
-    service = MagicMock(path=tmp_path, agent_release={"is_aea": False})
-    service.env_variables_as_environment.return_value = {"SERVICE_VAR": "1"}
-
-    with (
-        patch(
-            "operate.services.prestart_check.get_agent_runner_path",
-            return_value="/fake/runner",
-        ),
-        patch(
-            "operate.services.prestart_check.agent_runner_help",
-            return_value=MagicMock(returncode=0, stdout=b"prestart-check"),
-        ),
-        patch(
-            "operate.services.prestart_check.subprocess.run",
-            return_value=MagicMock(returncode=0, stdout=b"{}", stderr=b""),
-        ) as run,
-    ):
-        run_prestart_check(service)
-
-    env = run.call_args.kwargs["env"]
-    _assert_no_account_password(env)
-    assert env["SERVICE_VAR"] == "1"
 
 
 def test_host_build_never_inherits_account_password_variables(

@@ -19,10 +19,10 @@
 
 """Tests for operate/services/prestart_check.py."""
 
-import json
-import subprocess  # nosec
+import threading
+import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -31,31 +31,55 @@ import requests
 from operate.constants import AGENT_RELEASE_ENV_VAR
 from operate.operate_types import PrestartCheckStatus
 from operate.services.prestart_check import (
-    PRESTART_CHECK_TIMEOUT,
+    DATA_API_BASE_URL,
+    DEFAULT_CLOB_HOST,
+    GAMMA_API_BASE_URL,
+    POLYMARKET_PROBE_TIMEOUT,
+    POLYMARKET_UNREACHABLE,
+    polymarket_hosts,
     run_prestart_check,
 )
 from operate.services.service import Service
 
-BINARY = "/services/sc-1/agent_runner_bin"
-HELP_WITH_CHECK = b"Commands:\n  prestart-check  Check that this machine can run...\n"
-HELP_WITHOUT_CHECK = b"Commands:\n  run  Run the agent.\n"
-ISSUE = {
-    "code": "polymarket_unreachable",
-    "title": "Can't reach Polymarket",
-    "description": "Polystrat can't connect to Polymarket.",
-}
 MODULE = "operate.services.prestart_check"
+SERVICE_HEADER = "name: trader\nauthor: valory\nversion: 0.1.0\n"
+LEDGER_OVERRIDE = """public_id: valory/ledger:0.19.0
+type: connection
+config:
+  ledger_apis:
+    polygon:
+      address: ${POLYGON_LEDGER_RPC:str:http://localhost:8545}
+"""
+POLYMARKET_OVERRIDE = """public_id: valory/polymarket_client:0.1.0
+type: connection
+config:
+  host: ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
+  is_running_on_polymarket: ${IS_RUNNING_ON_POLYMARKET:bool:true}
+  chain_id: ${POLYMARKET_CHAIN_ID:int:}
+"""
+POLYMARKET_HOSTS = [DEFAULT_CLOB_HOST, DATA_API_BASE_URL, GAMMA_API_BASE_URL]
+PASSED = {"status": PrestartCheckStatus.PASSED, "issues": []}
+FAILED = {"status": PrestartCheckStatus.FAILED, "issues": [POLYMARKET_UNREACHABLE]}
+NOT_SUPPORTED = {"status": PrestartCheckStatus.NOT_SUPPORTED, "issues": []}
+ERROR = {"status": PrestartCheckStatus.ERROR, "issues": []}
 
 
-def _service(tmp_path: Path, is_aea: bool = False) -> MagicMock:
+def _service(
+    tmp_path: Path,
+    overrides: Optional[List[str]] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> MagicMock:
+    package = tmp_path / "trader"
+    package.mkdir(parents=True, exist_ok=True)
+    pages = [SERVICE_HEADER, *(overrides if overrides is not None else [])]
+    (package / "service.yaml").write_text("---\n".join(pages), encoding="utf-8")
     service = MagicMock()
     service.service_config_id = "sc-1"
     service.path = tmp_path
-    service.package_absolute_path = tmp_path / "polymarket_trader"
-    service.agent_release = {"is_aea": is_aea}
+    service.package_absolute_path = package
+    service.agent_release = {"is_aea": True}
     service.env_variables = {
-        "IS_RUNNING_ON_POLYMARKET": {"value": "true"},
-        "POLYMARKET_CLOB_HOST": {"value": "https://clob.example"},
+        name: {"value": value} for name, value in (env or {}).items()
     }
     service.env_variables_as_environment = lambda: Service.env_variables_as_environment(
         service
@@ -63,93 +87,145 @@ def _service(tmp_path: Path, is_aea: bool = False) -> MagicMock:
     return service
 
 
-def _completed(returncode: int, stdout: Any, stderr: bytes = b"") -> MagicMock:
-    if not isinstance(stdout, bytes):
-        stdout = json.dumps(stdout).encode()
-    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
+def _polystrat(tmp_path: Path, env: Optional[Dict[str, str]] = None) -> MagicMock:
+    return _service(tmp_path, [LEDGER_OVERRIDE, POLYMARKET_OVERRIDE], env)
 
 
-@pytest.fixture(name="runner")
-def fixture_runner() -> Iterator[MagicMock]:
-    """Patch the binary download, its --help and the check subprocess."""
-    with (
-        patch(f"{MODULE}.get_agent_runner_path", return_value=BINARY),
-        patch(
-            f"{MODULE}.agent_runner_help",
-            return_value=MagicMock(returncode=0, stdout=HELP_WITH_CHECK),
-        ),
-        patch(f"{MODULE}.subprocess.run") as run,
-    ):
-        yield run
+@pytest.fixture(name="head")
+def fixture_head() -> Iterator[MagicMock]:
+    """Patch the HEAD probe; every host answers unless a test says otherwise."""
+    with patch(f"{MODULE}.requests.head", return_value=MagicMock()) as head:
+        yield head
 
 
-def _check(
-    tmp_path: Path, runner: MagicMock, output: Optional[MagicMock] = None
-) -> Any:
-    if output is not None:
-        runner.return_value = output
-    return run_prestart_check(_service(tmp_path))
+def _probed(head: MagicMock) -> List[str]:
+    return sorted(call.args[0] for call in head.call_args_list)
+
+
+class TestPolymarketHosts:
+    """Tests for polymarket_hosts."""
+
+    def test_polymarket_service_hosts(self, tmp_path: Path) -> None:
+        """A Polymarket service calls the CLOB, data and gamma hosts."""
+        assert polymarket_hosts(_polystrat(tmp_path)) == POLYMARKET_HOSTS
+
+    def test_service_without_override_has_none(self, tmp_path: Path) -> None:
+        """A service with no Polymarket connection override calls no Polymarket host."""
+        assert polymarket_hosts(_service(tmp_path, [LEDGER_OVERRIDE])) == []
+
+    def test_release_tag_reaches_the_env(self, tmp_path: Path) -> None:
+        """The env the hosts are read with is the agent's, release tag included."""
+        override = POLYMARKET_OVERRIDE.replace(
+            "${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}",
+            "${AGENT_RELEASE_VERSION:str:none}",
+        )
+        service = _service(tmp_path, [override])
+        service.agent_release = {"is_aea": True, "repository": {"version": "v0.44.0"}}
+        with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
+            assert polymarket_hosts(service)[0] == "v0.44.0"
 
 
 class TestRunPrestartCheck:
     """Tests for run_prestart_check."""
 
-    def test_passed(self, tmp_path: Path, runner: MagicMock) -> None:
-        """Exit 0 with a passed result passes, with no issues."""
-        result = _check(
-            tmp_path, runner, _completed(0, {"status": "passed", "issues": []})
+    def test_prestart_check_non_polymarket_not_supported_without_runner(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """Omenstrat has no Polymarket override: not_supported, nothing probed."""
+        result = run_prestart_check(_service(tmp_path, [LEDGER_OVERRIDE]))
+        assert result == NOT_SUPPORTED
+        head.assert_not_called()
+
+    def test_prestart_check_polymarket_flag_false(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """A Polymarket override turned off by the service env is not_supported."""
+        service = _polystrat(tmp_path, {"IS_RUNNING_ON_POLYMARKET": "false"})
+        assert run_prestart_check(service) == NOT_SUPPORTED
+        head.assert_not_called()
+
+    @pytest.mark.parametrize("status_code", [200, 301, 403, 404, 500])
+    def test_prestart_check_all_hosts_answer_passes(
+        self, tmp_path: Path, head: MagicMock, status_code: int
+    ) -> None:
+        """Any HTTP answer from every host passes, redirects not followed."""
+        head.return_value = MagicMock(status_code=status_code)
+        assert run_prestart_check(_polystrat(tmp_path)) == PASSED
+        assert _probed(head) == sorted(POLYMARKET_HOSTS)
+        for call in head.call_args_list:
+            assert call.kwargs["timeout"] == POLYMARKET_PROBE_TIMEOUT == 10
+            assert call.kwargs["allow_redirects"] is False
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            requests.Timeout("timed out"),
+            requests.ConnectionError("connection refused"),
+            requests.exceptions.SSLError("bad certificate"),
+        ],
+    )
+    @pytest.mark.parametrize("down", POLYMARKET_HOSTS)
+    def test_prestart_check_one_host_unreachable_fails(
+        self, tmp_path: Path, head: MagicMock, down: str, error: Exception
+    ) -> None:
+        """One host that does not answer fails the check with exactly POLYMARKET_UNREACHABLE."""
+
+        def _head(url: str, **_: Any) -> MagicMock:
+            if url == down:
+                raise error
+            return MagicMock(status_code=200)
+
+        head.side_effect = _head
+        assert run_prestart_check(_polystrat(tmp_path)) == FAILED
+
+    def test_unreachable_copy_is_the_contract(self) -> None:
+        """The issue text is trader's, unchanged."""
+        assert POLYMARKET_UNREACHABLE == {
+            "code": "polymarket_unreachable",
+            "title": "Can't reach Polymarket",
+            "description": (
+                "Polystrat can't connect to Polymarket's trading service from this "
+                "network, so it can't place bets. Start the agent again once "
+                "Polymarket is reachable from this network."
+            ),
+        }
+
+    def test_prestart_check_uses_configured_clob_host(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """A CLOB host set in the service env is probed instead of the default."""
+        service = _polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": "https://clob.example"})
+        run_prestart_check(service)
+        assert _probed(head) == sorted(
+            ["https://clob.example", DATA_API_BASE_URL, GAMMA_API_BASE_URL]
         )
-        assert result == {"status": PrestartCheckStatus.PASSED, "issues": []}
 
-    def test_runs_the_command_like_the_agent_start(
-        self, tmp_path: Path, runner: MagicMock
+    def test_empty_clob_host_falls_back_to_default(
+        self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """The check runs on the service package, with the service env and a timeout."""
-        _check(tmp_path, runner, _completed(0, {"status": "passed", "issues": []}))
-        args = runner.call_args.args[0]
-        kwargs = runner.call_args.kwargs
-        assert args == [
-            BINARY,
-            "prestart-check",
-            "--service-dir",
-            str(tmp_path / "polymarket_trader"),
-        ]
-        assert kwargs["timeout"] == PRESTART_CHECK_TIMEOUT == 120
-        assert kwargs["env"]["POLYMARKET_CLOB_HOST"] == "https://clob.example"
-        assert kwargs["env"]["IS_RUNNING_ON_POLYMARKET"] == "true"
-        assert kwargs["stdin"] is subprocess.DEVNULL
-        assert kwargs["cwd"] == tmp_path
+        """An empty CLOB host, as Pearl sends before it computes one, probes the default."""
+        run_prestart_check(_polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": ""}))
+        assert _probed(head) == sorted(POLYMARKET_HOSTS)
 
-    def test_release_tag_reaches_the_check(
-        self, tmp_path: Path, runner: MagicMock
+    def test_prestart_check_probes_in_parallel(
+        self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """The check sees the service's release tag, as the build does, over an inherited value."""
-        runner.return_value = _completed(0, {"status": "passed", "issues": []})
-        service = _service(tmp_path)
-        service.agent_release = {"is_aea": False, "repository": {"version": "v0.43.1"}}
+        """All hosts are in flight at once, so the check takes one probe's time."""
+        barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=5)
 
-        with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
-            run_prestart_check(service)
+        def _head(*_: Any, **__: Any) -> MagicMock:
+            barrier.wait()  # breaks, and the host fails, unless all three wait together
+            return MagicMock(status_code=200)
 
-        assert runner.call_args.kwargs["env"][AGENT_RELEASE_ENV_VAR] == "v0.43.1"
+        head.side_effect = _head
+        started = time.monotonic()
+        assert run_prestart_check(_polystrat(tmp_path)) == PASSED
+        assert time.monotonic() - started < 5
 
-    def test_no_release_tag_without_a_version(
-        self, tmp_path: Path, runner: MagicMock
+    def test_probes_use_the_runtime_ca_bundle(
+        self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """Without a release version, neither an inherited value nor a same-named service variable reaches the check."""
-        runner.return_value = _completed(0, {"status": "passed", "issues": []})
-        service = _service(tmp_path)
-        service.env_variables[AGENT_RELEASE_ENV_VAR] = {"value": "user-value"}
-
-        with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
-            run_prestart_check(service)
-
-        assert AGENT_RELEASE_ENV_VAR not in runner.call_args.kwargs["env"]
-
-    def test_runtime_ca_bundle_reaches_the_check(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
-        """The check gets the CA bundle the agent gets at start."""
+        """The probes verify TLS with the CA bundle the agent gets at start."""
         with (
             patch(
                 "operate.services.deployment_runner.get_runtime_ca_bundle_env",
@@ -160,93 +236,51 @@ class TestRunPrestartCheck:
                 return_value=False,
             ),
         ):
-            _check(tmp_path, runner, _completed(0, {"status": "passed", "issues": []}))
-        assert runner.call_args.kwargs["env"]["REQUESTS_CA_BUNDLE"] == "/bundle.pem"
-
-    def test_failed_returns_the_agent_issues(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
-        """Exit 1 with a failed result passes the agent's issues on as written."""
-        result = _check(
-            tmp_path,
-            runner,
-            _completed(1, {"status": "failed", "issues": [{**ISSUE, "extra": 1}]}),
-        )
-        assert result == {"status": PrestartCheckStatus.FAILED, "issues": [ISSUE]}
-
-    def test_aea_service_runs_the_check(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
-        """An is_aea service, like Polystrat, is checked by its agent runner too."""
-        runner.return_value = _completed(1, {"status": "failed", "issues": [ISSUE]})
-        result = run_prestart_check(_service(tmp_path, is_aea=True))
-        assert result == {"status": PrestartCheckStatus.FAILED, "issues": [ISSUE]}
-        assert runner.call_args.args[0][:2] == [BINARY, "prestart-check"]
-
-    def test_runner_without_the_command_is_not_supported(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
-        """An agent release whose --help does not list the command allows the start."""
-        with patch(
-            f"{MODULE}.agent_runner_help",
-            return_value=MagicMock(returncode=0, stdout=HELP_WITHOUT_CHECK),
-        ):
-            result = _check(tmp_path, runner)
-        assert result == {"status": PrestartCheckStatus.NOT_SUPPORTED, "issues": []}
-        runner.assert_not_called()
-
-    def test_crashing_help_is_an_error(self, tmp_path: Path, runner: MagicMock) -> None:
-        """A --help that crashes is a broken runner, not one without the command."""
-        with patch(
-            f"{MODULE}.agent_runner_help",
-            return_value=MagicMock(returncode=1, stdout=b"Segmentation fault"),
-        ):
-            result = _check(tmp_path, runner)
-        assert result == {"status": PrestartCheckStatus.ERROR, "issues": []}
-        runner.assert_not_called()
+            run_prestart_check(_polystrat(tmp_path))
+        assert {call.kwargs["verify"] for call in head.call_args_list} == {
+            "/bundle.pem"
+        }
 
     @pytest.mark.parametrize(
-        ("patched", "error"),
-        [
-            ("get_agent_runner_path", requests.ConnectionError("offline")),
-            ("agent_runner_help", subprocess.TimeoutExpired("--help", 60)),
-            ("agent_runner_help", OSError("exec format error")),
-        ],
+        "content",
+        [None, "name: [unclosed\n", "just a string\n---\n- not a mapping\n"],
+        ids=["missing", "unparsable", "malformed-override"],
     )
-    def test_runner_unavailable_is_an_error(
-        self, tmp_path: Path, runner: MagicMock, patched: str, error: Exception
+    def test_prestart_check_unreadable_config_is_error(
+        self, tmp_path: Path, head: MagicMock, content: Optional[str]
     ) -> None:
-        """A binary that cannot be fetched or asked is an error, not a pass."""
-        with patch(f"{MODULE}.{patched}", side_effect=error):
-            result = _check(tmp_path, runner)
-        assert result == {"status": PrestartCheckStatus.ERROR, "issues": []}
-        runner.assert_not_called()
+        """A service.yaml that is missing or can't be parsed is an error, cause logged."""
+        service = _polystrat(tmp_path)
+        service_yaml = service.package_absolute_path / "service.yaml"
+        if content is None:
+            service_yaml.unlink()
+        else:
+            service_yaml.write_text(content, encoding="utf-8")
+        with patch(f"{MODULE}.logger") as logger:
+            assert run_prestart_check(service) == ERROR
+        head.assert_not_called()
+        assert "service.yaml" in logger.error.call_args.args[0]
 
-    def test_timeout_is_an_error(self, tmp_path: Path, runner: MagicMock) -> None:
-        """A check that does not finish in time is an error."""
-        runner.side_effect = subprocess.TimeoutExpired("prestart-check", 120)
-        result = _check(tmp_path, runner)
-        assert result == {"status": PrestartCheckStatus.ERROR, "issues": []}
+    def test_prestart_check_never_raises(self, tmp_path: Path, head: MagicMock) -> None:
+        """An unexpected exception is an error, never raised to the route."""
+        head.side_effect = RuntimeError("boom")
+        assert run_prestart_check(_polystrat(tmp_path)) == ERROR
 
-    @pytest.mark.parametrize(
-        ("returncode", "stdout"),
-        [
-            (2, b""),
-            (-9, b""),
-            (0, b"not json"),
-            (0, b""),
-            (0, ["passed"]),
-            (0, {"status": "failed", "issues": [ISSUE]}),
-            (1, {"status": "passed", "issues": []}),
-            (0, {"status": "passed"}),
-            (1, {"status": "failed", "issues": []}),
-            (1, {"status": "failed", "issues": [{"code": "c", "title": "t"}]}),
-            (1, {"status": "failed", "issues": ["polymarket_unreachable"]}),
-        ],
-    )
-    def test_output_off_contract_is_an_error(
-        self, tmp_path: Path, runner: MagicMock, returncode: int, stdout: Any
+    def test_prestart_check_launches_no_runner(
+        self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """An exit code or output outside the contract is an error, never a pass."""
-        result = _check(tmp_path, runner, _completed(returncode, stdout, b"trace"))
-        assert result == {"status": PrestartCheckStatus.ERROR, "issues": []}
+        """Neither the runner download nor any subprocess is touched, whatever the service."""
+        with (
+            patch(
+                "operate.services.agent_assets.get_agent_runner_path"
+            ) as runner_path,
+            patch(f"{MODULE}.get_agent_runner_path", create=True) as imported_path,
+            patch("subprocess.run") as run,
+            patch("subprocess.Popen") as popen,
+        ):
+            run_prestart_check(_polystrat(tmp_path))
+            run_prestart_check(_service(tmp_path / "omen", [LEDGER_OVERRIDE]))
+        runner_path.assert_not_called()
+        imported_path.assert_not_called()
+        run.assert_not_called()
+        popen.assert_not_called()
