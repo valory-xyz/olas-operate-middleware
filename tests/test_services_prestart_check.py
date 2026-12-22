@@ -60,7 +60,7 @@ deployment:
       0:
         8716: 8716
 """
-# The block as the agent's package declares it (proposal on PR #537).
+# The block as the agent's package declares it.
 PRESTART_CHECK_BLOCK = """  prestart_check:
     hosts:
       - ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
@@ -194,7 +194,11 @@ class TestDeclaredPrestartCheck:
             "  prestart_check:\n    hosts: https://a\n    issue: {code: c, title: t, description: d}\n",
             "  prestart_check:\n    hosts: ['']\n    issue: {code: c, title: t, description: d}\n",
             "  prestart_check:\n    hosts: [https://a]\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {title: t, description: d}\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, description: d}\n",
             "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, title: t}\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {code: 1, title: t, description: d}\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, title: '', description: d}\n",
             "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, title: t, description: 1}\n",
             "  prestart_check:\n    hosts: ['${NO_DEFAULT_HOST:str}']\n    issue: {code: c, title: t, description: d}\n",
         ],
@@ -205,8 +209,12 @@ class TestDeclaredPrestartCheck:
             "hosts-not-a-list",
             "empty-host",
             "no-issue",
-            "issue-missing-field",
-            "issue-field-not-text",
+            "issue-missing-code",
+            "issue-missing-title",
+            "issue-missing-description",
+            "issue-code-not-text",
+            "issue-title-empty",
+            "issue-description-not-text",
             "unresolvable-host",
         ],
     )

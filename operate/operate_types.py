@@ -205,6 +205,13 @@ class PrestartCheckStatus(str, enum.Enum):
     ERROR = "error"
 
 
+class DeclaredPrestartCheck(TypedDict):
+    """What a service's package asks Pearl to check before a start, under ``deployment.prestart_check``."""
+
+    hosts: t.List[str]
+    issue: AgentIssue  # shown to the user when any host does not answer
+
+
 class PrestartCheckResult(TypedDict):
     """Result of an agent's prestart check; ``issues`` is empty unless it failed."""
 

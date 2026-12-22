@@ -805,7 +805,6 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         if self._is_aea:
             # aea's CLI only accepts the key secret as an argument
             return [binary, "-s", "run", "--password", key_secret], False
-        # Every non-AEA runner Pearl can start takes the key secret on stdin.
         return [binary, PASSWORD_STDIN_ARG], True
 
     def _write_key_secret_to_stdin(

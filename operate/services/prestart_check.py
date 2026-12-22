@@ -28,7 +28,12 @@ from aea.helpers.env_vars import apply_env_variables
 from aea.helpers.logging import setup_logger
 
 from operate.exceptions import PackageServiceConfigError
-from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
+from operate.operate_types import (
+    AgentIssue,
+    DeclaredPrestartCheck,
+    PrestartCheckResult,
+    PrestartCheckStatus,
+)
 from operate.services.deployment_runner import inject_runtime_ca_bundle
 from operate.services.service import Service, agent_environment
 from operate.services.service_env import service_yaml_documents
@@ -44,13 +49,6 @@ logger = setup_logger(name="operate.prestart_check")
 
 class PrestartCheckError(Exception):
     """The prestart check could not complete."""
-
-
-class DeclaredPrestartCheck(t.TypedDict):
-    """What a service's package asks Pearl to check before a start."""
-
-    hosts: t.List[str]
-    issue: AgentIssue  # shown to the user when any host does not answer
 
 
 def _result(
@@ -90,7 +88,7 @@ def declared_prestart_check(service: Service) -> t.Optional[DeclaredPrestartChec
     }
     try:
         hosts = apply_env_variables(block.get("hosts"), env)
-    except Exception as e:  # pylint: disable=broad-except
+    except ValueError as e:  # a placeholder with no value and no default
         raise PrestartCheckError(f"cannot resolve the declared hosts: {e!r}") from e
     issue = block.get("issue")
     if not (
