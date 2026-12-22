@@ -35,6 +35,7 @@ from operate.services.service import (
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
     Service,
+    changes_package_source,
 )
 
 from tests.conftest import TestOperateSevice
@@ -1209,3 +1210,38 @@ class TestServiceAchievementsNotifications:
 
         # Verify empty agent achievements (no file found)
         assert agent_achievements == {}
+
+
+class TestAgentReleasePasswordStdin:
+    """The template's `agent_release.password_stdin` is kept as sent."""
+
+    RELEASE = {
+        "is_aea": False,
+        "repository": {"owner": "valory-xyz", "name": "connect", "version": "v0.1.30"},
+        "password_stdin": True,
+    }
+
+    def test_agent_release_password_stdin_round_trips(self, tmp_path: Path) -> None:
+        """Stored, loaded and returned by the service API unchanged."""
+        service_dir = tmp_path / str(DEFAULT_CONFIG_KWARGS["service_config_id"])
+        service_dir.mkdir()
+        (service_dir / "config.json").write_text(
+            json.dumps(
+                get_config_json_data_v9(
+                    **{**DEFAULT_CONFIG_KWARGS, "agent_release": self.RELEASE}
+                )
+            ),
+            encoding="utf-8",
+        )
+        service = Service.load(service_dir)
+        service.store()
+
+        assert Service.load(service_dir).json["agent_release"] == self.RELEASE
+
+    def test_password_stdin_alone_is_not_a_package_source_change(self) -> None:
+        """An update that only adds `password_stdin` needs no release check or download."""
+        without = {k: v for k, v in self.RELEASE.items() if k != "password_stdin"}
+        service = Mock(hash="bafy", agent_release=without)
+        assert not changes_package_source(
+            service, {"hash": "bafy", "agent_release": self.RELEASE}
+        )

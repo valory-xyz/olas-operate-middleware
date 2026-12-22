@@ -2857,10 +2857,14 @@ class ServiceManager:
         )
         if build_only:
             return deployment
+        password_stdin = service.agent_release.get("password_stdin")
         deployment.start(
             key_secret=key_secret,
             use_docker=use_docker,
             is_aea=service.agent_release["is_aea"],
+            password_stdin=(
+                password_stdin if isinstance(password_stdin, bool) else None
+            ),
         )
         return deployment
 

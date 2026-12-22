@@ -181,11 +181,15 @@ class AgentReleaseRepo(TypedDict):
     version: str
 
 
-class AgentRelease(TypedDict):
-    """Agent release template."""
-
+class _AgentReleaseRequired(TypedDict):
     is_aea: bool
     repository: AgentReleaseRepo
+
+
+class AgentRelease(_AgentReleaseRequired, total=False):
+    """Agent release template; ``password_stdin`` is declared for non-AEA runners only."""
+
+    password_stdin: bool
 
 
 class AgentIssue(TypedDict):

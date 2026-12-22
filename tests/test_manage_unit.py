@@ -2832,8 +2832,28 @@ class TestDeployServiceLocally:
             key_secret=key_secret,
             use_docker=True,
             is_aea=True,
+            password_stdin=None,
         )
         assert result == mock_deployment
+
+    @pytest.mark.parametrize(
+        ("declared", "passed"),
+        [(True, True), (False, False), ("yes", None), (None, None)],
+    )
+    def test_start_gets_the_declared_password_stdin(
+        self, tmp_path: Path, declared: t.Any, passed: t.Optional[bool]
+    ) -> None:
+        """The release's boolean `password_stdin` reaches the start; anything else is undeclared."""
+        manager = _make_manager(tmp_path)
+        mock_service = _make_mock_service()
+        mock_service.agent_release = {"is_aea": False, "password_stdin": declared}
+        manager.wallet_manager.password = "pw"  # nosec B105
+
+        with patch.object(manager, "load", return_value=mock_service):
+            manager.deploy_service_locally(service_config_id="sc-1")
+
+        start = mock_service.deployment.start
+        assert start.call_args.kwargs["password_stdin"] is passed
 
     def test_build_only_skips_start(self, tmp_path: Path) -> None:
         """When build_only=True, start is not called."""

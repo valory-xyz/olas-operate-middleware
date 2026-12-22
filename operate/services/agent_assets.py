@@ -341,6 +341,11 @@ class AgentAssetManager:
         """Get the path of the .sha256 sidecar recording an asset's verified hash."""
         return asset_path.parent / (asset_path.name + ".sha256")
 
+    @staticmethod
+    def capabilities_path(asset_path: Path) -> Path:
+        """Get the path of the file recording what a probe of the asset found."""
+        return asset_path.parent / (asset_path.name + ".capabilities.json")
+
     @classmethod
     def get_asset_sha256(cls, asset_path: Path) -> str:
         """Get an asset's sha256 from its verified sidecar, else by hashing the file."""

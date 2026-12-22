@@ -427,9 +427,14 @@ class TestModuleLevelFunctions:
         import operate.services.deployment_runner as dr
 
         with patch.object(dr.deployment_manager, "run_deployment") as mock_run:
-            run_host_deployment(build_dir=tmp_path, key_secret="pass")  # nosec B106
+            run_host_deployment(
+                build_dir=tmp_path, key_secret="pass", password_stdin=True  # nosec B106
+            )
         mock_run.assert_called_once_with(
-            build_dir=tmp_path, key_secret="pass", is_aea=True  # nosec B106
+            build_dir=tmp_path,
+            key_secret="pass",  # nosec B106
+            is_aea=True,
+            password_stdin=True,
         )
 
     def test_stop_host_deployment_delegates_to_manager(self, tmp_path: Path) -> None:

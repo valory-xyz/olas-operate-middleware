@@ -778,11 +778,14 @@ class TestDeploymentStart:
         depl = _make_deployment(tmp_path, DeploymentStatus.BUILT)
 
         with patch("operate.services.service.run_host_deployment") as mock_run:
-            depl.start(key_secret="mypassword", use_docker=False)  # nosec B106
+            depl.start(
+                key_secret="mypassword", use_docker=False, password_stdin=True  # nosec B106
+            )
 
         mock_run.assert_called_once()
         call_kwargs = mock_run.call_args
         assert call_kwargs.kwargs["key_secret"] == "mypassword"
+        assert call_kwargs.kwargs["password_stdin"] is True
         assert depl.status == DeploymentStatus.DEPLOYED
 
     def test_start_exception_resets_status_to_built(self, tmp_path: Path) -> None:
