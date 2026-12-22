@@ -26,17 +26,15 @@ import subprocess  # nosec B404
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import psutil
 import pytest
 
 from operate import constants
-from operate.redaction import redact
 from operate.services.agent_assets import AgentAssetManager
 from operate.services.deployment_runner import (
-    AgentRunnerProbeError,
     BaseDeploymentRunner,
     DeploymentManager,
     HostPythonHostDeploymentRunner,
@@ -44,7 +42,6 @@ from operate.services.deployment_runner import (
     PortInUseError,
     PyInstallerHostDeploymentRunnerLinux,
     PyInstallerHostDeploymentRunnerMac,
-    PyInstallerHostDeploymentRunnerWindows,
     _is_alive,
     _kill_process,
     get_port_listener_pids,
@@ -1685,470 +1682,39 @@ class TestResolveAgentStartArgs:
     """Tests for _resolve_agent_start_args."""
 
     def test_is_aea_true_includes_run_args(self, tmp_path: Path) -> None:
-        """The aea path keeps '-s run --password' argv and never probes."""
+        """The aea path keeps '-s run --password' argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=True)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin"
-        ) as mock_probe:
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
-        mock_probe.assert_not_called()
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret="pw"  # nosec B106
+        )
         assert args == ["/fake/agent_runner", "-s", "run", "--password", "pw"]
         assert use_stdin is False
 
-    def test_is_aea_false_legacy_binary_keeps_argv(self, tmp_path: Path) -> None:
-        """A legacy binary without stdin support keeps the argv password."""
+    def test_non_aea_takes_the_key_secret_on_stdin(self, tmp_path: Path) -> None:
+        """A non-AEA runner gets --password-stdin and no key secret on argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=False
-        ) as mock_probe:
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
-        mock_probe.assert_called_once_with(binary="/fake/agent_runner")
-        assert args == ["/fake/agent_runner", "--password", "pw"]
-        assert use_stdin is False
-
-    def test_is_aea_false_with_stdin_support_omits_key_secret(
-        self, tmp_path: Path
-    ) -> None:
-        """A stdin-capable binary gets --password-stdin and no key secret on argv."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=True
-        ):
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret="pw"  # nosec B106
+        )
         assert args == ["/fake/agent_runner", PASSWORD_STDIN_ARG]
         assert use_stdin is True
         assert "pw" not in args  # nosec B105
 
-    def test_key_secret_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
-        """A key secret equal to the flag string never enables stdin mode."""
+    def test_non_aea_launches_nothing_to_decide(self, tmp_path: Path) -> None:
+        """No --help or other launch of the runner precedes the start."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=False
-        ):
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret=PASSWORD_STDIN_ARG  # nosec B106
-            )
-        assert args == ["/fake/agent_runner", "--password", PASSWORD_STDIN_ARG]
-        assert use_stdin is False
-
-
-# ---------------------------------------------------------------------------
-# _agent_runner_supports_password_stdin tests
-# ---------------------------------------------------------------------------
-
-
-class TestPasswordStdinProbe:
-    """Tests for _agent_runner_supports_password_stdin."""
-
-    def test_supported_when_help_mentions_flag(self, tmp_path: Path) -> None:
-        """Probe returns True when --help output advertises --password-stdin."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=f"Usage: agent [OPTIONS]\n  {PASSWORD_STDIN_ARG}  read pw\n".encode(),
-        )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ) as mock_run:
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is True
-            )
-        assert mock_run.call_args.args[0] == ["/fake/agent_runner", "--help"]
-        # A dropped timeout would hang every agent start on a hung binary, and
-        # an inherited stdin handle breaks the probe on console-less Windows.
-        assert (
-            mock_run.call_args.kwargs["timeout"]
-            == BaseDeploymentRunner.PASSWORD_STDIN_PROBE_TIMEOUT
-        )
-        assert mock_run.call_args.kwargs["stdin"] is subprocess.DEVNULL
-
-    def test_supported_despite_non_utf8_bytes_in_help(self, tmp_path: Path) -> None:
-        """Non-UTF-8 bytes in --help output do not break flag detection."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=b"\xff\xfe garbage \xff " + PASSWORD_STDIN_ARG.encode() + b"\n",
-        )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is True
-            )
-
-    def test_unsupported_when_help_lacks_flag(self, tmp_path: Path) -> None:
-        """Probe returns False when --help output has no --password-stdin."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=b"Usage: agent [OPTIONS]\n  --password TEXT\n",
-        )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is False
-            )
-
-    def test_crashing_binary_logs_warning_and_falls_back(self, tmp_path: Path) -> None:
-        """A --help that crashes is logged at WARNING, distinct from 'unsupported'."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=127,
-            stdout=b"error while loading shared libraries",
-        )
-        with (
-            patch(
-                "operate.services.deployment_runner.subprocess.run",
-                return_value=completed,
-            ),
-            patch.object(runner.logger, "warning") as mock_warning,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is False
-            )
-        crash_warnings = [
-            call for call in mock_warning.call_args_list if "127" in call.args[0]
-        ]
-        assert len(crash_warnings) == 1
-
-    @pytest.mark.parametrize(
-        "side_effect",
-        [
-            OSError("no such file"),
-            subprocess.TimeoutExpired(cmd="agent --help", timeout=15),
-        ],
-        ids=["oserror", "timeout"],
-    )
-    def test_probe_failure_raises(self, tmp_path: Path, side_effect: Exception) -> None:
-        """A probe that cannot launch or times out raises; the start must not guess argv."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            side_effect=side_effect,
-        ):
-            with pytest.raises(AgentRunnerProbeError):
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-
-    @pytest.mark.usefixtures("fresh_redaction_registry")
-    def test_probe_failure_keeps_its_error(self, tmp_path: Path) -> None:
-        """The error text does not follow `password:`, so redaction keeps it readable."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            side_effect=OSError("no such file"),
-        ):
-            with pytest.raises(AgentRunnerProbeError) as error:
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-        message = str(error.value)
-        assert "no such file" in message
-        assert redact(message) == message
-
-
-# ---------------------------------------------------------------------------
-# password_stdin declared by the release, and the stored probe result
-# ---------------------------------------------------------------------------
-
-
-class _Popen:
-    """Records what the agent process was started with."""
-
-    def __init__(self) -> None:
-        self.argv: List[str] = []
-        self.stdin = b""
-
-    def __call__(self, args: List[str], **_: Any) -> MagicMock:
-        self.argv = list(args)
-        process = MagicMock(pid=4242)
-        process.stdin.write.side_effect = self._write
-        return process
-
-    def _write(self, data: bytes) -> None:
-        self.stdin += data
-
-
-class TestDeclaredAndStoredPasswordStdin:
-    """The start of a non-AEA runner without a cold --help launch where it can."""
-
-    KEY_SECRET = "a1b2c3d4" * 8  # nosec B105
-
-    @staticmethod
-    def _binary(tmp_path: Path, sha256: str = "sha256:v1") -> Path:
-        binary = tmp_path / "agent_runner"
-        binary.write_bytes(b"binary")
-        (tmp_path / "agent_runner.sha256").write_text(
-            json.dumps({"release": "v1", "sha256": sha256})
-        )
-        return binary
-
-    @staticmethod
-    def _help(stdin_supported: bool = True) -> subprocess.CompletedProcess:
-        flag = f"  {PASSWORD_STDIN_ARG}\n" if stdin_supported else ""
-        return subprocess.CompletedProcess(
-            args=["agent_runner", "--help"],
-            returncode=0,
-            stdout=f"Usage: agent [OPTIONS]\n{flag}".encode(),
-        )
-
-    def _start(
-        self,
-        tmp_path: Path,
-        binary: Path,
-        password_stdin: Optional[bool] = None,
-        help_result: Any = None,
-        popen: Optional[_Popen] = None,
-    ) -> Tuple[_Popen, MagicMock]:
-        """Start the agent process of a fresh runner, as after a Pearl restart."""
-        work_dir = tmp_path / "service" / "deployment"
-        (work_dir / "agent").mkdir(parents=True, exist_ok=True)
-        (work_dir / "agent.json").write_text("{}", encoding="utf-8")
-        runner = HostPythonHostDeploymentRunner(
-            work_dir, is_aea=False, password_stdin=password_stdin
-        )
-        popen = popen or _Popen()
-        with (
-            patch(
-                "operate.services.deployment_runner.get_agent_runner_path",
-                return_value=binary,
-            ),
-            patch(
-                "operate.services.deployment_runner.subprocess.run",
-                side_effect=[help_result if help_result is not None else self._help()],
-            ) as run,
-            patch("operate.services.deployment_runner.subprocess.Popen", popen),
-            patch("operate.services.deployment_runner.write_pid_file"),
-            patch.object(runner, "_open_agent_runner_log_file"),
-        ):
-            runner._start_agent(key_secret=self.KEY_SECRET)
-        return popen, run
-
-    def test_start_password_stdin_declared_launches_no_help(
-        self, tmp_path: Path
-    ) -> None:
-        """Declared true: --password-stdin, the secret on stdin, no --help launch."""
-        popen, run = self._start(tmp_path, self._binary(tmp_path), password_stdin=True)
-        run.assert_not_called()
-        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        assert popen.stdin == f"{self.KEY_SECRET}\n".encode()
-        assert self.KEY_SECRET not in popen.argv
-
-    def test_start_password_stdin_false_uses_argv_without_probe(
-        self, tmp_path: Path
-    ) -> None:
-        """Declared false: argv password, as for a runner known to lack stdin, no --help."""
-        popen, run = self._start(tmp_path, self._binary(tmp_path), password_stdin=False)
-        run.assert_not_called()
-        assert popen.argv[1:] == ["--password", self.KEY_SECRET]
-
-    @pytest.mark.parametrize(
-        "error",
-        [
-            subprocess.TimeoutExpired(cmd="agent_runner --help", timeout=60),
-            OSError("exec format error"),
-        ],
-        ids=["timeout", "oserror"],
-    )
-    def test_start_probe_timeout_never_uses_argv(
-        self, tmp_path: Path, error: Exception
-    ) -> None:
-        """Field missing and the probe fails: the start raises, no process, nothing stored."""
-        binary = self._binary(tmp_path)
-        popen = _Popen()
-        with pytest.raises(AgentRunnerProbeError):
-            self._start(tmp_path, binary, help_result=error, popen=popen)
-        assert popen.argv == []
-        assert not AgentAssetManager.capabilities_path(binary).exists()
-
-    @pytest.mark.parametrize("stdin_supported", [True, False])
-    def test_start_probe_result_stored_and_reused(
-        self, tmp_path: Path, stdin_supported: bool
-    ) -> None:
-        """Field missing: one probe, stored with the sha256; the next start launches no --help."""
-        binary = self._binary(tmp_path)
-        _, run = self._start(tmp_path, binary, help_result=self._help(stdin_supported))
-        assert run.call_count == 1
-        stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
-        assert stored == {"sha256": "sha256:v1", "password_stdin": stdin_supported}
-
-        popen, run = self._start(tmp_path, binary, help_result=RuntimeError("probed"))
-        run.assert_not_called()
-        if stdin_supported:
-            assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        else:
-            assert popen.argv[1:] == ["--password", self.KEY_SECRET]
-
-    def test_start_stale_stored_probe_ignored(self, tmp_path: Path) -> None:
-        """A stored result for another sha256 (an earlier runner) is ignored and replaced."""
-        binary = self._binary(tmp_path, "sha256:v2")
-        AgentAssetManager.capabilities_path(binary).write_text(
-            json.dumps({"sha256": "sha256:v1", "password_stdin": False})  # nosec B105
-        )
-        popen, run = self._start(tmp_path, binary, help_result=self._help(True))
-        assert run.call_count == 1
-        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
-        assert stored == {"sha256": "sha256:v2", "password_stdin": True}  # nosec B105
-
-    @pytest.mark.parametrize(
-        "content",
-        ["not json", "[]", '{"sha256": "sha256:v1", "password_stdin": "yes"}'],
-    )
-    def test_unusable_stored_probe_is_probed_again(
-        self, tmp_path: Path, content: str
-    ) -> None:
-        """A stored file that is not the contract's is ignored."""
-        binary = self._binary(tmp_path)
-        AgentAssetManager.capabilities_path(binary).write_text(content)
-        _, run = self._start(tmp_path, binary)
-        assert run.call_count == 1
-
-    def test_unreadable_stored_probe_is_logged(self, tmp_path: Path) -> None:
-        """A corrupt stored file is logged, so a probe on every start is visible."""
-        binary = self._binary(tmp_path)
-        AgentAssetManager.capabilities_path(binary).write_text("not json")
-        with patch("operate.services.deployment_runner.logger.warning") as warning:
-            self._start(tmp_path, binary)
-        assert any(
-            "Could not read the stored" in call.args[0]
-            for call in warning.call_args_list
-        )
-
-    def test_missing_stored_probe_is_not_logged(self, tmp_path: Path) -> None:
-        """The first start of a runner has nothing stored, which is not a problem."""
-        binary = self._binary(tmp_path)
-        with patch("operate.services.deployment_runner.logger.warning") as warning:
-            self._start(tmp_path, binary)
-        warning.assert_not_called()
-
-    def test_unhashable_runner_is_logged(self, tmp_path: Path) -> None:
-        """A runner that can't be hashed is logged, so a probe on every start is visible."""
-        binary = self._binary(tmp_path)
-        with (
-            patch.object(
-                AgentAssetManager, "get_asset_sha256", side_effect=OSError("locked")
-            ),
-            patch.object(BaseDeploymentRunner.logger, "warning") as warning,
-        ):
-            popen, _ = self._start(tmp_path, binary)
-        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        assert "Could not hash" in warning.call_args.args[0]
-        assert not AgentAssetManager.capabilities_path(binary).exists()
-
-    def test_windows_runner_takes_the_declared_value(self, tmp_path: Path) -> None:
-        """The Windows runner passes `password_stdin` on, so it launches no --help."""
-        with patch.object(
-            PyInstallerHostDeploymentRunnerWindows, "set_windows_object_job"
-        ):
-            runner = PyInstallerHostDeploymentRunnerWindows(
-                tmp_path, is_aea=False, password_stdin=True
-            )
         with patch("operate.services.deployment_runner.subprocess.run") as run:
-            assert runner._agent_runner_supports_password_stdin(binary="runner.exe")
+            runner._resolve_agent_start_args(key_secret="pw")  # nosec B106
         run.assert_not_called()
 
-    def test_start_probe_store_write_failure_does_not_fail_start(
-        self, tmp_path: Path
-    ) -> None:
-        """A store that can't be written is logged; the start goes on with the probed value."""
-        binary = self._binary(tmp_path)
-        AgentAssetManager.capabilities_path(binary).mkdir()  # unwritable as a file
-        with patch("operate.services.deployment_runner.logger.warning") as warning:
-            popen, _ = self._start(tmp_path, binary)
-        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        assert "Could not store" in warning.call_args.args[0]
-
-    @pytest.mark.parametrize("declared", [True, False])
-    def test_declared_value_wins_over_a_stored_probe(
-        self, tmp_path: Path, declared: bool
-    ) -> None:
-        """What the release declares decides, whatever an earlier probe stored."""
-        binary = self._binary(tmp_path)
-        AgentAssetManager.capabilities_path(binary).write_text(
-            json.dumps({"sha256": "sha256:v1", "password_stdin": not declared})
-        )
-        popen, run = self._start(tmp_path, binary, password_stdin=declared)
-        run.assert_not_called()
-        if declared:
-            assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        else:
-            assert popen.argv[1:] == ["--password", self.KEY_SECRET]
-
-    def test_help_listing_the_flag_is_stored_despite_its_exit_code(
-        self, tmp_path: Path
-    ) -> None:
-        """A --help that lists the flag but exits non-zero is stored as supported."""
-        binary = self._binary(tmp_path)
-        listed = subprocess.CompletedProcess(
-            args=[], returncode=2, stdout=f"  {PASSWORD_STDIN_ARG}\n".encode()
-        )
-        popen, _ = self._start(tmp_path, binary, help_result=listed)
-        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
-        stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
-        assert stored == {"sha256": "sha256:v1", "password_stdin": True}  # nosec B105
-
-    def test_probe_failure_is_not_retried(self, tmp_path: Path) -> None:
-        """The start fails at once with the probe's error, not after more cold launches."""
+    def test_key_secret_equal_to_flag_stays_off_argv(self, tmp_path: Path) -> None:
+        """A key secret equal to the flag string still goes only on stdin."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_start", side_effect=AgentRunnerProbeError("timed out")
-        ) as start:
-            with pytest.raises(AgentRunnerProbeError):
-                runner.start(key_secret=self.KEY_SECRET)
-        start.assert_called_once()
-
-    def test_crashing_help_is_not_stored(self, tmp_path: Path) -> None:
-        """A --help that crashes says nothing lasting about the binary."""
-        binary = self._binary(tmp_path)
-        crashed = subprocess.CompletedProcess(args=[], returncode=1, stdout=b"crash")
-        popen, _ = self._start(tmp_path, binary, help_result=crashed)
-        assert popen.argv[1:] == ["--password", self.KEY_SECRET]
-        assert not AgentAssetManager.capabilities_path(binary).exists()
-
-    def test_deployment_manager_passes_the_declared_value(self, tmp_path: Path) -> None:
-        """The runner a deployment starts with gets the release's password_stdin."""
-        manager = DeploymentManager()
-        with (
-            patch.object(manager, "check_ipfs_connection_works"),
-            patch.object(manager, "_deployment_runner_class") as runner_class,
-        ):
-            manager.run_deployment(
-                build_dir=tmp_path,
-                key_secret=self.KEY_SECRET,
-                is_aea=False,
-                password_stdin=True,
-            )
-        runner_class.assert_called_once_with(
-            tmp_path, is_aea=False, password_stdin=True
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret=PASSWORD_STDIN_ARG  # nosec B106
         )
+        assert args == ["/fake/agent_runner", PASSWORD_STDIN_ARG]
+        assert use_stdin is True
 
 
 # ---------------------------------------------------------------------------

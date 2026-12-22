@@ -1083,7 +1083,6 @@ class Deployment(LocalResource):
         key_secret: str,
         use_docker: bool = False,
         is_aea: bool = True,
-        password_stdin: t.Optional[bool] = None,
     ) -> None:
         """Start the service"""
         if self.status != DeploymentStatus.BUILT:
@@ -1106,7 +1105,6 @@ class Deployment(LocalResource):
                     build_dir=self.path / DEPLOYMENT_DIR,
                     key_secret=key_secret,
                     is_aea=is_aea,
-                    password_stdin=password_stdin,
                 )
         except Exception:
             self.status = DeploymentStatus.BUILT

@@ -2857,19 +2857,10 @@ class ServiceManager:
         )
         if build_only:
             return deployment
-        password_stdin = service.agent_release.get("password_stdin")
-        if password_stdin is not None and not isinstance(password_stdin, bool):
-            # Only the API checks it; quickstart and hand edits store as given.
-            self.logger.warning(
-                f"Service {service_config_id}: agent_release.password_stdin is a "
-                f"{type(password_stdin).__name__}, not a boolean; ignoring it"
-            )
-            password_stdin = None
         deployment.start(
             key_secret=key_secret,
             use_docker=use_docker,
             is_aea=service.agent_release["is_aea"],
-            password_stdin=password_stdin,
         )
         return deployment
 

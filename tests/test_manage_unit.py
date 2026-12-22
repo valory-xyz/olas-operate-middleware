@@ -2832,52 +2832,8 @@ class TestDeployServiceLocally:
             key_secret=key_secret,
             use_docker=True,
             is_aea=True,
-            password_stdin=None,
         )
         assert result == mock_deployment
-
-    @pytest.mark.parametrize(
-        "release",
-        [
-            {"is_aea": False, "password_stdin": True},  # nosec B105
-            {"is_aea": False, "password_stdin": False},  # nosec B105
-            {"is_aea": False},
-        ],
-        ids=["true", "false", "undeclared"],
-    )
-    def test_start_gets_the_declared_password_stdin(
-        self, tmp_path: Path, release: t.Dict[str, t.Any]
-    ) -> None:
-        """The release's boolean `password_stdin` reaches the start."""
-        manager = _make_manager(tmp_path)
-        mock_service = _make_mock_service()
-        mock_service.agent_release = release
-        manager.wallet_manager.password = "pw"  # nosec B105
-
-        with patch.object(manager, "load", return_value=mock_service):
-            manager.deploy_service_locally(service_config_id="sc-1")
-
-        start = mock_service.deployment.start
-        assert start.call_args.kwargs["password_stdin"] is release.get("password_stdin")
-
-    def test_stored_non_boolean_password_stdin_is_ignored(self, tmp_path: Path) -> None:
-        """A value stored without the API's check (quickstart) is logged, not used."""
-        manager = _make_manager(tmp_path)
-        mock_service = _make_mock_service()
-        mock_service.agent_release = {
-            "is_aea": False,
-            "password_stdin": "true",  # nosec B105
-        }
-        manager.wallet_manager.password = "pw"  # nosec B105
-
-        with (
-            patch.object(manager, "load", return_value=mock_service),
-            patch.object(manager, "logger") as logger,
-        ):
-            manager.deploy_service_locally(service_config_id="sc-1")
-
-        assert mock_service.deployment.start.call_args.kwargs["password_stdin"] is None
-        assert "password_stdin" in logger.warning.call_args.args[0]
 
     def test_build_only_skips_start(self, tmp_path: Path) -> None:
         """When build_only=True, start is not called."""

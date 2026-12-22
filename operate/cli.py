@@ -1791,7 +1791,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _prestart_check(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
-        """Check that a Polymarket service's Polymarket hosts answer before it starts."""
+        """Run the agent's own checks of whether it can start on this machine."""
         if not operate.service_manager().exists(service_config_id=service_config_id):
             return service_not_found_error(service_config_id=service_config_id)
 
@@ -1837,7 +1837,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     ) -> t.Union[AgentRelease, JSONResponse]:
         """The `AgentRelease` an `agent_release` names, or the 400 for a malformed one; `check_agent_release` decides whether it is trusted."""
         try:
-            return AgentRelease.from_template(agent_release)
+            return AgentRelease.from_json(agent_release)
         except ValueError:
             return JSONResponse(
                 content={

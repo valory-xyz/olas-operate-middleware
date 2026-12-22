@@ -4867,13 +4867,6 @@ def _release(
     }
 
 
-def _release_with_password_stdin(value: Any) -> dict:
-    """Return the service template from `_release()` with `password_stdin` set to `value`."""
-    template = _release()
-    template["agent_release"]["password_stdin"] = value
-    return template
-
-
 class TestAgentReleaseShape:
     """The create and update handlers' `agent_release` checks before any lookup."""
 
@@ -4913,10 +4906,6 @@ class TestAgentReleaseShape:
             pytest.param(_release(version=".hidden"), id="version-leading-dot"),
             pytest.param(_release(version="v1 "), id="version-space"),
             pytest.param(_release(version=1), id="version-non-string"),
-            pytest.param(
-                _release_with_password_stdin("false"),
-                id="password-stdin-not-bool",
-            ),
         ],
     )
     def test_create_refuses_malformed_or_untrusted_release(
@@ -4992,10 +4981,6 @@ class TestAgentReleaseShape:
                 _release(version="../../../../other/repo/releases/tags/v1"),
                 id="version-multi-segment",
             ),
-            pytest.param(
-                _release_with_password_stdin(1),
-                id="password-stdin-not-bool",
-            ),
         ],
     )
     def test_update_refuses_malformed_or_untrusted_release(
@@ -5020,14 +5005,6 @@ class TestAgentReleaseShape:
                 _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
             ),
             pytest.param(_release(name="trader_x", version="v0.1.2-a.b"), id="dots"),
-            pytest.param(
-                _release_with_password_stdin(True),
-                id="password-stdin-true",
-            ),
-            pytest.param(
-                _release_with_password_stdin(False),
-                id="password-stdin-false",
-            ),
         ],
     )
     def test_create_passes_well_formed_release_to_check(self, template: dict) -> None:

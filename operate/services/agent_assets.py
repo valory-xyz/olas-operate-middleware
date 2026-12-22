@@ -99,16 +99,6 @@ class AgentRelease:
             raise ValueError(f"Not an agent release: {agent_release!r}")
         return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
 
-    @classmethod
-    def from_template(cls, agent_release: Any) -> "AgentRelease":
-        """`from_json` for an `agent_release` a create or update sends, which must also give `password_stdin`, if at all, as a boolean."""
-        release = cls.from_json(agent_release)
-        if not isinstance(agent_release.get("password_stdin", False), bool):
-            raise ValueError(
-                f"agent_release.password_stdin must be a boolean: {agent_release!r}"
-            )
-        return release
-
     @property
     def release_url(self) -> str:
         """Get release  api url."""
@@ -350,11 +340,6 @@ class AgentAssetManager:
     def _sidecar_path(asset_path: Path) -> Path:
         """Get the path of the .sha256 sidecar recording an asset's verified hash."""
         return asset_path.parent / (asset_path.name + ".sha256")
-
-    @staticmethod
-    def capabilities_path(asset_path: Path) -> Path:
-        """Get the path of the file recording what a probe of the asset found."""
-        return asset_path.parent / (asset_path.name + ".capabilities.json")
 
     @classmethod
     def get_asset_sha256(cls, asset_path: Path) -> str:

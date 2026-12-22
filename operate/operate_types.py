@@ -181,15 +181,11 @@ class AgentReleaseRepo(TypedDict):
     version: str
 
 
-class _AgentReleaseRequired(TypedDict):
+class AgentRelease(TypedDict):
+    """Agent release template."""
+
     is_aea: bool
     repository: AgentReleaseRepo
-
-
-class AgentRelease(_AgentReleaseRequired, total=False):
-    """Agent release template; ``password_stdin`` applies to non-AEA runners and is ignored for AEA ones."""
-
-    password_stdin: bool
 
 
 class AgentIssue(TypedDict):
@@ -201,7 +197,7 @@ class AgentIssue(TypedDict):
 
 
 class PrestartCheckStatus(str, enum.Enum):
-    """Outcome of a service's prestart check."""
+    """Outcome of an agent's prestart check."""
 
     PASSED = "passed"
     FAILED = "failed"
@@ -210,7 +206,7 @@ class PrestartCheckStatus(str, enum.Enum):
 
 
 class PrestartCheckResult(TypedDict):
-    """Result of a service's prestart check; ``issues`` is empty unless it failed."""
+    """Result of an agent's prestart check; ``issues`` is empty unless it failed."""
 
     status: PrestartCheckStatus
     issues: t.List[AgentIssue]

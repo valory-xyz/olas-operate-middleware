@@ -51,10 +51,6 @@ from operate.operate_types import (
     ServiceEnvProvisionType,
 )
 from operate.serialization import BigInt
-from operate.services.deployment_runner import (
-    AgentRunnerProbeError,
-    DeploymentManager,
-)
 from operate.services.service import (
     Deployment,
     HostDeploymentGenerator,
@@ -782,16 +778,11 @@ class TestDeploymentStart:
         depl = _make_deployment(tmp_path, DeploymentStatus.BUILT)
 
         with patch("operate.services.service.run_host_deployment") as mock_run:
-            depl.start(
-                key_secret="mypassword",
-                use_docker=False,
-                password_stdin=True,  # nosec B106
-            )
+            depl.start(key_secret="mypassword", use_docker=False)  # nosec B106
 
         mock_run.assert_called_once()
         call_kwargs = mock_run.call_args
         assert call_kwargs.kwargs["key_secret"] == "mypassword"
-        assert call_kwargs.kwargs["password_stdin"] is True
         assert depl.status == DeploymentStatus.DEPLOYED
 
     def test_start_exception_resets_status_to_built(self, tmp_path: Path) -> None:
@@ -2832,82 +2823,3 @@ class TestUserEnvValuesHeld:
                 partial_update=partial_update,
             )
         assert self._held()
-
-
-_CONNECT_RELEASE = {
-    "is_aea": False,
-    "repository": {"owner": "valory-xyz", "name": "connect", "version": "v0.1.28"},
-}
-
-
-class TestAgentReleasePasswordStdinApi:
-    """Create and update store `password_stdin` as the template sent it."""
-
-    def test_create_returns_the_template_value(self, tmp_path: Path) -> None:
-        """A new service returns `password_stdin` exactly as its template sent it."""
-        release = {**_CONNECT_RELEASE, "password_stdin": True}  # nosec B105
-
-        def _download(target_dir: Path, **_: t.Any) -> Path:
-            package = target_dir / "connect"
-            package.mkdir()
-            (package / "service.yaml").write_text(
-                "name: connect\nauthor: valory\nversion: 0.1.0\n", encoding="utf-8"
-            )
-            return package
-
-        with patch("operate.services.service.download_verified", side_effect=_download):
-            service = Service.new(
-                agent_addresses=[],
-                service_template={  # type: ignore[typeddict-item]
-                    "hash": _HASH,
-                    "name": "Connect",
-                    "description": "desc",
-                    "home_chain": "gnosis",
-                    "configurations": {},
-                    "env_variables": {},
-                    "agent_release": release,
-                },
-                storage=tmp_path,
-                check_env=False,
-            )
-
-        assert service.json["agent_release"] == release
-        assert Service.load(service.path).agent_release == release
-
-    @pytest.mark.parametrize("sent", [True, False])
-    def test_update_returns_the_template_value(
-        self, tmp_path: Path, sent: bool
-    ) -> None:
-        """An update returns the template's `password_stdin`, replacing the stored one."""
-        service = _make_service(
-            tmp_path, agent_release={**_CONNECT_RELEASE, "password_stdin": not sent}
-        )
-        release = {**_CONNECT_RELEASE, "password_stdin": sent}
-
-        with patch_update_deps(service):
-            service.update(update_template(service, agent_release=release))
-
-        assert service.agent_release == release
-
-
-class TestDeploymentStartProbeFailure:
-    """A start whose --help probe can't finish fails instead of reporting DEPLOYED."""
-
-    def test_probe_failure_leaves_the_deployment_built(self, tmp_path: Path) -> None:
-        """The probe error reaches the caller and the status goes back to BUILT."""
-        depl = _make_deployment(tmp_path, DeploymentStatus.BUILT)
-        runner = MagicMock()
-        runner.start.side_effect = AgentRunnerProbeError("--help timed out")
-        manager = DeploymentManager()
-
-        with (
-            patch("operate.services.deployment_runner.deployment_manager", manager),
-            patch.object(manager, "check_ipfs_connection_works"),
-            patch.object(manager, "_get_deployment_runner", return_value=runner),
-            patch.object(manager, "stop_deployment") as stop,
-        ):
-            with pytest.raises(AgentRunnerProbeError):
-                depl.start(key_secret="a1" * 32, password_stdin=None)  # nosec B106
-
-        assert depl.status == DeploymentStatus.BUILT
-        stop.assert_called_once()

@@ -58,11 +58,9 @@ from operate.utils.pid_file import (
 from .agent_assets import AgentAssetManager, get_agent_code_path, get_agent_runner_path
 
 # On Linux /proc/<pid>/cmdline is world-readable, so a key secret passed via
-# argv is visible to every local user for the whole agent lifetime. Binaries
-# advertising this flag read the key secret from the first line of stdin instead.
+# argv is visible to every local user for the whole agent lifetime. Non-AEA
+# runners read the key secret from the first line of stdin instead.
 PASSWORD_STDIN_ARG = "--password-stdin"  # nosec B105
-
-logger = setup_logger(name="operate.deployment_runner")
 
 
 def no_window_creationflags() -> int:
@@ -98,67 +96,6 @@ def without_account_password(env: t.Mapping[str, str]) -> Dict[str, str]:
         for name, value in env.items()
         if name not in constants.ACCOUNT_PASSWORD_ENV_VARS
     }
-
-
-def _agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProcess:
-    """Run ``<binary> --help``, with stderr merged into stdout."""
-    return subprocess.run(  # nosec
-        [binary, "--help"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        env=without_account_password(os.environ),
-        timeout=timeout,
-        check=False,
-        creationflags=no_window_creationflags(),
-    )
-
-
-class AgentRunnerProbeError(Exception):
-    """The agent runner's --help probe could not complete; the start must not guess."""
-
-
-class AgentRunnerCapabilities(t.TypedDict):
-    """What a ``--help`` probe found, stored next to the runner binary."""
-
-    sha256: str
-    password_stdin: bool
-
-
-def _stored_password_stdin(binary: Path, sha256: str) -> t.Optional[bool]:
-    """The stored probe result for this exact binary, or None."""
-    path = AgentAssetManager.capabilities_path(binary)
-    try:
-        stored = json.loads(path.read_text("utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        logger.warning(
-            f"Could not read the stored {PASSWORD_STDIN_ARG} probe result {path}: {e}"
-        )
-        return None
-    if (
-        isinstance(stored, dict)
-        and stored.get("sha256") == sha256
-        and isinstance(stored.get("password_stdin"), bool)
-    ):
-        return stored["password_stdin"]
-    return None
-
-
-def _store_password_stdin(binary: Path, sha256: str, password_stdin: bool) -> None:
-    """Store a probe result; a failure only costs the next start a probe."""
-    try:
-        AgentAssetManager.capabilities_path(binary).write_text(
-            json.dumps(
-                AgentRunnerCapabilities(sha256=sha256, password_stdin=password_stdin)
-            ),
-            encoding="utf-8",
-        )
-    except OSError as e:
-        logger.warning(
-            f"Could not store the {PASSWORD_STDIN_ARG} probe result of {binary}: {e}"
-        )
 
 
 def is_github_rate_limited(exc: BaseException) -> bool:
@@ -293,9 +230,6 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
     TM_CONTROL_URL = constants.TM_CONTROL_URL
     SLEEP_BEFORE_TM_KILL = 2  # seconds
     START_TRIES = constants.DEPLOYMENT_START_TRIES_NUM
-    # A pyinstaller one-file binary self-extracts on start; worst case is
-    # ~45s for a 100MB Optimus binary on macOS with ARM chip
-    PASSWORD_STDIN_PROBE_TIMEOUT = 60  # seconds
     logger = setup_logger(name="operate.base_deployment_runner")
 
     @staticmethod
@@ -310,16 +244,10 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             without_account_password({**os.environ, **env})
         )
 
-    def __init__(
-        self,
-        work_directory: Path,
-        is_aea: bool,
-        password_stdin: t.Optional[bool] = None,
-    ) -> None:
-        """Initialize the deployment runner; ``password_stdin`` is what the agent release declares, if anything."""
+    def __init__(self, work_directory: Path, is_aea: bool) -> None:
+        """Initialize the deployment runner."""
         super().__init__(work_directory)
         self._is_aea = is_aea
-        self._password_stdin = password_stdin
         self._agent_log_file: t.Optional[TextIOWrapper] = None
         self._tm_log_file: t.Optional[TextIOWrapper] = None
 
@@ -632,8 +560,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             try:
                 self._start(key_secret=key_secret)
                 return
-            except (PortInUseError, AgentRunnerProbeError):
-                # Neither clears on a retry; a probe retry would repeat the cold --help launch.
+            except PortInUseError:
                 raise
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.exception(f"Error on starting deployment: {e}")
@@ -872,64 +799,14 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         """Return aea_bin path."""
         raise NotImplementedError  # pragma: no cover
 
-    def _agent_runner_supports_password_stdin(self, binary: str) -> bool:
-        """Whether the agent binary takes --password-stdin: as declared, else as stored for this binary, else by one --help probe.
-
-        :raises AgentRunnerProbeError: when the probe times out or cannot launch.
-        """
-        if self._password_stdin is not None:
-            return self._password_stdin
-        binary_path = Path(binary)
-        try:
-            sha256: t.Optional[str] = AgentAssetManager.get_asset_sha256(binary_path)
-        except OSError as e:
-            self.logger.warning(
-                f"Could not hash {binary}; the {PASSWORD_STDIN_ARG} probe result "
-                f"is neither reused nor stored: {e}"
-            )
-            sha256 = None
-        if sha256 is not None:
-            stored = _stored_password_stdin(binary_path, sha256)
-            if stored is not None:
-                return stored
-        try:
-            result = _agent_runner_help(
-                binary=binary, timeout=self.PASSWORD_STDIN_PROBE_TIMEOUT
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            raise AgentRunnerProbeError(
-                f"Could not probe agent binary {binary} for {PASSWORD_STDIN_ARG} "
-                f"support: {e!r}"
-            ) from e
-        supported = PASSWORD_STDIN_ARG in result.stdout.decode(errors="replace")
-        # A crash that doesn't list the flag isn't stored, or argv would stick; a later start probes again.
-        if sha256 is not None and (supported or result.returncode == 0):
-            _store_password_stdin(binary_path, sha256, supported)
-        if supported:
-            self.logger.info(f"Agent binary supports {PASSWORD_STDIN_ARG}")
-            return True
-        if result.returncode != 0:
-            # A crashing --help is not a determination of "unsupported"; make
-            # the argv-password fallback visible and diagnosable.
-            self.logger.warning(
-                f"{PASSWORD_STDIN_ARG} probe exited with code "
-                f"{result.returncode} (output: {result.stdout[:200]!r}); "
-                f"falling back to the argv password"
-            )
-        else:
-            self.logger.info(f"Agent binary does not support {PASSWORD_STDIN_ARG}")
-        return False
-
     def _resolve_agent_start_args(self, key_secret: str) -> t.Tuple[List[str], bool]:
         """Return agent argv and whether the key secret goes on stdin, decided by branch so a secret equal to the flag cannot flip it."""
         binary = self._agent_runner_bin
         if self._is_aea:
             # aea's CLI only accepts the key secret as an argument
             return [binary, "-s", "run", "--password", key_secret], False
-        if self._agent_runner_supports_password_stdin(binary=binary):
-            return [binary, PASSWORD_STDIN_ARG], True
-        # Legacy binaries without stdin support still need argv
-        return [binary, "--password", key_secret], False
+        # Every non-AEA runner Pearl can start takes the key secret on stdin.
+        return [binary, PASSWORD_STDIN_ARG], True
 
     def _write_key_secret_to_stdin(
         self, process: subprocess.Popen, key_secret: str
@@ -1125,14 +1002,9 @@ class PyInstallerHostDeploymentRunnerWindows(
 ):  # pragma: no cover
     """Windows deployment runner."""
 
-    def __init__(
-        self,
-        work_directory: Path,
-        is_aea: bool,
-        password_stdin: t.Optional[bool] = None,
-    ) -> None:
+    def __init__(self, work_directory: Path, is_aea: bool) -> None:
         """Init the runner."""
-        super().__init__(work_directory, is_aea=is_aea, password_stdin=password_stdin)
+        super().__init__(work_directory, is_aea=is_aea)
         self._job = self.set_windows_object_job()
 
     @staticmethod
@@ -1435,12 +1307,10 @@ class DeploymentManager:
         self._states: Dict[Path, States] = {}
 
     def _get_deployment_runner(
-        self, build_dir: Path, is_aea: bool, password_stdin: t.Optional[bool] = None
+        self, build_dir: Path, is_aea: bool
     ) -> BaseDeploymentRunner:
         """Get deploymnent runner instance."""
-        return self._deployment_runner_class(
-            build_dir, is_aea=is_aea, password_stdin=password_stdin
-        )
+        return self._deployment_runner_class(build_dir, is_aea=is_aea)
 
     @staticmethod
     def _get_host_deployment_runner_class() -> Type[BaseDeploymentRunner]:
@@ -1492,11 +1362,7 @@ class DeploymentManager:
         )
 
     def run_deployment(
-        self,
-        build_dir: Path,
-        key_secret: str,
-        is_aea: bool = True,
-        password_stdin: t.Optional[bool] = None,
+        self, build_dir: Path, key_secret: str, is_aea: bool = True
     ) -> None:
         """Run deployment."""
         if self._is_stopping:
@@ -1511,7 +1377,7 @@ class DeploymentManager:
         self._states[build_dir] = States.STARTING
         try:
             deployment_runner = self._get_deployment_runner(
-                build_dir=build_dir, is_aea=is_aea, password_stdin=password_stdin
+                build_dir=build_dir, is_aea=is_aea
             )
             deployment_runner.start(key_secret=key_secret)
             self.logger.info(f"Started deployment {build_dir}")
@@ -1522,7 +1388,7 @@ class DeploymentManager:
             )
             self._states[build_dir] = States.ERROR
             self.stop_deployment(build_dir=build_dir, force=True)
-            if isinstance(e, (PortInUseError, AgentRunnerProbeError)):
+            if isinstance(e, PortInUseError):
                 raise
 
         if self._is_stopping:
@@ -1558,18 +1424,10 @@ class DeploymentManager:
 deployment_manager = DeploymentManager()
 
 
-def run_host_deployment(
-    build_dir: Path,
-    key_secret: str,
-    is_aea: bool = True,
-    password_stdin: t.Optional[bool] = None,
-) -> None:
+def run_host_deployment(build_dir: Path, key_secret: str, is_aea: bool = True) -> None:
     """Run host deployment."""
     deployment_manager.run_deployment(
-        build_dir=build_dir,
-        key_secret=key_secret,
-        is_aea=is_aea,
-        password_stdin=password_stdin,
+        build_dir=build_dir, key_secret=key_secret, is_aea=is_aea
     )
 
 
