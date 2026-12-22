@@ -16,7 +16,7 @@
 #   limitations under the License.
 #
 # ------------------------------------------------------------------------------
-"""Check, before a start, what the agent needs from this machine's network."""
+"""Check, before a start, that the hosts a service's package declares answer."""
 
 import os
 import time
@@ -31,27 +31,13 @@ from operate.exceptions import PackageServiceConfigError
 from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
 from operate.services.deployment_runner import inject_runtime_ca_bundle
 from operate.services.service import Service, agent_environment
-from operate.services.service_env import service_overrides
+from operate.services.service_env import service_yaml_documents
 
-POLYMARKET_CONNECTION = "valory/polymarket_client"
-# Mirrors trader's polymarket_hosts (pyinstaller/prestart_check.py); keep the two in sync.
-DEFAULT_CLOB_HOST = "https://clob.polymarket.com"
-DATA_API_BASE_URL = "https://data-api.polymarket.com"
-GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
+PRESTART_CHECK_KEY = "prestart_check"  # under the service document's `deployment`
 # Seconds, per request and for the whole check; hosts are probed in parallel.
-POLYMARKET_PROBE_TIMEOUT = 10
+HOST_PROBE_TIMEOUT = 10
 # No backoff: a dropped connection usually clears at once, and a wait eats the 10 s deadline.
-POLYMARKET_PROBE_RETRIES = 2
-
-POLYMARKET_UNREACHABLE = AgentIssue(
-    code="polymarket_unreachable",
-    title="Can't reach Polymarket",
-    description=(
-        "Polystrat can't connect to Polymarket's trading service from this "
-        "network, so it can't place bets. Start the agent again once "
-        "Polymarket is reachable from this network."
-    ),
-)
+HOST_PROBE_RETRIES = 2
 
 logger = setup_logger(name="operate.prestart_check")
 
@@ -60,54 +46,75 @@ class PrestartCheckError(Exception):
     """The prestart check could not complete."""
 
 
+class DeclaredPrestartCheck(t.TypedDict):
+    """What a service's package asks Pearl to check before a start."""
+
+    hosts: t.List[str]
+    issue: AgentIssue  # shown to the user when any host does not answer
+
+
 def _result(
     status: PrestartCheckStatus, issues: t.Optional[t.List[AgentIssue]] = None
 ) -> PrestartCheckResult:
     return PrestartCheckResult(status=status, issues=issues or [])
 
 
-def polymarket_hosts(service: Service) -> t.List[str]:
-    """The Polymarket hosts the service calls; [] when it doesn't trade on Polymarket.
+def _is_text(value: t.Any) -> bool:
+    return isinstance(value, str) and bool(value)
 
-    :raises PrestartCheckError: when the service package config can't be read.
+
+def declared_prestart_check(service: Service) -> t.Optional[DeclaredPrestartCheck]:
+    """The check the package declares under `deployment.prestart_check`, env applied; None when it declares none.
+
+    :raises PrestartCheckError: when the service.yaml can't be read or the block is malformed.
     """
-    env = agent_environment(service, os.environ)
     try:
-        for override in service_overrides(service.package_absolute_path):
-            if not str(override.get("public_id", "")).startswith(
-                f"{POLYMARKET_CONNECTION}:"
-            ):
-                continue
-            raw = override.get("config", {})
-            # Only these two: Pearl passes values it computes at deploy as empty strings before then.
-            config = apply_env_variables(
-                {
-                    key: raw[key]
-                    for key in ("is_running_on_polymarket", "host")
-                    if key in raw
-                },
-                env,
-            )
-            if not config.get("is_running_on_polymarket"):
-                return []
-            return [
-                config.get("host") or DEFAULT_CLOB_HOST,
-                DATA_API_BASE_URL,
-                GAMMA_API_BASE_URL,
-            ]
-    except (PackageServiceConfigError, AttributeError, TypeError, ValueError) as e:
+        service_document, *_ = service_yaml_documents(service.package_absolute_path)
+    except PackageServiceConfigError as e:
+        raise PrestartCheckError(f"cannot read the service.yaml: {e!r}") from e
+    if not isinstance(service_document, dict):
         raise PrestartCheckError(
-            f"cannot read the service.yaml of {service.package_absolute_path}: {e!r}"
-        ) from e
-    return []
+            f"the service document is not a mapping: {service_document!r}"
+        )
+    deployment = service_document.get("deployment")
+    if not isinstance(deployment, dict) or PRESTART_CHECK_KEY not in deployment:
+        return None
+    block = deployment[PRESTART_CHECK_KEY]
+    if not isinstance(block, dict):
+        raise PrestartCheckError(f"{PRESTART_CHECK_KEY} is not a mapping: {block!r}")
+    # Pearl sends values it computes at deploy as empty strings before then; let the declared defaults apply.
+    env = {
+        name: value
+        for name, value in agent_environment(service, os.environ).items()
+        if value != ""
+    }
+    try:
+        hosts = apply_env_variables(block.get("hosts"), env)
+    except Exception as e:  # pylint: disable=broad-except
+        raise PrestartCheckError(f"cannot resolve the declared hosts: {e!r}") from e
+    issue = block.get("issue")
+    if not (
+        isinstance(hosts, list)
+        and hosts
+        and all(_is_text(host) for host in hosts)
+        and isinstance(issue, dict)
+        and all(_is_text(issue.get(key)) for key in ("code", "title", "description"))
+    ):
+        raise PrestartCheckError(f"malformed {PRESTART_CHECK_KEY}: {block!r}")
+    return DeclaredPrestartCheck(
+        hosts=hosts,
+        issue=AgentIssue(
+            code=issue["code"], title=issue["title"], description=issue["description"]
+        ),
+    )
 
 
 def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> bool:
     """Whether a host answers at all before the deadline; any HTTP status counts as an answer."""
-    for attempt in range(1 + POLYMARKET_PROBE_RETRIES):
-        timeout = min(POLYMARKET_PROBE_TIMEOUT, deadline - time.monotonic())
+    for attempt in range(1 + HOST_PROBE_RETRIES):
+        timeout = min(HOST_PROBE_TIMEOUT, deadline - time.monotonic())
         if timeout <= 0:
-            logger.warning(f"Polymarket host {url}: deadline reached before a retry")
+            logger.warning(f"Host {url}: deadline reached before a retry")
             return False
         try:
             requests.head(
@@ -125,35 +132,32 @@ def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> b
             # A bad host is a config fault, not the network: let the check report error.
             raise
         except (requests.exceptions.Timeout, requests.exceptions.SSLError) as e:
-            logger.warning(f"Polymarket host {url} did not answer: {e!r}")
+            logger.warning(f"Host {url} did not answer: {e!r}")
             return False
         except requests.exceptions.ConnectionError as e:
             logger.warning(
-                f"Polymarket host {url} dropped the connection "
-                f"(attempt {attempt + 1}): {e!r}"
+                f"Host {url} dropped the connection (attempt {attempt + 1}): {e!r}"
             )
         except requests.exceptions.RequestException as e:
-            logger.warning(f"Polymarket host {url} did not answer: {e!r}")
+            logger.warning(f"Host {url} did not answer: {e!r}")
             return False
-    logger.warning(
-        f"Polymarket host {url} unreachable after "
-        f"{1 + POLYMARKET_PROBE_RETRIES} attempts"
-    )
+    logger.warning(f"Host {url} unreachable after {1 + HOST_PROBE_RETRIES} attempts")
     return False
 
 
 def run_prestart_check(service: Service) -> PrestartCheckResult:
-    """Check that the hosts a Polymarket service calls answer; launches nothing.
+    """Check that the hosts the service's package declares answer; launches nothing.
 
     Never raises: anything that keeps the check from completing is an ``error``.
     """
     try:
-        hosts = polymarket_hosts(service)
-        if not hosts:
+        declared = declared_prestart_check(service)
+        if declared is None:
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
+        hosts = declared["hosts"]
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
         ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
-        deadline = time.monotonic() + POLYMARKET_PROBE_TIMEOUT
+        deadline = time.monotonic() + HOST_PROBE_TIMEOUT
         executor = ThreadPoolExecutor(max_workers=len(hosts))
         try:
             futures = {
@@ -161,13 +165,12 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
                 for url in hosts
             }
             # requests times connect and each read apart and DNS not at all, so bound the whole check here.
-            done, pending = wait(futures, timeout=POLYMARKET_PROBE_TIMEOUT)
+            done, pending = wait(futures, timeout=HOST_PROBE_TIMEOUT)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
         for future in pending:
             logger.warning(
-                f"Polymarket host {futures[future]} did not answer within "
-                f"{POLYMARKET_PROBE_TIMEOUT} s"
+                f"Host {futures[future]} did not answer within {HOST_PROBE_TIMEOUT} s"
             )
         reachable = [future.result() for future in done] + [False] * len(pending)
     except Exception:  # pylint: disable=broad-except
@@ -178,7 +181,7 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
     result = (
         _result(PrestartCheckStatus.PASSED)
         if all(reachable)
-        else _result(PrestartCheckStatus.FAILED, [POLYMARKET_UNREACHABLE])
+        else _result(PrestartCheckStatus.FAILED, [declared["issue"]])
     )
     logger.info(
         f"Prestart check of {service.service_config_id}: {result['status'].value}"

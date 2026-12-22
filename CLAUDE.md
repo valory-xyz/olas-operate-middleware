@@ -224,7 +224,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `deployment_runner.py`: Handles service deployment lifecycle
 - `funding_manager.py`: Manages wallet funding operations with cooldown mechanisms
 - `health_checker.py`: Monitors service health via healthcheck.json
-- `prestart_check.py`: Before a start, when the app asks, checks that a Polymarket service's Polymarket hosts answer; launches no agent runner
+- `prestart_check.py`: Before a start, when the app asks, checks that the hosts the service's package declares under `deployment.prestart_check` answer; launches no agent runner
 - `agent_assets.py`: `AgentRelease`, the runner download, and `check_agent_release`, which accepts a service package only from a trusted agent's GitHub release
 - `service_env.py`: the env rule the create/update API applies (names the package's `service.yaml` declares); `check_env_names`, the env names no service may set
 

@@ -30,20 +30,47 @@ import requests
 from operate.constants import AGENT_RELEASE_ENV_VAR
 from operate.operate_types import PrestartCheckStatus
 from operate.services.prestart_check import (
-    DATA_API_BASE_URL,
-    DEFAULT_CLOB_HOST,
-    GAMMA_API_BASE_URL,
-    POLYMARKET_PROBE_RETRIES,
-    POLYMARKET_PROBE_TIMEOUT,
-    POLYMARKET_UNREACHABLE,
+    HOST_PROBE_RETRIES,
+    HOST_PROBE_TIMEOUT,
+    PrestartCheckError,
     _is_reachable,
-    polymarket_hosts,
+    declared_prestart_check,
     run_prestart_check,
 )
 from operate.services.service import Service
 
 MODULE = "operate.services.prestart_check"
-SERVICE_HEADER = "name: trader\nauthor: valory\nversion: 0.1.0\n"
+CLOB_HOST = "https://clob.polymarket.com"
+DATA_API_HOST = "https://data-api.polymarket.com"
+GAMMA_API_HOST = "https://gamma-api.polymarket.com"
+DECLARED_HOSTS = [CLOB_HOST, DATA_API_HOST, GAMMA_API_HOST]
+ISSUE = {
+    "code": "polymarket_unreachable",
+    "title": "Can't reach Polymarket",
+    "description": "Polystrat can't connect to Polymarket's trading service.",
+}
+SERVICE_DOCUMENT = """name: polymarket_trader
+author: valory
+version: 0.1.0
+agent: valory/trader:0.1.0:bafybeiexkuo2sifj4k67ij7nkwxj6wvk2kjgi3mxn6xstwtrk64txr55dm
+number_of_agents: 1
+deployment:
+  agent:
+    ports:
+      0:
+        8716: 8716
+"""
+# The block as the agent's package declares it (proposal on PR #537).
+PRESTART_CHECK_BLOCK = """  prestart_check:
+    hosts:
+      - ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
+      - https://data-api.polymarket.com
+      - https://gamma-api.polymarket.com
+    issue:
+      code: polymarket_unreachable
+      title: Can't reach Polymarket
+      description: Polystrat can't connect to Polymarket's trading service.
+"""
 LEDGER_OVERRIDE = """public_id: valory/ledger:0.19.0
 type: connection
 config:
@@ -51,31 +78,20 @@ config:
     polygon:
       address: ${POLYGON_LEDGER_RPC:str:http://localhost:8545}
 """
-# Trimmed from trader's packages/valory/services/polymarket_trader/service.yaml.
-POLYMARKET_OVERRIDE = """public_id: valory/polymarket_client:0.1.0:bafybeicblltx7ha3ulthg7bzfccuqqyjmihhrvfeztlgrlcoxhr7kf6nbq
-type: connection
-config:
-  host: ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
-  chain_id: ${POLYMARKET_CHAIN_ID:int:137}
-  safe_contract_addresses: ${SAFE_CONTRACT_ADDRESSES:dict:{"polygon":"0x0000000000000000000000000000000000000000"}}
-  polygon_ledger_rpc: ${POLYGON_LEDGER_RPC:str:https://polygon-rpc.com}
-  is_running_on_polymarket: ${IS_RUNNING_ON_POLYMARKET:bool:true}
-"""
-POLYMARKET_HOSTS = [DEFAULT_CLOB_HOST, DATA_API_BASE_URL, GAMMA_API_BASE_URL]
 PASSED = {"status": PrestartCheckStatus.PASSED, "issues": []}
-FAILED = {"status": PrestartCheckStatus.FAILED, "issues": [POLYMARKET_UNREACHABLE]}
+FAILED = {"status": PrestartCheckStatus.FAILED, "issues": [ISSUE]}
 NOT_SUPPORTED = {"status": PrestartCheckStatus.NOT_SUPPORTED, "issues": []}
 ERROR = {"status": PrestartCheckStatus.ERROR, "issues": []}
 
 
 def _service(
     tmp_path: Path,
-    overrides: Optional[List[str]] = None,
+    prestart_check: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
 ) -> MagicMock:
     package = tmp_path / "trader"
     package.mkdir(parents=True, exist_ok=True)
-    pages = [SERVICE_HEADER, *(overrides or [])]
+    pages = [SERVICE_DOCUMENT + (prestart_check or ""), LEDGER_OVERRIDE]
     (package / "service.yaml").write_text("---\n".join(pages), encoding="utf-8")
     service = MagicMock()
     service.service_config_id = "sc-1"
@@ -92,7 +108,7 @@ def _service(
 
 
 def _polystrat(tmp_path: Path, env: Optional[Dict[str, str]] = None) -> MagicMock:
-    return _service(tmp_path, [LEDGER_OVERRIDE, POLYMARKET_OVERRIDE], env)
+    return _service(tmp_path, PRESTART_CHECK_BLOCK, env)
 
 
 @pytest.fixture(name="head")
@@ -117,34 +133,87 @@ def _host_raises(down: str, error: Exception) -> Callable[..., MagicMock]:
     return _head
 
 
-class TestPolymarketHosts:
-    """Tests for polymarket_hosts."""
+class TestDeclaredPrestartCheck:
+    """Tests for declared_prestart_check."""
 
-    def test_polymarket_service_hosts(self, tmp_path: Path) -> None:
-        """A Polymarket service calls the CLOB, data and gamma hosts."""
-        assert polymarket_hosts(_polystrat(tmp_path)) == POLYMARKET_HOSTS
+    def test_reads_the_declared_hosts_and_issue(self, tmp_path: Path) -> None:
+        """The block under `deployment` gives the hosts, env applied, and the issue."""
+        assert declared_prestart_check(_polystrat(tmp_path)) == {
+            "hosts": DECLARED_HOSTS,
+            "issue": ISSUE,
+        }
 
-    def test_similarly_named_connection_is_not_polymarket(self, tmp_path: Path) -> None:
-        """Only the polymarket_client connection itself counts, not a name that starts like it."""
-        override = POLYMARKET_OVERRIDE.replace(
-            "valory/polymarket_client:", "valory/polymarket_client_v2:"
-        )
-        assert polymarket_hosts(_service(tmp_path, [override])) == []
+    def test_a_package_that_declares_nothing_has_no_check(self, tmp_path: Path) -> None:
+        """No `prestart_check` under `deployment` (Omenstrat) means no check."""
+        assert declared_prestart_check(_service(tmp_path)) is None
 
-    def test_service_without_override_has_none(self, tmp_path: Path) -> None:
-        """A service with no Polymarket connection override calls no Polymarket host."""
-        assert polymarket_hosts(_service(tmp_path, [LEDGER_OVERRIDE])) == []
+    def test_a_service_document_without_deployment_has_no_check(
+        self, tmp_path: Path
+    ) -> None:
+        """A service document with no `deployment` at all has no check either."""
+        service = _service(tmp_path)
+        service_yaml = service.package_absolute_path / "service.yaml"
+        service_yaml.write_text("name: x\nauthor: valory\n", encoding="utf-8")
+        assert declared_prestart_check(service) is None
+
+    def test_the_service_env_reaches_the_hosts(self, tmp_path: Path) -> None:
+        """A host set in the service env replaces the declared default."""
+        service = _polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": "https://clob.x"})
+        declared = declared_prestart_check(service)
+        assert declared is not None
+        assert declared["hosts"][0] == "https://clob.x"
+
+    def test_an_empty_env_value_keeps_the_declared_default(
+        self, tmp_path: Path
+    ) -> None:
+        """Pearl sends values it computes at deploy as empty strings; the default applies."""
+        service = _polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": ""})
+        declared = declared_prestart_check(service)
+        assert declared is not None
+        assert declared["hosts"] == DECLARED_HOSTS
 
     def test_release_tag_reaches_the_env(self, tmp_path: Path) -> None:
         """The env the hosts are read with is the agent's, release tag included."""
-        override = POLYMARKET_OVERRIDE.replace(
+        block = PRESTART_CHECK_BLOCK.replace(
             "${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}",
             "${AGENT_RELEASE_VERSION:str:none}",
         )
-        service = _service(tmp_path, [override])
+        service = _service(tmp_path, block)
         service.agent_release = {"is_aea": True, "repository": {"version": "v0.44.0"}}
         with patch.dict("os.environ", {AGENT_RELEASE_ENV_VAR: "inherited"}):
-            assert polymarket_hosts(service)[0] == "v0.44.0"
+            declared = declared_prestart_check(service)
+        assert declared is not None
+        assert declared["hosts"][0] == "v0.44.0"
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            "  prestart_check: just a string\n",
+            "  prestart_check:\n    issue: {code: c, title: t, description: d}\n",
+            "  prestart_check:\n    hosts: []\n    issue: {code: c, title: t, description: d}\n",
+            "  prestart_check:\n    hosts: https://a\n    issue: {code: c, title: t, description: d}\n",
+            "  prestart_check:\n    hosts: ['']\n    issue: {code: c, title: t, description: d}\n",
+            "  prestart_check:\n    hosts: [https://a]\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, title: t}\n",
+            "  prestart_check:\n    hosts: [https://a]\n    issue: {code: c, title: t, description: 1}\n",
+            "  prestart_check:\n    hosts: ['${NO_DEFAULT_HOST:str}']\n    issue: {code: c, title: t, description: d}\n",
+        ],
+        ids=[
+            "not-a-mapping",
+            "no-hosts",
+            "empty-hosts",
+            "hosts-not-a-list",
+            "empty-host",
+            "no-issue",
+            "issue-missing-field",
+            "issue-field-not-text",
+            "unresolvable-host",
+        ],
+    )
+    def test_a_malformed_block_is_an_error(self, tmp_path: Path, block: str) -> None:
+        """A declared block that isn't the contract's raises, so the check reports error."""
+        with pytest.raises(PrestartCheckError):
+            declared_prestart_check(_service(tmp_path, block))
 
 
 class TestRunPrestartCheck:
@@ -153,17 +222,9 @@ class TestRunPrestartCheck:
     def test_prestart_check_non_polymarket_not_supported_without_runner(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """Omenstrat has no Polymarket override: not_supported, nothing probed."""
-        result = run_prestart_check(_service(tmp_path, [LEDGER_OVERRIDE]))
+        """Omenstrat's package declares no prestart check: not_supported, nothing probed."""
+        result = run_prestart_check(_service(tmp_path))
         assert result == NOT_SUPPORTED
-        head.assert_not_called()
-
-    def test_prestart_check_polymarket_flag_false(
-        self, tmp_path: Path, head: MagicMock
-    ) -> None:
-        """A Polymarket override turned off by the service env is not_supported."""
-        service = _polystrat(tmp_path, {"IS_RUNNING_ON_POLYMARKET": "false"})
-        assert run_prestart_check(service) == NOT_SUPPORTED
         head.assert_not_called()
 
     @pytest.mark.parametrize("status_code", [200, 301, 403, 404, 500])
@@ -173,9 +234,9 @@ class TestRunPrestartCheck:
         """Any HTTP answer from every host passes, redirects not followed."""
         head.return_value = MagicMock(status_code=status_code)
         assert run_prestart_check(_polystrat(tmp_path)) == PASSED
-        assert _probed(head) == sorted(POLYMARKET_HOSTS)
+        assert _probed(head) == sorted(DECLARED_HOSTS)
         for call in head.call_args_list:
-            assert 0 < call.kwargs["timeout"] <= POLYMARKET_PROBE_TIMEOUT == 10
+            assert 0 < call.kwargs["timeout"] <= HOST_PROBE_TIMEOUT == 10
             assert call.kwargs["allow_redirects"] is False
 
     @pytest.mark.parametrize(
@@ -186,11 +247,11 @@ class TestRunPrestartCheck:
             requests.exceptions.SSLError("bad certificate"),
         ],
     )
-    @pytest.mark.parametrize("down", POLYMARKET_HOSTS)
+    @pytest.mark.parametrize("down", DECLARED_HOSTS)
     def test_prestart_check_one_host_unreachable_fails(
         self, tmp_path: Path, head: MagicMock, down: str, error: Exception
     ) -> None:
-        """One host that does not answer fails the check with exactly POLYMARKET_UNREACHABLE."""
+        """One host that does not answer fails the check with exactly the declared issue."""
         head.side_effect = _host_raises(down, error)
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
 
@@ -206,24 +267,24 @@ class TestRunPrestartCheck:
 
         def _head(url: str, **_: Any) -> MagicMock:
             attempts.append(url)
-            if url == GAMMA_API_BASE_URL and attempts.count(url) == 1:
+            if url == GAMMA_API_HOST and attempts.count(url) == 1:
                 raise reset
             return MagicMock(status_code=200)
 
         head.side_effect = _head
         assert run_prestart_check(_polystrat(tmp_path)) == PASSED
-        assert attempts.count(GAMMA_API_BASE_URL) == 2
+        assert attempts.count(GAMMA_API_HOST) == 2
 
     def test_a_host_that_keeps_dropping_fails_after_the_retries(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
         """A host that resets every attempt is unreachable after 1 + the retries."""
         head.side_effect = _host_raises(
-            GAMMA_API_BASE_URL, requests.ConnectionError("Connection reset by peer")
+            GAMMA_API_HOST, requests.ConnectionError("Connection reset by peer")
         )
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-        gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_BASE_URL]
-        assert len(gamma) == 1 + POLYMARKET_PROBE_RETRIES == 3
+        gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_HOST]
+        assert len(gamma) == 1 + HOST_PROBE_RETRIES == 3
 
     @pytest.mark.parametrize(
         "error",
@@ -238,9 +299,9 @@ class TestRunPrestartCheck:
         self, tmp_path: Path, head: MagicMock, error: Exception
     ) -> None:
         """A timeout or TLS error counts the host unreachable at once."""
-        head.side_effect = _host_raises(GAMMA_API_BASE_URL, error)
+        head.side_effect = _host_raises(GAMMA_API_HOST, error)
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-        assert _probed(head).count(GAMMA_API_BASE_URL) == 1
+        assert _probed(head).count(GAMMA_API_HOST) == 1
 
     @pytest.mark.parametrize(
         "error",
@@ -255,9 +316,9 @@ class TestRunPrestartCheck:
         self, tmp_path: Path, head: MagicMock, error: Exception
     ) -> None:
         """A bad configured host is a config fault, not the network, so it's error."""
-        head.side_effect = _host_raises(DEFAULT_CLOB_HOST, error)
+        head.side_effect = _host_raises(CLOB_HOST, error)
         assert run_prestart_check(_polystrat(tmp_path)) == ERROR
-        assert _probed(head).count(DEFAULT_CLOB_HOST) == 1
+        assert _probed(head).count(CLOB_HOST) == 1
 
     @pytest.mark.parametrize("clob_host", ["clob.polymarket.com", "ftp://clob.x"])
     def test_a_configured_host_requests_rejects_is_an_error(
@@ -282,7 +343,7 @@ class TestRunPrestartCheck:
         dropped = threading.Event()
 
         def _head(url: str, **_: Any) -> MagicMock:
-            if url == GAMMA_API_BASE_URL:
+            if url == GAMMA_API_HOST:
                 dropped.set()
                 raise requests.ConnectionError("Connection reset by peer")
             return MagicMock(status_code=200)
@@ -291,49 +352,25 @@ class TestRunPrestartCheck:
         # The clock reads past the deadline once gamma has dropped its first attempt.
         with patch(
             f"{MODULE}.time.monotonic",
-            side_effect=lambda: (
-                POLYMARKET_PROBE_TIMEOUT + 1.0 if dropped.is_set() else 0.0
-            ),
+            side_effect=lambda: (HOST_PROBE_TIMEOUT + 1.0 if dropped.is_set() else 0.0),
         ):
             assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-        assert _probed(head).count(GAMMA_API_BASE_URL) == 1
+        assert _probed(head).count(GAMMA_API_HOST) == 1
 
     def test_each_attempt_gets_only_the_time_left(self, head: MagicMock) -> None:
         """A retry's request timeout is what remains of the deadline, not a fresh 10 s."""
         head.side_effect = [requests.ConnectionError("reset"), MagicMock()]
         with patch(f"{MODULE}.time.monotonic", side_effect=[0.0, 7.5]):
-            assert _is_reachable(GAMMA_API_BASE_URL, True, deadline=10.0)
+            assert _is_reachable(GAMMA_API_HOST, True, deadline=10.0)
         timeouts = [c.kwargs["timeout"] for c in head.call_args_list]
-        assert timeouts == [POLYMARKET_PROBE_TIMEOUT, 2.5]
+        assert timeouts == [HOST_PROBE_TIMEOUT, 2.5]
 
     def test_no_retry_starts_exactly_at_the_deadline(self, head: MagicMock) -> None:
         """With no time left, no request is sent with a zero timeout."""
         head.side_effect = requests.ConnectionError("reset")
         with patch(f"{MODULE}.time.monotonic", side_effect=[0.0, 10.0]):
-            assert not _is_reachable(GAMMA_API_BASE_URL, True, deadline=10.0)
+            assert not _is_reachable(GAMMA_API_HOST, True, deadline=10.0)
         assert head.call_count == 1
-
-    def test_unreachable_copy_is_the_contract(self) -> None:
-        """The issue text is trader's, unchanged."""
-        assert POLYMARKET_UNREACHABLE == {
-            "code": "polymarket_unreachable",
-            "title": "Can't reach Polymarket",
-            "description": (
-                "Polystrat can't connect to Polymarket's trading service from this "
-                "network, so it can't place bets. Start the agent again once "
-                "Polymarket is reachable from this network."
-            ),
-        }
-
-    def test_values_pearl_fills_at_deploy_do_not_break_the_check(
-        self, tmp_path: Path, head: MagicMock
-    ) -> None:
-        """Before deploy Pearl sends computed values as empty strings; only host and the flag are read."""
-        service = _polystrat(
-            tmp_path, {"SAFE_CONTRACT_ADDRESSES": "", "POLYMARKET_CHAIN_ID": ""}
-        )
-        assert run_prestart_check(service) == PASSED
-        assert _probed(head) == sorted(POLYMARKET_HOSTS)
 
     def test_a_host_that_hangs_fails_within_the_deadline(
         self, tmp_path: Path, head: MagicMock
@@ -343,7 +380,7 @@ class TestRunPrestartCheck:
         hung_host_returned = threading.Event()
 
         def _head(url: str, **_: Any) -> MagicMock:
-            if url == GAMMA_API_BASE_URL:
+            if url == GAMMA_API_HOST:
                 release.wait(5)
                 hung_host_returned.set()
             return MagicMock(status_code=200)
@@ -351,12 +388,12 @@ class TestRunPrestartCheck:
         head.side_effect = _head
         try:
             with (
-                patch(f"{MODULE}.POLYMARKET_PROBE_TIMEOUT", 0.2),
+                patch(f"{MODULE}.HOST_PROBE_TIMEOUT", 0.2),
                 patch(f"{MODULE}.logger") as logger,
             ):
                 assert run_prestart_check(_polystrat(tmp_path)) == FAILED
             assert not hung_host_returned.is_set()
-            assert GAMMA_API_BASE_URL in logger.warning.call_args.args[0]
+            assert GAMMA_API_HOST in logger.warning.call_args.args[0]
         finally:
             release.set()
 
@@ -367,7 +404,7 @@ class TestRunPrestartCheck:
         service = _polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": "https://clob.example"})
         run_prestart_check(service)
         assert _probed(head) == sorted(
-            ["https://clob.example", DATA_API_BASE_URL, GAMMA_API_BASE_URL]
+            ["https://clob.example", DATA_API_HOST, GAMMA_API_HOST]
         )
 
     def test_empty_clob_host_falls_back_to_default(
@@ -375,13 +412,13 @@ class TestRunPrestartCheck:
     ) -> None:
         """An empty CLOB host, as Pearl sends before it computes one, probes the default."""
         run_prestart_check(_polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": ""}))
-        assert _probed(head) == sorted(POLYMARKET_HOSTS)
+        assert _probed(head) == sorted(DECLARED_HOSTS)
 
     def test_prestart_check_probes_in_parallel(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
         """All hosts are in flight at once, so the check takes one probe's time."""
-        barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=2)
+        barrier = threading.Barrier(len(DECLARED_HOSTS), timeout=2)
 
         def _head(*_: Any, **__: Any) -> MagicMock:
             barrier.wait()  # breaks, erroring the check, unless every host waits together
@@ -421,16 +458,6 @@ class TestRunPrestartCheck:
             run_prestart_check(_polystrat(tmp_path))
         assert {call.kwargs["verify"] for call in head.call_args_list} == {True}
 
-    def test_override_without_the_flag_is_not_supported(
-        self, tmp_path: Path, head: MagicMock
-    ) -> None:
-        """A Polymarket override that never says it runs on Polymarket is not checked."""
-        override = POLYMARKET_OVERRIDE.replace(
-            "  is_running_on_polymarket: ${IS_RUNNING_ON_POLYMARKET:bool:true}\n", ""
-        )
-        assert run_prestart_check(_service(tmp_path, [override])) == NOT_SUPPORTED
-        head.assert_not_called()
-
     @pytest.mark.parametrize(
         "content",
         [None, "name: [unclosed\n", "just a string\n---\n- not a mapping\n"],
@@ -468,7 +495,7 @@ class TestRunPrestartCheck:
             patch("subprocess.Popen") as popen,
         ):
             run_prestart_check(_polystrat(tmp_path))
-            run_prestart_check(_service(tmp_path / "omen", [LEDGER_OVERRIDE]))
+            run_prestart_check(_service(tmp_path / "omen"))
         runner_path.assert_not_called()
         imported_path.assert_not_called()
         run.assert_not_called()

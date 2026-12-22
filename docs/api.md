@@ -2091,14 +2091,28 @@ Notes:
 
 ### `GET /api/v2/service/{service_config_id}/prestart_check`
 
-Check whether a service can reach what it needs from this machine's network before it starts. It checks Polymarket: a service is a Polymarket service when its package's `service.yaml` has a `valory/polymarket_client` override whose `is_running_on_polymarket`, with the service's env variables applied, is true. The middleware then sends a `HEAD` to the override's `host` (the CLOB, default `https://clob.polymarket.com`), `https://data-api.polymarket.com` and `https://gamma-api.polymarket.com` in parallel, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. A connection error other than TLS (a reset, a refused connection, a failed DNS lookup) is retried up to twice at once; a timeout or TLS error is not. A host with no answer within 10 s of the check's start counts as unreachable, so the check takes at most about 10 s. It never downloads, reads or launches the agent runner. It runs only when called; the start endpoint does not run it, and the result is never cached.
+Check whether a service can reach the hosts it needs from this machine's network before it starts. What to check is declared by the agent's own package, under `deployment.prestart_check` in the service document of its `service.yaml`; the middleware knows no agent-specific hosts:
+
+```yaml
+deployment:
+  prestart_check:
+    hosts:
+      - ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
+      - https://data-api.polymarket.com
+    issue:
+      code: polymarket_unreachable
+      title: Can't reach Polymarket
+      description: Polystrat can't connect to Polymarket's trading service ...
+```
+
+`hosts` is resolved with the service's env variables (an empty value keeps the declared default). The middleware sends a `HEAD` to every host in parallel, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. A connection error other than TLS (a reset, a refused connection, a failed DNS lookup) is retried up to twice at once; a timeout or TLS error is not. A host with no answer within 10 s of the check's start counts as unreachable, so the check takes at most about 10 s. It never downloads, reads or launches the agent runner. It runs only when called; the start endpoint does not run it, and the result is never cached.
 
 | `status` | Meaning | Start |
 |---|---|---|
-| `passed` | Every Polymarket host answered | allowed |
-| `failed` | A Polymarket host did not answer; `issues` holds `polymarket_unreachable` ("Can't reach Polymarket") | blocked |
-| `not_supported` | The service does not trade on Polymarket, so there is nothing to check | allowed |
-| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, a configured Polymarket host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
+| `passed` | Every declared host answered | allowed |
+| `failed` | A declared host did not answer; `issues` holds the package's declared `issue` | blocked |
+| `not_supported` | The package declares no `prestart_check`, so there is nothing to check | allowed |
+| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, its `prestart_check` block is malformed (no non-empty `hosts` list, an `issue` without text `code`, `title` and `description`, or a host that doesn't resolve), a declared host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
 
 `issues` is empty unless `status` is `failed`.
 
@@ -2181,7 +2195,7 @@ Get service refill requirements.
 
 Create a new service.
 
-`agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea` (and, if present, a boolean `password_stdin`), and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
+`agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
 The service package must be a service of a trusted, published agent release named by `agent_release`, and every `env_variables` entry must be declared by the package and pass the [env rule](services-and-deployment.md#accepted-service-packages); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`. A release lookup GitHub does not answer returns the `502` below.
 
@@ -2359,7 +2373,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 Update a service configuration. Use `PUT` for full updates and `PATCH` for partial updates.
 
-If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag, with a boolean `is_aea` (and, if present, a boolean `password_stdin`). Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
+If the body includes `agent_release`, it must name a release by a plain owner, repository name and tag, with a boolean `is_aea`. Each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain. Otherwise the response is a `400`.
 
 The resulting hash and release are the body's `hash` and `agent_release`, or the stored ones when absent:
 

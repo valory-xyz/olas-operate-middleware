@@ -77,26 +77,28 @@ def _string_values(node: t.Any) -> t.Iterator[str]:
             yield from _string_values(value)
 
 
-def service_overrides(package_path: Path) -> t.List[t.Any]:
-    """The override documents of the package's service.yaml, as written.
+def service_yaml_documents(package_path: Path) -> t.List[t.Any]:
+    """Every document of the package's service.yaml, as written: the service, then its overrides.
 
     :raises PackageServiceConfigError: when the file can't be read or parsed.
     """
     config_path = package_path / DEFAULT_SERVICE_CONFIG_FILE
     try:
         with config_path.open("r", encoding="utf-8") as fp:
-            _, *overrides = yaml_load_all(fp)
+            documents = yaml_load_all(fp)
     except (OSError, ValueError, yaml.YAMLError) as e:
         raise PackageServiceConfigError(
             f"{config_path} is not a readable service configuration: {e}"
         ) from e
-    return overrides
+    if not documents:
+        raise PackageServiceConfigError(f"{config_path} has no service document")
+    return documents
 
 
 def declared_env_names(package_path: Path) -> frozenset[str]:
     """The names of whole-value ${NAME…} placeholders in the override documents of the package's service.yaml."""
     names = set()
-    for value in _string_values(service_overrides(package_path)):
+    for value in _string_values(service_yaml_documents(package_path)[1:]):
         match = ENV_VARIABLE_RE.fullmatch(value)
         if match is not None and match.group(2):
             names.add(match.group(2))
