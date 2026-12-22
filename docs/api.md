@@ -2091,14 +2091,14 @@ Notes:
 
 ### `GET /api/v2/service/{service_config_id}/prestart_check`
 
-Run the agent's own checks of whether it can start on this machine, e.g. whether Polystrat can reach Polymarket. The middleware fetches the service's agent runner and, when its `--help` lists `prestart-check`, runs `<agent_runner> prestart-check --service-dir <service package>` with the service's env variables and a 120 s timeout. One call can take up to about 180 s (a 60 s `--help` probe and the 120 s check), plus the agent runner download on the first call for a release. It runs only when called; the start endpoint does not run it. The `--help` output is cached per binary sha256 and shared with the start's `--password-stdin` probe, so each agent runner release is unpacked for `--help` at most once per daemon run; the check result itself is never cached.
+Check whether a service can reach what it needs from this machine's network before it starts. Today that is Polymarket: a service is a Polymarket service when its package's `service.yaml` has a `valory/polymarket_client` override whose `is_running_on_polymarket`, with the service's env variables applied, is true. The middleware then sends a `HEAD` to the override's `host` (the CLOB, default `https://clob.polymarket.com`), `https://data-api.polymarket.com` and `https://gamma-api.polymarket.com` in parallel, 10 s each, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. The hosts mirror trader's `polymarket_hosts` (`pyinstaller/prestart_check.py`). The check never downloads, reads or launches the agent runner, so one call takes at most about 10 s. It runs only when called; the start endpoint does not run it, and the result is never cached.
 
 | `status` | Meaning | Start |
 |---|---|---|
 | `passed` | The agent's checks passed | allowed |
-| `failed` | The agent's checks failed; `issues` holds what the agent wrote for the user | blocked |
-| `not_supported` | The agent release has no `prestart-check` command | allowed |
-| `error` | The check could not complete: download failure, timeout, or output outside the contract. The cause is logged | blocked |
+| `failed` | A Polymarket host did not answer; `issues` holds `polymarket_unreachable` ("Can't reach Polymarket") | blocked |
+| `not_supported` | The service does not trade on Polymarket, so there is nothing to check | allowed |
+| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, or an unexpected failure. The cause is logged | blocked |
 
 `issues` is empty unless `status` is `failed`.
 
