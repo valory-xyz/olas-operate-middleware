@@ -98,7 +98,7 @@ def without_account_password(env: t.Mapping[str, str]) -> Dict[str, str]:
     }
 
 
-def agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProcess:
+def _agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProcess:
     """Run ``<binary> --help``, with stderr merged into stdout."""
     return subprocess.run(  # nosec
         [binary, "--help"],
@@ -125,16 +125,22 @@ class AgentRunnerCapabilities(t.TypedDict):
 
 def _stored_password_stdin(binary: Path, sha256: str) -> t.Optional[bool]:
     """The stored probe result for this exact binary, or None."""
-    with suppress(OSError, ValueError, TypeError):
-        stored = json.loads(
-            AgentAssetManager.capabilities_path(binary).read_text("utf-8")
+    path = AgentAssetManager.capabilities_path(binary)
+    try:
+        stored = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        BaseDeploymentRunner.logger.warning(
+            f"Could not read the stored {PASSWORD_STDIN_ARG} probe result {path}: {e}"
         )
-        if (
-            isinstance(stored, dict)
-            and stored.get("sha256") == sha256
-            and isinstance(stored.get("password_stdin"), bool)
-        ):
-            return stored["password_stdin"]
+        return None
+    if (
+        isinstance(stored, dict)
+        and stored.get("sha256") == sha256
+        and isinstance(stored.get("password_stdin"), bool)
+    ):
+        return stored["password_stdin"]
     return None
 
 
@@ -625,7 +631,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 self._start(key_secret=key_secret)
                 return
             except (PortInUseError, AgentRunnerProbeError):
-                # A retry would only repeat the same cold --help launch.
+                # Neither clears on a retry; a probe retry would repeat the cold --help launch.
                 raise
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.exception(f"Error on starting deployment: {e}")
@@ -880,7 +886,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             if stored is not None:
                 return stored
         try:
-            result = agent_runner_help(
+            result = _agent_runner_help(
                 binary=binary, timeout=self.PASSWORD_STDIN_PROBE_TIMEOUT
             )
         except (OSError, subprocess.SubprocessError) as e:
@@ -889,6 +895,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 f"support: {e!r}"
             ) from e
         supported = PASSWORD_STDIN_ARG in result.stdout.decode(errors="replace")
+        # A crashing --help is not an answer; storing it would keep argv for good.
         if sha256 is not None and (supported or result.returncode == 0):
             _store_password_stdin(Path(binary), sha256, supported)
         if supported:
@@ -1508,7 +1515,7 @@ class DeploymentManager:
             )
             self._states[build_dir] = States.ERROR
             self.stop_deployment(build_dir=build_dir, force=True)
-            if isinstance(e, PortInUseError):
+            if isinstance(e, (PortInUseError, AgentRunnerProbeError)):
                 raise
 
         if self._is_stopping:

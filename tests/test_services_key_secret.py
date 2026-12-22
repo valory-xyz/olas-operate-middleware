@@ -42,7 +42,7 @@ from operate.services.deployment_runner import (
     HostPythonHostDeploymentRunner,
     PASSWORD_STDIN_ARG,
     PyInstallerHostDeploymentRunnerMac,
-    agent_runner_help,
+    _agent_runner_help,
 )
 from operate.services.manage import ServiceManager
 from operate.services.service import (
@@ -139,7 +139,7 @@ def test_agent_never_receives_account_password(
             side_effect=started.popen,
         ),
         patch(
-            "operate.services.deployment_runner.agent_runner_help",
+            "operate.services.deployment_runner._agent_runner_help",
             return_value=MagicMock(returncode=0, stdout=help_text),
         ),
         patch(
@@ -299,7 +299,7 @@ def test_agent_and_tendermint_never_inherit_account_password_variables(
     with (
         patch("operate.services.deployment_runner.subprocess.Popen", _popen),
         patch(
-            "operate.services.deployment_runner.agent_runner_help",
+            "operate.services.deployment_runner._agent_runner_help",
             return_value=MagicMock(returncode=0, stdout=b""),
         ),
         patch(
@@ -393,7 +393,7 @@ def test_agent_help_never_inherits_account_password_variables(
         "operate.services.deployment_runner.subprocess.run",
         return_value=MagicMock(returncode=1),
     ) as run:
-        agent_runner_help(str(tmp_path / "missing_runner"), timeout=1)
+        _agent_runner_help(str(tmp_path / "missing_runner"), timeout=1)
 
     _assert_no_account_password(run.call_args.kwargs["env"])
 

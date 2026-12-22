@@ -44,6 +44,7 @@ from operate.services.deployment_runner import (
     PortInUseError,
     PyInstallerHostDeploymentRunnerLinux,
     PyInstallerHostDeploymentRunnerMac,
+    PyInstallerHostDeploymentRunnerWindows,
     _is_alive,
     _kill_process,
     get_port_listener_pids,
@@ -2027,6 +2028,36 @@ class TestDeclaredAndStoredPasswordStdin:
         AgentAssetManager.capabilities_path(binary).write_text(content)
         _, run = self._start(tmp_path, binary)
         assert run.call_count == 1
+
+    def test_unreadable_stored_probe_is_logged(self, tmp_path: Path) -> None:
+        """A corrupt stored file is logged, so a probe on every start is visible."""
+        binary = self._binary(tmp_path)
+        AgentAssetManager.capabilities_path(binary).write_text("not json")
+        with patch.object(BaseDeploymentRunner.logger, "warning") as warning:
+            self._start(tmp_path, binary)
+        assert any(
+            "Could not read the stored" in call.args[0]
+            for call in warning.call_args_list
+        )
+
+    def test_missing_stored_probe_is_not_logged(self, tmp_path: Path) -> None:
+        """The first start of a runner has nothing stored, which is not a problem."""
+        binary = self._binary(tmp_path)
+        with patch.object(BaseDeploymentRunner.logger, "warning") as warning:
+            self._start(tmp_path, binary)
+        warning.assert_not_called()
+
+    def test_windows_runner_takes_the_declared_value(self, tmp_path: Path) -> None:
+        """The Windows runner passes `password_stdin` on, so it launches no --help."""
+        with patch.object(
+            PyInstallerHostDeploymentRunnerWindows, "set_windows_object_job"
+        ):
+            runner = PyInstallerHostDeploymentRunnerWindows(
+                tmp_path, is_aea=False, password_stdin=True
+            )
+        with patch("operate.services.deployment_runner.subprocess.run") as run:
+            assert runner._agent_runner_supports_password_stdin(binary="runner.exe")
+        run.assert_not_called()
 
     def test_start_probe_store_write_failure_does_not_fail_start(
         self, tmp_path: Path

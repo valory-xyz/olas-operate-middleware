@@ -4906,6 +4906,15 @@ class TestAgentReleaseShape:
             pytest.param(_release(version=".hidden"), id="version-leading-dot"),
             pytest.param(_release(version="v1 "), id="version-space"),
             pytest.param(_release(version=1), id="version-non-string"),
+            pytest.param(
+                {
+                    "agent_release": {
+                        **_release()["agent_release"],
+                        "password_stdin": "false",  # nosec B105
+                    }
+                },
+                id="password-stdin-not-bool",
+            ),
         ],
     )
     def test_create_refuses_malformed_or_untrusted_release(
@@ -4980,6 +4989,15 @@ class TestAgentReleaseShape:
             pytest.param(
                 _release(version="../../../../other/repo/releases/tags/v1"),
                 id="version-multi-segment",
+            ),
+            pytest.param(
+                {
+                    "agent_release": {
+                        **_release()["agent_release"],
+                        "password_stdin": 1,  # nosec B105
+                    }
+                },
+                id="password-stdin-not-bool",
             ),
         ],
     )

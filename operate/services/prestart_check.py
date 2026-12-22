@@ -20,7 +20,7 @@
 
 import os
 import typing as t
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import requests
 from aea.helpers.env_vars import apply_env_variables
@@ -33,11 +33,11 @@ from operate.services.service import Service, agent_environment
 from operate.services.service_env import service_overrides
 
 POLYMARKET_CONNECTION = "valory/polymarket_client"
-# Mirrors trader's polymarket_hosts; keep the two in sync.
+# Mirrors trader's polymarket_hosts (pyinstaller/prestart_check.py); keep the two in sync.
 DEFAULT_CLOB_HOST = "https://clob.polymarket.com"
 DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
-POLYMARKET_PROBE_TIMEOUT = 10  # seconds per host; hosts probed in parallel
+POLYMARKET_PROBE_TIMEOUT = 10  # seconds for the whole check; hosts probed in parallel
 
 POLYMARKET_UNREACHABLE = AgentIssue(
     code="polymarket_unreachable",
@@ -124,10 +124,21 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
         ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
-        with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
-            reachable = list(
-                executor.map(lambda url: _is_reachable(url, ca_bundle), hosts)
+        executor = ThreadPoolExecutor(max_workers=len(hosts))
+        try:
+            futures = {
+                executor.submit(_is_reachable, url, ca_bundle): url for url in hosts
+            }
+            # requests times connect and each read apart and DNS not at all, so bound the whole check here.
+            done, pending = wait(futures, timeout=POLYMARKET_PROBE_TIMEOUT)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        for future in pending:
+            logger.warning(
+                f"Polymarket host {futures[future]} did not answer within "
+                f"{POLYMARKET_PROBE_TIMEOUT} s"
             )
+        reachable = [future.result() for future in done] + [False] * len(pending)
     except Exception:  # pylint: disable=broad-except
         logger.exception(
             f"Prestart check of {service.service_config_id} could not complete"

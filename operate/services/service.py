@@ -1085,7 +1085,7 @@ class Deployment(LocalResource):
         is_aea: bool = True,
         password_stdin: t.Optional[bool] = None,
     ) -> None:
-        """Start the service; ``password_stdin`` is what the agent release declares, if anything."""
+        """Start the service"""
         if self.status != DeploymentStatus.BUILT:
             raise NotAllowed(
                 f"The deployment is in {self.status}; It needs to be in {DeploymentStatus.BUILT} status"

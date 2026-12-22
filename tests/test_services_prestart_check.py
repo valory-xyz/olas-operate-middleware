@@ -73,7 +73,7 @@ def _service(
 ) -> MagicMock:
     package = tmp_path / "trader"
     package.mkdir(parents=True, exist_ok=True)
-    pages = [SERVICE_HEADER, *(overrides if overrides is not None else [])]
+    pages = [SERVICE_HEADER, *(overrides or [])]
     (package / "service.yaml").write_text("---\n".join(pages), encoding="utf-8")
     service = MagicMock()
     service.service_config_id = "sc-1"
@@ -110,6 +110,13 @@ class TestPolymarketHosts:
     def test_polymarket_service_hosts(self, tmp_path: Path) -> None:
         """A Polymarket service calls the CLOB, data and gamma hosts."""
         assert polymarket_hosts(_polystrat(tmp_path)) == POLYMARKET_HOSTS
+
+    def test_similarly_named_connection_is_not_polymarket(self, tmp_path: Path) -> None:
+        """Only the polymarket_client connection itself counts, not a name that starts like it."""
+        override = POLYMARKET_OVERRIDE.replace(
+            "valory/polymarket_client:", "valory/polymarket_client_v2:"
+        )
+        assert polymarket_hosts(_service(tmp_path, [override])) == []
 
     def test_service_without_override_has_none(self, tmp_path: Path) -> None:
         """A service with no Polymarket connection override calls no Polymarket host."""
@@ -192,6 +199,34 @@ class TestRunPrestartCheck:
             ),
         }
 
+    def test_values_pearl_fills_at_deploy_do_not_break_the_check(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """Before deploy Pearl sends computed values as empty strings; only host and the flag are read."""
+        service = _polystrat(
+            tmp_path, {"SAFE_CONTRACT_ADDRESSES": "", "POLYMARKET_CHAIN_ID": ""}
+        )
+        assert run_prestart_check(service) == PASSED
+        assert _probed(head) == sorted(POLYMARKET_HOSTS)
+
+    def test_a_host_that_hangs_fails_within_the_deadline(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """A host still pending when the deadline passes counts as unreachable."""
+        release = threading.Event()
+
+        def _head(url: str, **_: Any) -> MagicMock:
+            if url == GAMMA_API_BASE_URL:
+                release.wait(5)
+            return MagicMock(status_code=200)
+
+        head.side_effect = _head
+        try:
+            with patch(f"{MODULE}.POLYMARKET_PROBE_TIMEOUT", 0.2):
+                assert run_prestart_check(_polystrat(tmp_path)) == FAILED
+        finally:
+            release.set()
+
     def test_prestart_check_uses_configured_clob_host(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
@@ -216,7 +251,7 @@ class TestRunPrestartCheck:
         barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=2)
 
         def _head(*_: Any, **__: Any) -> MagicMock:
-            barrier.wait()  # breaks, and the host fails, unless all three wait together
+            barrier.wait()  # breaks, and the host fails, unless every host waits together
             return MagicMock(status_code=200)
 
         head.side_effect = _head
