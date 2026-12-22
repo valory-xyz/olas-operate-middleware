@@ -20,7 +20,6 @@
 """Tests for operate/services/prestart_check.py."""
 
 import threading
-import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
@@ -50,12 +49,15 @@ config:
     polygon:
       address: ${POLYGON_LEDGER_RPC:str:http://localhost:8545}
 """
-POLYMARKET_OVERRIDE = """public_id: valory/polymarket_client:0.1.0
+# Trimmed from trader's packages/valory/services/polymarket_trader/service.yaml.
+POLYMARKET_OVERRIDE = """public_id: valory/polymarket_client:0.1.0:bafybeicblltx7ha3ulthg7bzfccuqqyjmihhrvfeztlgrlcoxhr7kf6nbq
 type: connection
 config:
   host: ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
+  chain_id: ${POLYMARKET_CHAIN_ID:int:137}
+  safe_contract_addresses: ${SAFE_CONTRACT_ADDRESSES:dict:{"polygon":"0x0000000000000000000000000000000000000000"}}
+  polygon_ledger_rpc: ${POLYGON_LEDGER_RPC:str:https://polygon-rpc.com}
   is_running_on_polymarket: ${IS_RUNNING_ON_POLYMARKET:bool:true}
-  chain_id: ${POLYMARKET_CHAIN_ID:int:}
 """
 POLYMARKET_HOSTS = [DEFAULT_CLOB_HOST, DATA_API_BASE_URL, GAMMA_API_BASE_URL]
 PASSED = {"status": PrestartCheckStatus.PASSED, "issues": []}
@@ -211,16 +213,14 @@ class TestRunPrestartCheck:
         self, tmp_path: Path, head: MagicMock
     ) -> None:
         """All hosts are in flight at once, so the check takes one probe's time."""
-        barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=5)
+        barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=2)
 
         def _head(*_: Any, **__: Any) -> MagicMock:
             barrier.wait()  # breaks, and the host fails, unless all three wait together
             return MagicMock(status_code=200)
 
         head.side_effect = _head
-        started = time.monotonic()
         assert run_prestart_check(_polystrat(tmp_path)) == PASSED
-        assert time.monotonic() - started < 5
 
     def test_probes_use_the_runtime_ca_bundle(
         self, tmp_path: Path, head: MagicMock
@@ -241,6 +241,28 @@ class TestRunPrestartCheck:
             "/bundle.pem"
         }
 
+    def test_probes_verify_tls_without_a_runtime_ca_bundle(
+        self, tmp_path: Path, head: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With no CA bundle to point at, TLS is still verified with the default store."""
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        with patch(
+            "operate.services.deployment_runner.get_runtime_ca_bundle_env",
+            return_value={},
+        ):
+            run_prestart_check(_polystrat(tmp_path))
+        assert {call.kwargs["verify"] for call in head.call_args_list} == {True}
+
+    def test_override_without_the_flag_is_not_supported(
+        self, tmp_path: Path, head: MagicMock
+    ) -> None:
+        """A Polymarket override that never says it runs on Polymarket is not checked."""
+        override = POLYMARKET_OVERRIDE.replace(
+            "  is_running_on_polymarket: ${IS_RUNNING_ON_POLYMARKET:bool:true}\n", ""
+        )
+        assert run_prestart_check(_service(tmp_path, [override])) == NOT_SUPPORTED
+        head.assert_not_called()
+
     @pytest.mark.parametrize(
         "content",
         [None, "name: [unclosed\n", "just a string\n---\n- not a mapping\n"],
@@ -259,7 +281,8 @@ class TestRunPrestartCheck:
         with patch(f"{MODULE}.logger") as logger:
             assert run_prestart_check(service) == ERROR
         head.assert_not_called()
-        assert "service.yaml" in logger.error.call_args.args[0]
+        logger.exception.assert_called_once()
+        assert "sc-1" in logger.exception.call_args.args[0]
 
     def test_prestart_check_never_raises(self, tmp_path: Path, head: MagicMock) -> None:
         """An unexpected exception is an error, never raised to the route."""

@@ -2091,11 +2091,11 @@ Notes:
 
 ### `GET /api/v2/service/{service_config_id}/prestart_check`
 
-Check whether a service can reach what it needs from this machine's network before it starts. Today that is Polymarket: a service is a Polymarket service when its package's `service.yaml` has a `valory/polymarket_client` override whose `is_running_on_polymarket`, with the service's env variables applied, is true. The middleware then sends a `HEAD` to the override's `host` (the CLOB, default `https://clob.polymarket.com`), `https://data-api.polymarket.com` and `https://gamma-api.polymarket.com` in parallel, 10 s each, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. The hosts mirror trader's `polymarket_hosts` (`pyinstaller/prestart_check.py`). The check never downloads, reads or launches the agent runner, so one call takes at most about 10 s. It runs only when called; the start endpoint does not run it, and the result is never cached.
+Check whether a service can reach what it needs from this machine's network before it starts. It checks Polymarket: a service is a Polymarket service when its package's `service.yaml` has a `valory/polymarket_client` override whose `is_running_on_polymarket`, with the service's env variables applied, is true. The middleware then sends a `HEAD` to the override's `host` (the CLOB, default `https://clob.polymarket.com`), `https://data-api.polymarket.com` and `https://gamma-api.polymarket.com` in parallel, 10 s each, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. The check never downloads, reads or launches the agent runner, so one call takes at most about 10 s. It runs only when called; the start endpoint does not run it, and the result is never cached.
 
 | `status` | Meaning | Start |
 |---|---|---|
-| `passed` | The agent's checks passed | allowed |
+| `passed` | Every Polymarket host answered | allowed |
 | `failed` | A Polymarket host did not answer; `issues` holds `polymarket_unreachable` ("Can't reach Polymarket") | blocked |
 | `not_supported` | The service does not trade on Polymarket, so there is nothing to check | allowed |
 | `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, or an unexpected failure. The cause is logged | blocked |

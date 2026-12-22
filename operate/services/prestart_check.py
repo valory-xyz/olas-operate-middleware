@@ -25,15 +25,15 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from aea.helpers.env_vars import apply_env_variables
 from aea.helpers.logging import setup_logger
-from aea.helpers.yaml_utils import yaml_load_all
-from autonomy.configurations.constants import DEFAULT_SERVICE_CONFIG_FILE
 
+from operate.exceptions import PackageServiceConfigError
 from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
 from operate.services.deployment_runner import inject_runtime_ca_bundle
 from operate.services.service import Service, agent_environment
+from operate.services.service_env import service_overrides
 
 POLYMARKET_CONNECTION = "valory/polymarket_client"
-# These mirror trader's polymarket_hosts (pyinstaller/prestart_check.py); keep them in sync.
+# Mirrors trader's polymarket_hosts; keep the two in sync.
 DEFAULT_CLOB_HOST = "https://clob.polymarket.com"
 DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
@@ -68,11 +68,8 @@ def polymarket_hosts(service: Service) -> t.List[str]:
     :raises PrestartCheckError: when the service package config can't be read.
     """
     env = agent_environment(service, os.environ)
-    service_yaml = service.package_absolute_path / DEFAULT_SERVICE_CONFIG_FILE
     try:
-        with open(service_yaml, encoding="utf-8") as file:
-            _service, *overrides = yaml_load_all(file)
-        for override in overrides:
+        for override in service_overrides(service.package_absolute_path):
             if not str(override.get("public_id", "")).startswith(
                 f"{POLYMARKET_CONNECTION}:"
             ):
@@ -94,8 +91,10 @@ def polymarket_hosts(service: Service) -> t.List[str]:
                 DATA_API_BASE_URL,
                 GAMMA_API_BASE_URL,
             ]
-    except Exception as e:  # pylint: disable=broad-except
-        raise PrestartCheckError(f"cannot read {service_yaml}: {e!r}") from e
+    except (PackageServiceConfigError, AttributeError, TypeError, ValueError) as e:
+        raise PrestartCheckError(
+            f"cannot read the service.yaml of {service.package_absolute_path}: {e!r}"
+        ) from e
     return []
 
 
@@ -123,16 +122,15 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
         hosts = polymarket_hosts(service)
         if not hosts:
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
-        # The CA bundle the agent itself would use (deployment_runner._child_env).
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
         ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
         with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
             reachable = list(
                 executor.map(lambda url: _is_reachable(url, ca_bundle), hosts)
             )
-    except Exception as e:  # pylint: disable=broad-except
-        logger.error(
-            f"Prestart check of {service.service_config_id} could not complete: {e!r}"
+    except Exception:  # pylint: disable=broad-except
+        logger.exception(
+            f"Prestart check of {service.service_config_id} could not complete"
         )
         return _result(PrestartCheckStatus.ERROR)
     result = (

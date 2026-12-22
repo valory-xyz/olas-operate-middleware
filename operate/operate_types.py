@@ -201,7 +201,7 @@ class AgentIssue(TypedDict):
 
 
 class PrestartCheckStatus(str, enum.Enum):
-    """Outcome of an agent's prestart check."""
+    """Outcome of a service's prestart check."""
 
     PASSED = "passed"
     FAILED = "failed"
@@ -210,7 +210,7 @@ class PrestartCheckStatus(str, enum.Enum):
 
 
 class PrestartCheckResult(TypedDict):
-    """Result of an agent's prestart check; ``issues`` is empty unless it failed."""
+    """Result of a service's prestart check; ``issues`` is empty unless it failed."""
 
     status: PrestartCheckStatus
     issues: t.List[AgentIssue]

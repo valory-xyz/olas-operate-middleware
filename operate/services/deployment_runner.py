@@ -624,7 +624,8 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             try:
                 self._start(key_secret=key_secret)
                 return
-            except PortInUseError:
+            except (PortInUseError, AgentRunnerProbeError):
+                # A retry would only repeat the same cold --help launch.
                 raise
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.exception(f"Error on starting deployment: {e}")

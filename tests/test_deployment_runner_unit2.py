@@ -2039,6 +2039,45 @@ class TestDeclaredAndStoredPasswordStdin:
         assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
         assert "Could not store" in warning.call_args.args[0]
 
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_declared_value_wins_over_a_stored_probe(
+        self, tmp_path: Path, declared: bool
+    ) -> None:
+        """What the release declares decides, whatever an earlier probe stored."""
+        binary = self._binary(tmp_path)
+        AgentAssetManager.capabilities_path(binary).write_text(
+            json.dumps({"sha256": "sha256:v1", "password_stdin": not declared})
+        )
+        popen, run = self._start(tmp_path, binary, password_stdin=declared)
+        run.assert_not_called()
+        if declared:
+            assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
+        else:
+            assert popen.argv[1:] == ["--password", self.KEY_SECRET]
+
+    def test_help_listing_the_flag_is_stored_despite_its_exit_code(
+        self, tmp_path: Path
+    ) -> None:
+        """A --help that lists the flag but exits non-zero is stored as supported."""
+        binary = self._binary(tmp_path)
+        listed = subprocess.CompletedProcess(
+            args=[], returncode=2, stdout=f"  {PASSWORD_STDIN_ARG}\n".encode()
+        )
+        popen, _ = self._start(tmp_path, binary, help_result=listed)
+        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
+        stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
+        assert stored == {"sha256": "sha256:v1", "password_stdin": True}
+
+    def test_probe_failure_is_not_retried(self, tmp_path: Path) -> None:
+        """The start fails at once with the probe's error, not after more cold launches."""
+        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
+        with patch.object(
+            runner, "_start", side_effect=AgentRunnerProbeError("timed out")
+        ) as start:
+            with pytest.raises(AgentRunnerProbeError):
+                runner.start(key_secret=self.KEY_SECRET)
+        start.assert_called_once()
+
     def test_crashing_help_is_not_stored(self, tmp_path: Path) -> None:
         """A --help that crashes says nothing lasting about the binary."""
         binary = self._binary(tmp_path)

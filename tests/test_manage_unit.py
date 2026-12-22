@@ -2849,11 +2849,15 @@ class TestDeployServiceLocally:
         mock_service.agent_release = {"is_aea": False, "password_stdin": declared}
         manager.wallet_manager.password = "pw"  # nosec B105
 
-        with patch.object(manager, "load", return_value=mock_service):
+        with (
+            patch.object(manager, "load", return_value=mock_service),
+            patch.object(manager, "logger") as logger,
+        ):
             manager.deploy_service_locally(service_config_id="sc-1")
 
         start = mock_service.deployment.start
         assert start.call_args.kwargs["password_stdin"] is passed
+        assert logger.warning.called is (declared == "yes")
 
     def test_build_only_skips_start(self, tmp_path: Path) -> None:
         """When build_only=True, start is not called."""

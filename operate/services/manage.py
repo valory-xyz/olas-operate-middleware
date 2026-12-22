@@ -2858,6 +2858,11 @@ class ServiceManager:
         if build_only:
             return deployment
         password_stdin = service.agent_release.get("password_stdin")
+        if password_stdin is not None and not isinstance(password_stdin, bool):
+            self.logger.warning(
+                f"Service {service_config_id}: agent_release.password_stdin is a "
+                f"{type(password_stdin).__name__}, not a boolean; ignoring it"
+            )
         deployment.start(
             key_secret=key_secret,
             use_docker=use_docker,
