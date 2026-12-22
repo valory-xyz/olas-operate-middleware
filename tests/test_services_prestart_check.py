@@ -194,11 +194,16 @@ class TestRunPrestartCheck:
     ) -> None:
         """A host that resets the connection once and then answers passes."""
         attempts: List[str] = []
+        # As requests raised a gamma-api reset on a working network (urllib3's
+        # ProtocolError wrapper left out; only the outer type is matched).
+        reset = requests.ConnectionError(
+            ConnectionResetError(54, "Connection reset by peer")
+        )
 
         def _head(url: str, **_: Any) -> MagicMock:
             attempts.append(url)
             if url == GAMMA_API_BASE_URL and attempts.count(url) == 1:
-                raise requests.ConnectionError("Connection reset by peer")
+                raise reset
             return MagicMock(status_code=200)
 
         head.side_effect = _head
