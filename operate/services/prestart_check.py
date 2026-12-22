@@ -57,6 +57,15 @@ def _result(
     return PrestartCheckResult(status=status, issues=issues or [])
 
 
+def _logged_outcome(
+    service: Service, result: PrestartCheckResult, detail: str = ""
+) -> PrestartCheckResult:
+    logger.info(
+        f"Prestart check of {service.service_config_id}: {result['status'].value}{detail}"
+    )
+    return result
+
+
 def _is_non_empty_str(value: t.Any) -> bool:
     return isinstance(value, str) and bool(value)
 
@@ -154,11 +163,11 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
     try:
         declared = declared_prestart_check(service)
         if declared is None:
-            logger.info(
-                f"Prestart check of {service.service_config_id}: not_supported"
-                f" (no deployment.{PRESTART_CHECK_KEY} declared)"
+            return _logged_outcome(
+                service,
+                _result(PrestartCheckStatus.NOT_SUPPORTED),
+                f" (no deployment.{PRESTART_CHECK_KEY} declared)",
             )
-            return _result(PrestartCheckStatus.NOT_SUPPORTED)
         hosts = declared["hosts"]
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
         ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
@@ -188,7 +197,4 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
         if all(reachable)
         else _result(PrestartCheckStatus.FAILED, [declared["issue"]])
     )
-    logger.info(
-        f"Prestart check of {service.service_config_id}: {result['status'].value}"
-    )
-    return result
+    return _logged_outcome(service, result)

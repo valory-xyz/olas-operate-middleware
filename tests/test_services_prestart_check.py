@@ -226,7 +226,7 @@ class TestDeclaredPrestartCheck:
 class TestRunPrestartCheck:
     """Tests for run_prestart_check."""
 
-    def test_prestart_check_non_polymarket_not_supported_without_runner(
+    def test_prestart_check_no_declared_block_not_supported_and_logged(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
         """Omenstrat's package declares no prestart check: not_supported, nothing probed, outcome logged."""
