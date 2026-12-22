@@ -187,7 +187,7 @@ class _AgentReleaseRequired(TypedDict):
 
 
 class AgentRelease(_AgentReleaseRequired, total=False):
-    """Agent release template; ``password_stdin`` is declared for non-AEA runners only."""
+    """Agent release template; ``password_stdin`` applies to non-AEA runners and is ignored for AEA ones."""
 
     password_stdin: bool
 

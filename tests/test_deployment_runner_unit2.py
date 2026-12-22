@@ -2047,6 +2047,20 @@ class TestDeclaredAndStoredPasswordStdin:
             self._start(tmp_path, binary)
         warning.assert_not_called()
 
+    def test_unhashable_runner_is_logged(self, tmp_path: Path) -> None:
+        """A runner that can't be hashed is logged, so a probe on every start is visible."""
+        binary = self._binary(tmp_path)
+        with (
+            patch.object(
+                AgentAssetManager, "get_asset_sha256", side_effect=OSError("locked")
+            ),
+            patch("operate.services.deployment_runner.logger.warning") as warning,
+        ):
+            popen, _ = self._start(tmp_path, binary)
+        assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
+        assert "Could not hash" in warning.call_args.args[0]
+        assert not AgentAssetManager.capabilities_path(binary).exists()
+
     def test_windows_runner_takes_the_declared_value(self, tmp_path: Path) -> None:
         """The Windows runner passes `password_stdin` on, so it launches no --help."""
         with patch.object(

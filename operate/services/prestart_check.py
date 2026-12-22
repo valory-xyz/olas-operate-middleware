@@ -117,6 +117,13 @@ def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> b
                 verify=ca_bundle,
             )
             return True
+        except (
+            requests.exceptions.MissingSchema,
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.InvalidURL,
+        ):
+            # A bad host is a config fault, not the network: let the check report error.
+            raise
         except (requests.exceptions.Timeout, requests.exceptions.SSLError) as e:
             logger.warning(f"Polymarket host {url} did not answer: {e!r}")
             return False

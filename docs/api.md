@@ -2098,7 +2098,7 @@ Check whether a service can reach what it needs from this machine's network befo
 | `passed` | Every Polymarket host answered | allowed |
 | `failed` | A Polymarket host did not answer; `issues` holds `polymarket_unreachable` ("Can't reach Polymarket") | blocked |
 | `not_supported` | The service does not trade on Polymarket, so there is nothing to check | allowed |
-| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, or an unexpected failure. The cause is logged | blocked |
+| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, a configured Polymarket host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
 
 `issues` is empty unless `status` is `failed`.
 

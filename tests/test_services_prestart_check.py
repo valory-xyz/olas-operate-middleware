@@ -21,7 +21,7 @@
 
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -106,6 +106,17 @@ def _probed(head: MagicMock) -> List[str]:
     return sorted(call.args[0] for call in head.call_args_list)
 
 
+def _host_raises(down: str, error: Exception) -> Callable[..., MagicMock]:
+    """A HEAD stub where `down` raises `error` and every other host answers."""
+
+    def _head(url: str, **_: Any) -> MagicMock:
+        if url == down:
+            raise error
+        return MagicMock(status_code=200)
+
+    return _head
+
+
 class TestPolymarketHosts:
     """Tests for polymarket_hosts."""
 
@@ -180,13 +191,7 @@ class TestRunPrestartCheck:
         self, tmp_path: Path, head: MagicMock, down: str, error: Exception
     ) -> None:
         """One host that does not answer fails the check with exactly POLYMARKET_UNREACHABLE."""
-
-        def _head(url: str, **_: Any) -> MagicMock:
-            if url == down:
-                raise error
-            return MagicMock(status_code=200)
-
-        head.side_effect = _head
+        head.side_effect = _host_raises(down, error)
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
 
     def test_a_dropped_connection_is_retried(
@@ -213,13 +218,9 @@ class TestRunPrestartCheck:
         self, tmp_path: Path, head: MagicMock
     ) -> None:
         """A host that resets every attempt is unreachable after 1 + the retries."""
-
-        def _head(url: str, **_: Any) -> MagicMock:
-            if url == GAMMA_API_BASE_URL:
-                raise requests.ConnectionError("Connection reset by peer")
-            return MagicMock(status_code=200)
-
-        head.side_effect = _head
+        head.side_effect = _host_raises(
+            GAMMA_API_BASE_URL, requests.ConnectionError("Connection reset by peer")
+        )
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
         gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_BASE_URL]
         assert len(gamma) == 1 + POLYMARKET_PROBE_RETRIES == 3
@@ -230,23 +231,33 @@ class TestRunPrestartCheck:
             requests.exceptions.ReadTimeout("read timed out"),
             requests.exceptions.ConnectTimeout("connect timed out"),
             requests.exceptions.SSLError("bad cert"),
-            requests.exceptions.InvalidURL("no scheme"),
         ],
-        ids=["read-timeout", "connect-timeout", "tls", "invalid-url"],
+        ids=["read-timeout", "connect-timeout", "tls"],
     )
     def test_only_a_dropped_connection_is_retried(
         self, tmp_path: Path, head: MagicMock, error: Exception
     ) -> None:
-        """A timeout, TLS or URL error counts the host unreachable at once."""
-
-        def _head(url: str, **_: Any) -> MagicMock:
-            if url == GAMMA_API_BASE_URL:
-                raise error
-            return MagicMock(status_code=200)
-
-        head.side_effect = _head
+        """A timeout or TLS error counts the host unreachable at once."""
+        head.side_effect = _host_raises(GAMMA_API_BASE_URL, error)
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
         assert _probed(head).count(GAMMA_API_BASE_URL) == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            requests.exceptions.MissingSchema("No scheme supplied"),
+            requests.exceptions.InvalidSchema("No connection adapters"),
+            requests.exceptions.InvalidURL("Invalid URL"),
+        ],
+        ids=["missing-schema", "invalid-schema", "invalid-url"],
+    )
+    def test_a_malformed_host_is_an_error_not_unreachable(
+        self, tmp_path: Path, head: MagicMock, error: Exception
+    ) -> None:
+        """A bad configured host is a config fault, not the network, so it's error."""
+        head.side_effect = _host_raises(DEFAULT_CLOB_HOST, error)
+        assert run_prestart_check(_polystrat(tmp_path)) == ERROR
+        assert _probed(head).count(DEFAULT_CLOB_HOST) == 1
 
     def test_retries_stop_at_the_deadline(
         self, tmp_path: Path, head: MagicMock
@@ -357,7 +368,7 @@ class TestRunPrestartCheck:
         barrier = threading.Barrier(len(POLYMARKET_HOSTS), timeout=2)
 
         def _head(*_: Any, **__: Any) -> MagicMock:
-            barrier.wait()  # breaks, and the host fails, unless every host waits together
+            barrier.wait()  # breaks, erroring the check, unless every host waits together
             return MagicMock(status_code=200)
 
         head.side_effect = _head
