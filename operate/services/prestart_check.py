@@ -57,7 +57,7 @@ def _result(
     return PrestartCheckResult(status=status, issues=issues or [])
 
 
-def _is_text(value: t.Any) -> bool:
+def _is_non_empty_str(value: t.Any) -> bool:
     return isinstance(value, str) and bool(value)
 
 
@@ -94,9 +94,12 @@ def declared_prestart_check(service: Service) -> t.Optional[DeclaredPrestartChec
     if not (
         isinstance(hosts, list)
         and hosts
-        and all(_is_text(host) for host in hosts)
+        and all(_is_non_empty_str(host) for host in hosts)
         and isinstance(issue, dict)
-        and all(_is_text(issue.get(key)) for key in ("code", "title", "description"))
+        and all(
+            _is_non_empty_str(issue.get(key))
+            for key in ("code", "title", "description")
+        )
     ):
         raise PrestartCheckError(f"malformed {PRESTART_CHECK_KEY}: {block!r}")
     return DeclaredPrestartCheck(
@@ -151,6 +154,10 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
     try:
         declared = declared_prestart_check(service)
         if declared is None:
+            logger.info(
+                f"Prestart check of {service.service_config_id}: not_supported"
+                f" (no deployment.{PRESTART_CHECK_KEY} declared)"
+            )
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
         hosts = declared["hosts"]
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))

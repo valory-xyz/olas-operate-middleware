@@ -2112,7 +2112,7 @@ deployment:
 | `passed` | Every declared host answered | allowed |
 | `failed` | A declared host did not answer; `issues` holds the package's declared `issue` | blocked |
 | `not_supported` | The package declares no `prestart_check`, so there is nothing to check | allowed |
-| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, its `prestart_check` block is malformed (no non-empty `hosts` list, an `issue` without text `code`, `title` and `description`, or a host that doesn't resolve), a declared host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
+| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, its `prestart_check` block is malformed (no non-empty `hosts` list, an `issue` without text `code`, `title` and `description`, or a host placeholder with neither a value nor a default), a declared host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
 
 `issues` is empty unless `status` is `failed`.
 

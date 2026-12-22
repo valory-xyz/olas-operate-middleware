@@ -60,7 +60,6 @@ deployment:
       0:
         8716: 8716
 """
-# The block as the agent's package declares it.
 PRESTART_CHECK_BLOCK = """  prestart_check:
     hosts:
       - ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
@@ -230,10 +229,16 @@ class TestRunPrestartCheck:
     def test_prestart_check_non_polymarket_not_supported_without_runner(
         self, tmp_path: Path, head: MagicMock
     ) -> None:
-        """Omenstrat's package declares no prestart check: not_supported, nothing probed."""
-        result = run_prestart_check(_service(tmp_path))
+        """Omenstrat's package declares no prestart check: not_supported, nothing probed, outcome logged."""
+        service = _service(tmp_path)
+        with patch("operate.services.prestart_check.logger") as logger:
+            result = run_prestart_check(service)
         assert result == NOT_SUPPORTED
         head.assert_not_called()
+        logger.info.assert_called_once()
+        message = logger.info.call_args.args[0]
+        assert service.service_config_id in message
+        assert "not_supported" in message
 
     @pytest.mark.parametrize("status_code", [200, 301, 403, 404, 500])
     def test_prestart_check_all_hosts_answer_passes(
