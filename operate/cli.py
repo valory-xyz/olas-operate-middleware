@@ -1837,7 +1837,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     ) -> t.Union[AgentRelease, JSONResponse]:
         """The `AgentRelease` an `agent_release` names, or the 400 for a malformed one; `check_agent_release` decides whether it is trusted."""
         try:
-            return AgentRelease.from_json(agent_release)
+            return AgentRelease.from_template(agent_release)
         except ValueError:
             return JSONResponse(
                 content={

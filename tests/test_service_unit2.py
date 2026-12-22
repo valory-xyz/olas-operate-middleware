@@ -2834,11 +2834,6 @@ class TestUserEnvValuesHeld:
         assert self._held()
 
 
-# ---------------------------------------------------------------------------
-# agent_release.password_stdin through create and update
-# ---------------------------------------------------------------------------
-
-
 _CONNECT_RELEASE = {
     "is_aea": False,
     "repository": {"owner": "valory-xyz", "name": "connect", "version": "v0.1.28"},

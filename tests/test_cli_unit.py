@@ -5023,6 +5023,24 @@ class TestAgentReleaseShape:
                 _release(name="pettai-agent", version="v0.1.2"), id="dash-name"
             ),
             pytest.param(_release(name="trader_x", version="v0.1.2-a.b"), id="dots"),
+            pytest.param(
+                {
+                    "agent_release": {
+                        **_release()["agent_release"],
+                        "password_stdin": True,  # nosec B105
+                    }
+                },
+                id="password-stdin-true",
+            ),
+            pytest.param(
+                {
+                    "agent_release": {
+                        **_release()["agent_release"],
+                        "password_stdin": False,  # nosec B105
+                    }
+                },
+                id="password-stdin-false",
+            ),
         ],
     )
     def test_create_passes_well_formed_release_to_check(self, template: dict) -> None:

@@ -80,7 +80,7 @@ class AgentRelease:
 
     @classmethod
     def from_json(cls, agent_release: Any) -> "AgentRelease":
-        """The release a service template or config names in `agent_release`; ValueError unless it has string owner, name and version, a boolean `is_aea`, and `password_stdin`, if present, boolean."""
+        """The release a service template or config names in `agent_release`; ValueError unless it has string owner, name and version and a boolean `is_aea`."""
         repository = (
             agent_release.get("repository") if isinstance(agent_release, dict) else None
         )
@@ -95,10 +95,22 @@ class AgentRelease:
             and isinstance(owner, str)
             and isinstance(repo, str)
             and isinstance(release, str)
-            and isinstance(agent_release.get("password_stdin", False), bool)
         ):
             raise ValueError(f"Not an agent release: {agent_release!r}")
         return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
+
+    @classmethod
+    def from_template(cls, agent_release: Any) -> "AgentRelease":
+        """`from_json` for an `agent_release` a create or update sends, which must also give `password_stdin`, if at all, as a boolean.
+
+        Stored configs are read with `from_json` alone, so a value stored before this check (quickstart, a hand edit) never blocks a start.
+        """
+        release = cls.from_json(agent_release)
+        if not isinstance(agent_release.get("password_stdin", False), bool):
+            raise ValueError(
+                f"agent_release.password_stdin must be a boolean: {agent_release!r}"
+            )
+        return release
 
     @property
     def release_url(self) -> str:

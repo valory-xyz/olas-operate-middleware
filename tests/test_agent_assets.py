@@ -1081,6 +1081,36 @@ class TestCheckAgentRelease:
         with pytest.raises(ValueError, match="Not an agent release"):
             AgentRelease.from_json(agent_release)
 
+    @pytest.mark.parametrize("password_stdin", ["true", 1, None])
+    def test_from_template_refuses_a_non_boolean_password_stdin(
+        self, password_stdin: t.Any
+    ) -> None:
+        """A create or update must send `password_stdin` as a boolean; a stored one is read as is."""
+        release = {
+            "is_aea": False,
+            "repository": {"owner": "valory-xyz", "name": "connect", "version": "v1"},
+            "password_stdin": password_stdin,
+        }
+        with pytest.raises(ValueError, match="password_stdin"):
+            AgentRelease.from_template(release)
+        assert AgentRelease.from_json(release).repo == "connect"
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"password_stdin": True}, {"password_stdin": False}]  # nosec B105
+    )
+    def test_from_template_accepts_a_boolean_or_missing_password_stdin(
+        self, extra: t.Dict[str, t.Any]
+    ) -> None:
+        """A boolean or absent `password_stdin` passes."""
+        release = {
+            "is_aea": False,
+            "repository": {"owner": "valory-xyz", "name": "connect", "version": "v1"},
+            **extra,
+        }
+        assert AgentRelease.from_template(release) == AgentRelease(
+            "valory-xyz", "connect", "v1", False
+        )
+
     def test_agent_release_from_json(self) -> None:
         """A template's agent_release reads into an AgentRelease."""
         assert AgentRelease.from_json(
