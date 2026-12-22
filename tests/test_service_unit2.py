@@ -779,7 +779,9 @@ class TestDeploymentStart:
 
         with patch("operate.services.service.run_host_deployment") as mock_run:
             depl.start(
-                key_secret="mypassword", use_docker=False, password_stdin=True  # nosec B106
+                key_secret="mypassword",
+                use_docker=False,
+                password_stdin=True,  # nosec B106
             )
 
         mock_run.assert_called_once()

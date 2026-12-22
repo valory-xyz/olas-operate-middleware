@@ -1218,7 +1218,7 @@ class TestAgentReleasePasswordStdin:
     RELEASE = {
         "is_aea": False,
         "repository": {"owner": "valory-xyz", "name": "connect", "version": "v0.1.30"},
-        "password_stdin": True,
+        "password_stdin": True,  # nosec B105
     }
 
     def test_agent_release_password_stdin_round_trips(self, tmp_path: Path) -> None:

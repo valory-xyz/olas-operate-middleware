@@ -1962,9 +1962,7 @@ class TestDeclaredAndStoredPasswordStdin:
         self, tmp_path: Path
     ) -> None:
         """Declared false: argv password, as for a runner known to lack stdin, no --help."""
-        popen, run = self._start(
-            tmp_path, self._binary(tmp_path), password_stdin=False
-        )
+        popen, run = self._start(tmp_path, self._binary(tmp_path), password_stdin=False)
         run.assert_not_called()
         assert popen.argv[1:] == ["--password", self.KEY_SECRET]
 
@@ -1993,9 +1991,7 @@ class TestDeclaredAndStoredPasswordStdin:
     ) -> None:
         """Field missing: one probe, stored with the sha256; the next start launches no --help."""
         binary = self._binary(tmp_path)
-        _, run = self._start(
-            tmp_path, binary, help_result=self._help(stdin_supported)
-        )
+        _, run = self._start(tmp_path, binary, help_result=self._help(stdin_supported))
         assert run.call_count == 1
         stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
         assert stored == {"sha256": "sha256:v1", "password_stdin": stdin_supported}
@@ -2011,13 +2007,13 @@ class TestDeclaredAndStoredPasswordStdin:
         """A stored result for another sha256 (an earlier runner) is ignored and replaced."""
         binary = self._binary(tmp_path, "sha256:v2")
         AgentAssetManager.capabilities_path(binary).write_text(
-            json.dumps({"sha256": "sha256:v1", "password_stdin": False})
+            json.dumps({"sha256": "sha256:v1", "password_stdin": False})  # nosec B105
         )
         popen, run = self._start(tmp_path, binary, help_result=self._help(True))
         assert run.call_count == 1
         assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
         stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
-        assert stored == {"sha256": "sha256:v2", "password_stdin": True}
+        assert stored == {"sha256": "sha256:v2", "password_stdin": True}  # nosec B105
 
     @pytest.mark.parametrize(
         "content",

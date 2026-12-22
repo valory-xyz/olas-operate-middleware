@@ -271,9 +271,7 @@ class TestRunPrestartCheck:
     ) -> None:
         """Neither the runner download nor any subprocess is touched, whatever the service."""
         with (
-            patch(
-                "operate.services.agent_assets.get_agent_runner_path"
-            ) as runner_path,
+            patch("operate.services.agent_assets.get_agent_runner_path") as runner_path,
             patch(f"{MODULE}.get_agent_runner_path", create=True) as imported_path,
             patch("subprocess.run") as run,
             patch("subprocess.Popen") as popen,
