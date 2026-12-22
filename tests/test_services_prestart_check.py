@@ -222,12 +222,18 @@ class TestRunPrestartCheck:
 
     @pytest.mark.parametrize(
         "error",
-        [requests.Timeout("timed out"), requests.exceptions.SSLError("bad cert")],
+        [
+            requests.exceptions.ReadTimeout("read timed out"),
+            requests.exceptions.ConnectTimeout("connect timed out"),
+            requests.exceptions.SSLError("bad cert"),
+            requests.exceptions.InvalidURL("no scheme"),
+        ],
+        ids=["read-timeout", "connect-timeout", "tls", "invalid-url"],
     )
-    def test_a_timeout_or_tls_error_is_not_retried(
+    def test_only_a_dropped_connection_is_retried(
         self, tmp_path: Path, head: MagicMock, error: Exception
     ) -> None:
-        """Retrying would only spend the deadline on an answer that won't change."""
+        """A timeout, TLS or URL error counts the host unreachable at once."""
 
         def _head(url: str, **_: Any) -> MagicMock:
             if url == GAMMA_API_BASE_URL:
@@ -252,10 +258,12 @@ class TestRunPrestartCheck:
             return MagicMock(status_code=200)
 
         head.side_effect = _head
-        # The clock reads past the 10 s deadline once gamma has dropped its first attempt.
+        # The clock reads past the deadline once gamma has dropped its first attempt.
         with patch(
             f"{MODULE}.time.monotonic",
-            side_effect=lambda: 11.0 if dropped.is_set() else 0.0,
+            side_effect=lambda: (
+                POLYMARKET_PROBE_TIMEOUT + 1.0 if dropped.is_set() else 0.0
+            ),
         ):
             assert run_prestart_check(_polystrat(tmp_path)) == FAILED
         gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_BASE_URL]
@@ -268,6 +276,13 @@ class TestRunPrestartCheck:
             assert _is_reachable(GAMMA_API_BASE_URL, True, deadline=10.0)
         timeouts = [c.kwargs["timeout"] for c in head.call_args_list]
         assert timeouts == [POLYMARKET_PROBE_TIMEOUT, 2.5]
+
+    def test_no_retry_starts_exactly_at_the_deadline(self, head: MagicMock) -> None:
+        """With no time left, no request is sent with a zero timeout."""
+        head.side_effect = requests.ConnectionError("reset")
+        with patch(f"{MODULE}.time.monotonic", side_effect=[0.0, 10.0]):
+            assert not _is_reachable(GAMMA_API_BASE_URL, True, deadline=10.0)
+        assert head.call_count == 1
 
     def test_unreachable_copy_is_the_contract(self) -> None:
         """The issue text is trader's, unchanged."""

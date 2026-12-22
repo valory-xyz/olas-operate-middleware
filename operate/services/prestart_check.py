@@ -40,7 +40,8 @@ DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
 # Seconds, per request and for the whole check; hosts are probed in parallel.
 POLYMARKET_PROBE_TIMEOUT = 10
-# A reset or refused connection is often gone on an immediate retry; a timeout is not retried.
+# Retried at once, no backoff: a dropped connection usually clears on the next attempt,
+# and a wait would only eat into the short deadline.
 POLYMARKET_PROBE_RETRIES = 2
 
 POLYMARKET_UNREACHABLE = AgentIssue(
@@ -107,6 +108,7 @@ def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> b
     for attempt in range(1 + POLYMARKET_PROBE_RETRIES):
         timeout = min(POLYMARKET_PROBE_TIMEOUT, deadline - time.monotonic())
         if timeout <= 0:
+            logger.warning(f"Polymarket host {url}: deadline reached before a retry")
             return False
         try:
             requests.head(
@@ -127,6 +129,10 @@ def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> b
         except requests.exceptions.RequestException as e:
             logger.warning(f"Polymarket host {url} did not answer: {e!r}")
             return False
+    logger.warning(
+        f"Polymarket host {url} unreachable after "
+        f"{1 + POLYMARKET_PROBE_RETRIES} attempts"
+    )
     return False
 
 
