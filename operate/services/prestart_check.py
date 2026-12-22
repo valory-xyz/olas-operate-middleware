@@ -19,6 +19,7 @@
 """Check, before a start, what the agent needs from this machine's network."""
 
 import os
+import time
 import typing as t
 from concurrent.futures import ThreadPoolExecutor, wait
 
@@ -39,6 +40,8 @@ DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
 # Seconds, per request and for the whole check; hosts are probed in parallel.
 POLYMARKET_PROBE_TIMEOUT = 10
+# A reset or refused connection is often gone on an immediate retry; a timeout is not retried.
+POLYMARKET_PROBE_RETRIES = 2
 
 POLYMARKET_UNREACHABLE = AgentIssue(
     code="polymarket_unreachable",
@@ -99,19 +102,32 @@ def polymarket_hosts(service: Service) -> t.List[str]:
     return []
 
 
-def _is_reachable(url: str, ca_bundle: t.Union[str, bool]) -> bool:
-    """Whether a host answers at all; any HTTP status counts as an answer."""
-    try:
-        requests.head(
-            url,
-            timeout=POLYMARKET_PROBE_TIMEOUT,
-            allow_redirects=False,
-            verify=ca_bundle,
-        )
-    except requests.exceptions.RequestException as e:
-        logger.warning(f"Polymarket host {url} did not answer: {e!r}")
-        return False
-    return True
+def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> bool:
+    """Whether a host answers at all before the deadline; any HTTP status counts as an answer."""
+    for attempt in range(1 + POLYMARKET_PROBE_RETRIES):
+        timeout = min(POLYMARKET_PROBE_TIMEOUT, deadline - time.monotonic())
+        if timeout <= 0:
+            return False
+        try:
+            requests.head(
+                url,
+                timeout=timeout,
+                allow_redirects=False,
+                verify=ca_bundle,
+            )
+            return True
+        except (requests.exceptions.Timeout, requests.exceptions.SSLError) as e:
+            logger.warning(f"Polymarket host {url} did not answer: {e!r}")
+            return False
+        except requests.exceptions.ConnectionError as e:
+            logger.warning(
+                f"Polymarket host {url} dropped the connection "
+                f"(attempt {attempt + 1}): {e!r}"
+            )
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"Polymarket host {url} did not answer: {e!r}")
+            return False
+    return False
 
 
 def run_prestart_check(service: Service) -> PrestartCheckResult:
@@ -125,10 +141,12 @@ def run_prestart_check(service: Service) -> PrestartCheckResult:
             return _result(PrestartCheckStatus.NOT_SUPPORTED)
         env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
         ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
+        deadline = time.monotonic() + POLYMARKET_PROBE_TIMEOUT
         executor = ThreadPoolExecutor(max_workers=len(hosts))
         try:
             futures = {
-                executor.submit(_is_reachable, url, ca_bundle): url for url in hosts
+                executor.submit(_is_reachable, url, ca_bundle, deadline): url
+                for url in hosts
             }
             # requests times connect and each read apart and DNS not at all, so bound the whole check here.
             done, pending = wait(futures, timeout=POLYMARKET_PROBE_TIMEOUT)

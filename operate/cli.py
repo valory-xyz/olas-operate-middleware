@@ -1791,7 +1791,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     async def _prestart_check(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
     ) -> JSONResponse:
-        """Run the agent's own checks of whether it can start on this machine."""
+        """Check that a Polymarket service's Polymarket hosts answer before it starts."""
         if not operate.service_manager().exists(service_config_id=service_config_id):
             return service_not_found_error(service_config_id=service_config_id)
 
