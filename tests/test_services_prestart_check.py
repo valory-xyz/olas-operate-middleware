@@ -194,8 +194,7 @@ class TestRunPrestartCheck:
     ) -> None:
         """A host that resets the connection once and then answers passes."""
         attempts: List[str] = []
-        # As requests raised a gamma-api reset on a working network (urllib3's
-        # ProtocolError wrapper left out; only the outer type is matched).
+        # Real reset shape minus urllib3's ProtocolError layer; only the outer type matters.
         reset = requests.ConnectionError(
             ConnectionResetError(54, "Connection reset by peer")
         )
