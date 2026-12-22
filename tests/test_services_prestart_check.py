@@ -259,6 +259,22 @@ class TestRunPrestartCheck:
         assert run_prestart_check(_polystrat(tmp_path)) == ERROR
         assert _probed(head).count(DEFAULT_CLOB_HOST) == 1
 
+    @pytest.mark.parametrize("clob_host", ["clob.polymarket.com", "ftp://clob.x"])
+    def test_a_configured_host_requests_rejects_is_an_error(
+        self, tmp_path: Path, head: MagicMock, clob_host: str
+    ) -> None:
+        """The URL errors requests itself raises for a bad configured host give error."""
+
+        def _head(url: str, **_: Any) -> MagicMock:
+            # Where requests rejects a URL, before any network I/O.
+            prepared = requests.Request("HEAD", url).prepare()
+            requests.Session().get_adapter(str(prepared.url))
+            return MagicMock(status_code=200)
+
+        head.side_effect = _head
+        service = _polystrat(tmp_path, {"POLYMARKET_CLOB_HOST": clob_host})
+        assert run_prestart_check(service) == ERROR
+
     def test_retries_stop_at_the_deadline(
         self, tmp_path: Path, head: MagicMock
     ) -> None:

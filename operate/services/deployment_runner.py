@@ -883,7 +883,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         try:
             sha256: t.Optional[str] = AgentAssetManager.get_asset_sha256(binary_path)
         except OSError as e:
-            logger.warning(
+            self.logger.warning(
                 f"Could not hash {binary}; the {PASSWORD_STDIN_ARG} probe result "
                 f"is neither reused nor stored: {e}"
             )
@@ -902,7 +902,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
                 f"support: {e!r}"
             ) from e
         supported = PASSWORD_STDIN_ARG in result.stdout.decode(errors="replace")
-        # A crash is not stored, so a later start probes again rather than keep argv.
+        # A crash that doesn't list the flag isn't stored, or argv would stick; a later start probes again.
         if sha256 is not None and (supported or result.returncode == 0):
             _store_password_stdin(binary_path, sha256, supported)
         if supported:

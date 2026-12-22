@@ -1832,8 +1832,10 @@ class TestPasswordStdinProbe:
                 )
                 is False
             )
-        mock_warning.assert_called_once()
-        assert "127" in mock_warning.call_args.args[0]
+        crash_warnings = [
+            call for call in mock_warning.call_args_list if "127" in call.args[0]
+        ]
+        assert len(crash_warnings) == 1
 
     @pytest.mark.parametrize(
         "side_effect",
@@ -2054,7 +2056,7 @@ class TestDeclaredAndStoredPasswordStdin:
             patch.object(
                 AgentAssetManager, "get_asset_sha256", side_effect=OSError("locked")
             ),
-            patch("operate.services.deployment_runner.logger.warning") as warning,
+            patch.object(BaseDeploymentRunner.logger, "warning") as warning,
         ):
             popen, _ = self._start(tmp_path, binary)
         assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
