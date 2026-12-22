@@ -242,8 +242,7 @@ class TestRunPrestartCheck:
 
         head.side_effect = _head
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-        gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_BASE_URL]
-        assert len(gamma) == 1
+        assert _probed(head).count(GAMMA_API_BASE_URL) == 1
 
     def test_retries_stop_at_the_deadline(
         self, tmp_path: Path, head: MagicMock
@@ -266,8 +265,7 @@ class TestRunPrestartCheck:
             ),
         ):
             assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-        gamma = [c for c in head.call_args_list if c.args[0] == GAMMA_API_BASE_URL]
-        assert len(gamma) == 1
+        assert _probed(head).count(GAMMA_API_BASE_URL) == 1
 
     def test_each_attempt_gets_only_the_time_left(self, head: MagicMock) -> None:
         """A retry's request timeout is what remains of the deadline, not a fresh 10 s."""

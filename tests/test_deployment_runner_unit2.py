@@ -2033,8 +2033,7 @@ class TestDeclaredAndStoredPasswordStdin:
         """A corrupt stored file is logged, so a probe on every start is visible."""
         binary = self._binary(tmp_path)
         AgentAssetManager.capabilities_path(binary).write_text("not json")
-        with patch("operate.services.deployment_runner.logger") as module_logger:
-            warning = module_logger.warning
+        with patch("operate.services.deployment_runner.logger.warning") as warning:
             self._start(tmp_path, binary)
         assert any(
             "Could not read the stored" in call.args[0]
@@ -2044,8 +2043,7 @@ class TestDeclaredAndStoredPasswordStdin:
     def test_missing_stored_probe_is_not_logged(self, tmp_path: Path) -> None:
         """The first start of a runner has nothing stored, which is not a problem."""
         binary = self._binary(tmp_path)
-        with patch("operate.services.deployment_runner.logger") as module_logger:
-            warning = module_logger.warning
+        with patch("operate.services.deployment_runner.logger.warning") as warning:
             self._start(tmp_path, binary)
         warning.assert_not_called()
 
@@ -2067,8 +2065,7 @@ class TestDeclaredAndStoredPasswordStdin:
         """A store that can't be written is logged; the start goes on with the probed value."""
         binary = self._binary(tmp_path)
         AgentAssetManager.capabilities_path(binary).mkdir()  # unwritable as a file
-        with patch("operate.services.deployment_runner.logger") as module_logger:
-            warning = module_logger.warning
+        with patch("operate.services.deployment_runner.logger.warning") as warning:
             popen, _ = self._start(tmp_path, binary)
         assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
         assert "Could not store" in warning.call_args.args[0]

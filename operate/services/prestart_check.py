@@ -40,8 +40,7 @@ DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
 # Seconds, per request and for the whole check; hosts are probed in parallel.
 POLYMARKET_PROBE_TIMEOUT = 10
-# Retried at once, no backoff: a dropped connection usually clears on the next attempt,
-# and a wait would only eat into the short deadline.
+# No backoff: a dropped connection usually clears at once, and a wait eats the 10 s deadline.
 POLYMARKET_PROBE_RETRIES = 2
 
 POLYMARKET_UNREACHABLE = AgentIssue(
