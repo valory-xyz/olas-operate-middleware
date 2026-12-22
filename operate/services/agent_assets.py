@@ -101,10 +101,7 @@ class AgentRelease:
 
     @classmethod
     def from_template(cls, agent_release: Any) -> "AgentRelease":
-        """`from_json` for an `agent_release` a create or update sends, which must also give `password_stdin`, if at all, as a boolean.
-
-        Stored configs are read with `from_json` alone, so a value stored before this check (quickstart, a hand edit) never blocks a start.
-        """
+        """`from_json` for an `agent_release` a create or update sends, which must also give `password_stdin`, if at all, as a boolean."""
         release = cls.from_json(agent_release)
         if not isinstance(agent_release.get("password_stdin", False), bool):
             raise ValueError(

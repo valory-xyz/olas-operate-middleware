@@ -20,7 +20,6 @@
 """Tests for operate/services/prestart_check.py."""
 
 import threading
-import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
@@ -215,22 +214,23 @@ class TestRunPrestartCheck:
     ) -> None:
         """A host still pending when the deadline passes counts as unreachable."""
         release = threading.Event()
+        hung_host_returned = threading.Event()
 
         def _head(url: str, **_: Any) -> MagicMock:
             if url == GAMMA_API_BASE_URL:
                 release.wait(5)
+                hung_host_returned.set()
             return MagicMock(status_code=200)
 
         head.side_effect = _head
-        started = time.monotonic()
         try:
             with (
                 patch(f"{MODULE}.POLYMARKET_PROBE_TIMEOUT", 0.2),
                 patch(f"{MODULE}.logger") as logger,
             ):
                 assert run_prestart_check(_polystrat(tmp_path)) == FAILED
-            # Returns at the deadline, not when the hung host gives up (5 s).
-            assert time.monotonic() - started < 2
+            # Returned without waiting for the hung host.
+            assert not hung_host_returned.is_set()
             assert GAMMA_API_BASE_URL in logger.warning.call_args.args[0]
         finally:
             release.set()

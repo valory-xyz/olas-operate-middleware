@@ -62,6 +62,8 @@ from .agent_assets import AgentAssetManager, get_agent_code_path, get_agent_runn
 # advertising this flag read the key secret from the first line of stdin instead.
 PASSWORD_STDIN_ARG = "--password-stdin"  # nosec B105
 
+logger = setup_logger(name="operate.deployment_runner")
+
 
 def no_window_creationflags() -> int:
     """Return the creation flags that keep a child from flashing a console on Windows."""
@@ -131,7 +133,7 @@ def _stored_password_stdin(binary: Path, sha256: str) -> t.Optional[bool]:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
-        BaseDeploymentRunner.logger.warning(
+        logger.warning(
             f"Could not read the stored {PASSWORD_STDIN_ARG} probe result {path}: {e}"
         )
         return None
@@ -154,7 +156,7 @@ def _store_password_stdin(binary: Path, sha256: str, password_stdin: bool) -> No
             encoding="utf-8",
         )
     except OSError as e:
-        BaseDeploymentRunner.logger.warning(
+        logger.warning(
             f"Could not store the {PASSWORD_STDIN_ARG} probe result of {binary}: {e}"
         )
 

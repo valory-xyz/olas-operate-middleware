@@ -37,9 +37,8 @@ POLYMARKET_CONNECTION = "valory/polymarket_client"
 DEFAULT_CLOB_HOST = "https://clob.polymarket.com"
 DATA_API_BASE_URL = "https://data-api.polymarket.com"
 GAMMA_API_BASE_URL = "https://gamma-api.polymarket.com"
-POLYMARKET_PROBE_TIMEOUT = (
-    10  # seconds, per request and for the whole check; hosts probed in parallel
-)
+# Seconds, per request and for the whole check; hosts are probed in parallel.
+POLYMARKET_PROBE_TIMEOUT = 10
 
 POLYMARKET_UNREACHABLE = AgentIssue(
     code="polymarket_unreachable",

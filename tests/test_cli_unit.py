@@ -4867,6 +4867,13 @@ def _release(
     }
 
 
+def _release_with_password_stdin(value: Any) -> dict:
+    """Return a valid service template whose agent release declares `password_stdin`."""
+    template = _release()
+    template["agent_release"]["password_stdin"] = value
+    return template
+
+
 class TestAgentReleaseShape:
     """The create and update handlers' `agent_release` checks before any lookup."""
 
@@ -4907,12 +4914,7 @@ class TestAgentReleaseShape:
             pytest.param(_release(version="v1 "), id="version-space"),
             pytest.param(_release(version=1), id="version-non-string"),
             pytest.param(
-                {
-                    "agent_release": {
-                        **_release()["agent_release"],
-                        "password_stdin": "false",  # nosec B105
-                    }
-                },
+                _release_with_password_stdin("false"),
                 id="password-stdin-not-bool",
             ),
         ],
@@ -4991,12 +4993,7 @@ class TestAgentReleaseShape:
                 id="version-multi-segment",
             ),
             pytest.param(
-                {
-                    "agent_release": {
-                        **_release()["agent_release"],
-                        "password_stdin": 1,  # nosec B105
-                    }
-                },
+                _release_with_password_stdin(1),
                 id="password-stdin-not-bool",
             ),
         ],
@@ -5024,21 +5021,11 @@ class TestAgentReleaseShape:
             ),
             pytest.param(_release(name="trader_x", version="v0.1.2-a.b"), id="dots"),
             pytest.param(
-                {
-                    "agent_release": {
-                        **_release()["agent_release"],
-                        "password_stdin": True,  # nosec B105
-                    }
-                },
+                _release_with_password_stdin(True),
                 id="password-stdin-true",
             ),
             pytest.param(
-                {
-                    "agent_release": {
-                        **_release()["agent_release"],
-                        "password_stdin": False,  # nosec B105
-                    }
-                },
+                _release_with_password_stdin(False),
                 id="password-stdin-false",
             ),
         ],
