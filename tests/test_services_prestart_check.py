@@ -300,13 +300,14 @@ class TestRunPrestartCheck:
             requests.exceptions.ReadTimeout("read timed out"),
             requests.exceptions.ConnectTimeout("connect timed out"),
             requests.exceptions.SSLError("bad cert"),
+            requests.exceptions.TooManyRedirects("redirect loop"),
         ],
-        ids=["read-timeout", "connect-timeout", "tls"],
+        ids=["read-timeout", "connect-timeout", "tls", "other-request-error"],
     )
     def test_only_a_dropped_connection_is_retried(
         self, tmp_path: Path, head: MagicMock, error: Exception
     ) -> None:
-        """A timeout or TLS error counts the host unreachable at once."""
+        """A timeout, TLS or other request error counts the host unreachable at once."""
         head.side_effect = _host_raises(GAMMA_API_HOST, error)
         assert run_prestart_check(_polystrat(tmp_path)) == FAILED
         assert _probed(head).count(GAMMA_API_HOST) == 1

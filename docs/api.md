@@ -2105,7 +2105,7 @@ deployment:
       description: Polystrat can't connect to Polymarket's trading service ...
 ```
 
-`hosts` is resolved with the service's env variables (an empty value keeps the declared default). The middleware sends a `HEAD` to every host in parallel, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. A connection error other than TLS (a reset, a refused connection, a failed DNS lookup) is retried up to twice at once; a timeout or TLS error is not. A host with no answer within 10 s of the check's start counts as unreachable, so the check takes at most about 10 s. It never downloads, reads or launches the agent runner. It runs only when called; the start endpoint does not run it, and the result is never cached.
+`hosts` is resolved with the service's env variables (an empty value keeps the declared default). The middleware sends a `HEAD` to every host in parallel, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. A connection error other than TLS (a reset, a refused connection, a failed DNS lookup) is retried up to twice at once; a timeout, TLS or other request error is not. A host with no answer within 10 s of the check's start counts as unreachable, so the check takes at most about 10 s. It never downloads, reads or launches the agent runner. It runs only when called; the start endpoint does not run it, and the result is never cached.
 
 | `status` | Meaning | Start |
 |---|---|---|

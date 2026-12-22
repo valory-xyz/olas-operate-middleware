@@ -63,11 +63,6 @@ from .agent_assets import AgentAssetManager, get_agent_code_path, get_agent_runn
 PASSWORD_STDIN_ARG = "--password-stdin"  # nosec B105
 
 
-def no_window_creationflags() -> int:
-    """Return the creation flags that keep a child from flashing a console on Windows."""
-    return 0x08000000 if platform.system() == "Windows" else 0  # CREATE_NO_WINDOW
-
-
 def inject_runtime_ca_bundle(env: Dict[str, str]) -> Dict[str, str]:
     """Ensure spawned processes inherit the runtime CA bundle settings."""
     bundle_env = get_runtime_ca_bundle_env()
