@@ -2066,7 +2066,7 @@ class TestDeclaredAndStoredPasswordStdin:
         popen, _ = self._start(tmp_path, binary, help_result=listed)
         assert popen.argv[1:] == [PASSWORD_STDIN_ARG]
         stored = json.loads(AgentAssetManager.capabilities_path(binary).read_text())
-        assert stored == {"sha256": "sha256:v1", "password_stdin": True}
+        assert stored == {"sha256": "sha256:v1", "password_stdin": True}  # nosec B105
 
     def test_probe_failure_is_not_retried(self, tmp_path: Path) -> None:
         """The start fails at once with the probe's error, not after more cold launches."""
