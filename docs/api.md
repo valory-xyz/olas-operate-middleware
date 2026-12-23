@@ -2091,14 +2091,28 @@ Notes:
 
 ### `GET /api/v2/service/{service_config_id}/prestart_check`
 
-Run the agent's own checks of whether it can start on this machine, e.g. whether Polystrat can reach Polymarket. The middleware fetches the service's agent runner and, when its `--help` lists `prestart-check`, runs `<agent_runner> prestart-check --service-dir <service package>` with the service's env variables and a 120 s timeout. One call can take up to about 180 s (a 60 s `--help` probe and the 120 s check), plus the agent runner download on the first call for a release. It runs only when called; the start endpoint does not run it. The `--help` output is cached per binary sha256 and shared with the start's `--password-stdin` probe, so each agent runner release is unpacked for `--help` at most once per daemon run; the check result itself is never cached.
+Check whether a service can reach the hosts it needs from this machine's network before it starts. What to check is declared by the agent's own package, under `deployment.prestart_check` in the service document of its `service.yaml`; the middleware knows no agent-specific hosts:
+
+```yaml
+deployment:
+  prestart_check:
+    hosts:
+      - ${POLYMARKET_CLOB_HOST:str:https://clob.polymarket.com}
+      - https://data-api.polymarket.com
+    issue:
+      code: polymarket_unreachable
+      title: Can't reach Polymarket
+      description: Polystrat can't connect to Polymarket's trading service ...
+```
+
+`hosts` is resolved with the service's env variables (an empty value keeps the declared default). The middleware sends a `HEAD` to every host in parallel, without following redirects and with the runtime CA bundle the agent gets. Any HTTP answer counts as reachable. A connection error other than TLS (a reset, a refused connection, a failed DNS lookup) is retried up to twice at once; a timeout, TLS or other request error is not. A host with no answer within 10 s of the check's start counts as unreachable, so the check takes at most about 10 s. It never downloads, reads or launches the agent runner. It runs only when called; the start endpoint does not run it, and the result is never cached.
 
 | `status` | Meaning | Start |
 |---|---|---|
-| `passed` | The agent's checks passed | allowed |
-| `failed` | The agent's checks failed; `issues` holds what the agent wrote for the user | blocked |
-| `not_supported` | The agent release has no `prestart-check` command | allowed |
-| `error` | The check could not complete: download failure, timeout, or output outside the contract. The cause is logged | blocked |
+| `passed` | Every declared host answered | allowed |
+| `failed` | A declared host did not answer; `issues` holds the package's declared `issue` | blocked |
+| `not_supported` | The package declares no `prestart_check`, so there is nothing to check | allowed |
+| `error` | The check could not complete: the package's `service.yaml` is missing or unreadable, its `prestart_check` block is malformed (no non-empty `hosts` list, an `issue` without text `code`, `title` and `description`, or a host placeholder with neither a value nor a default), a declared host is not a valid URL, or an unexpected failure. The cause is logged | blocked |
 
 `issues` is empty unless `status` is `failed`.
 

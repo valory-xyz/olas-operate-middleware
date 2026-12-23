@@ -33,7 +33,6 @@ import psutil
 import pytest
 
 from operate import constants
-from operate.redaction import redact
 from operate.services.agent_assets import AgentAssetManager
 from operate.services.deployment_runner import (
     BaseDeploymentRunner,
@@ -45,7 +44,6 @@ from operate.services.deployment_runner import (
     PyInstallerHostDeploymentRunnerMac,
     _is_alive,
     _kill_process,
-    agent_runner_help,
     get_port_listener_pids,
     is_port_in_use,
     kill_process,
@@ -1684,287 +1682,39 @@ class TestResolveAgentStartArgs:
     """Tests for _resolve_agent_start_args."""
 
     def test_is_aea_true_includes_run_args(self, tmp_path: Path) -> None:
-        """The aea path keeps '-s run --password' argv and never probes."""
+        """The aea path keeps '-s run --password' argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=True)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin"
-        ) as mock_probe:
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
-        mock_probe.assert_not_called()
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret="pw"  # nosec B106
+        )
         assert args == ["/fake/agent_runner", "-s", "run", "--password", "pw"]
         assert use_stdin is False
 
-    def test_is_aea_false_legacy_binary_keeps_argv(self, tmp_path: Path) -> None:
-        """A legacy binary without stdin support keeps the argv password."""
+    def test_non_aea_takes_the_key_secret_on_stdin(self, tmp_path: Path) -> None:
+        """A non-AEA runner gets --password-stdin and no key secret on argv."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=False
-        ) as mock_probe:
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
-        mock_probe.assert_called_once_with(binary="/fake/agent_runner")
-        assert args == ["/fake/agent_runner", "--password", "pw"]
-        assert use_stdin is False
-
-    def test_is_aea_false_with_stdin_support_omits_key_secret(
-        self, tmp_path: Path
-    ) -> None:
-        """A stdin-capable binary gets --password-stdin and no key secret on argv."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=True
-        ):
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret="pw"  # nosec B106
-            )
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret="pw"  # nosec B106
+        )
         assert args == ["/fake/agent_runner", PASSWORD_STDIN_ARG]
         assert use_stdin is True
         assert "pw" not in args  # nosec B105
 
-    def test_key_secret_equal_to_flag_does_not_flip_mode(self, tmp_path: Path) -> None:
-        """A key secret equal to the flag string never enables stdin mode."""
+    def test_non_aea_launches_nothing_to_decide(self, tmp_path: Path) -> None:
+        """No --help or other launch of the runner precedes the start."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch.object(
-            runner, "_agent_runner_supports_password_stdin", return_value=False
-        ):
-            args, use_stdin = runner._resolve_agent_start_args(
-                key_secret=PASSWORD_STDIN_ARG  # nosec B106
-            )
-        assert args == ["/fake/agent_runner", "--password", PASSWORD_STDIN_ARG]
-        assert use_stdin is False
+        with patch("operate.services.deployment_runner.subprocess.run") as run:
+            runner._resolve_agent_start_args(key_secret="pw")  # nosec B106
+        run.assert_not_called()
 
-
-# ---------------------------------------------------------------------------
-# _agent_runner_supports_password_stdin tests
-# ---------------------------------------------------------------------------
-
-
-class TestPasswordStdinProbe:
-    """Tests for _agent_runner_supports_password_stdin."""
-
-    def test_supported_when_help_mentions_flag(self, tmp_path: Path) -> None:
-        """Probe returns True when --help output advertises --password-stdin."""
+    def test_key_secret_equal_to_flag_stays_off_argv(self, tmp_path: Path) -> None:
+        """A key secret equal to the flag string still goes only on stdin."""
         runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=f"Usage: agent [OPTIONS]\n  {PASSWORD_STDIN_ARG}  read pw\n".encode(),
+        args, use_stdin = runner._resolve_agent_start_args(
+            key_secret=PASSWORD_STDIN_ARG  # nosec B106
         )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ) as mock_run:
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is True
-            )
-        assert mock_run.call_args.args[0] == ["/fake/agent_runner", "--help"]
-        # A dropped timeout would hang every agent start on a hung binary, and
-        # an inherited stdin handle breaks the probe on console-less Windows.
-        assert (
-            mock_run.call_args.kwargs["timeout"]
-            == BaseDeploymentRunner.PASSWORD_STDIN_PROBE_TIMEOUT
-        )
-        assert mock_run.call_args.kwargs["stdin"] is subprocess.DEVNULL
-
-    def test_supported_despite_non_utf8_bytes_in_help(self, tmp_path: Path) -> None:
-        """Non-UTF-8 bytes in --help output do not break flag detection."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=b"\xff\xfe garbage \xff " + PASSWORD_STDIN_ARG.encode() + b"\n",
-        )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is True
-            )
-
-    def test_unsupported_when_help_lacks_flag(self, tmp_path: Path) -> None:
-        """Probe returns False when --help output has no --password-stdin."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=0,
-            stdout=b"Usage: agent [OPTIONS]\n  --password TEXT\n",
-        )
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=completed,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is False
-            )
-
-    def test_crashing_binary_logs_warning_and_falls_back(self, tmp_path: Path) -> None:
-        """A --help that crashes is logged at WARNING, distinct from 'unsupported'."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        completed = subprocess.CompletedProcess(
-            args=["/fake/agent_runner", "--help"],
-            returncode=127,
-            stdout=b"error while loading shared libraries",
-        )
-        with (
-            patch(
-                "operate.services.deployment_runner.subprocess.run",
-                return_value=completed,
-            ),
-            patch.object(runner.logger, "warning") as mock_warning,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is False
-            )
-        mock_warning.assert_called_once()
-        assert "127" in mock_warning.call_args.args[0]
-
-    @pytest.mark.parametrize(
-        "side_effect",
-        [
-            OSError("no such file"),
-            subprocess.TimeoutExpired(cmd="agent --help", timeout=15),
-        ],
-        ids=["oserror", "timeout"],
-    )
-    def test_unsupported_on_probe_failure(
-        self, tmp_path: Path, side_effect: Exception
-    ) -> None:
-        """Probe failure (missing/broken binary, or a hang) falls back to False."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            side_effect=side_effect,
-        ):
-            assert (
-                runner._agent_runner_supports_password_stdin(
-                    binary="/fake/agent_runner"
-                )
-                is False
-            )
-
-    @pytest.mark.usefixtures("fresh_redaction_registry")
-    def test_probe_failure_warning_keeps_its_error(self, tmp_path: Path) -> None:
-        """The error text does not follow `password:`, so redaction keeps it readable."""
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with (
-            patch(
-                "operate.services.deployment_runner.subprocess.run",
-                side_effect=OSError("no such file"),
-            ),
-            patch.object(runner.logger, "warning") as mock_warning,
-        ):
-            runner._agent_runner_supports_password_stdin(binary="/fake/agent_runner")
-        message = mock_warning.call_args.args[0]
-        assert "(no such file)" in message
-        assert redact(message) == message
-
-
-# ---------------------------------------------------------------------------
-# agent_runner_help cache tests
-# ---------------------------------------------------------------------------
-
-
-class TestAgentRunnerHelpCache:
-    """Tests for the per-binary cache of agent_runner_help."""
-
-    @pytest.fixture(autouse=True)
-    def _empty_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            "operate.services.deployment_runner._AGENT_RUNNER_HELP_CACHE",
-            {},
-            raising=False,
-        )
-
-    @staticmethod
-    def _binary(tmp_path: Path, sha256: str = "sha256:v1") -> str:
-        binary = tmp_path / "agent_runner"
-        binary.write_bytes(b"binary")
-        (tmp_path / "agent_runner.sha256").write_text(
-            json.dumps({"release": "v1", "sha256": sha256})
-        )
-        return str(binary)
-
-    @staticmethod
-    def _completed(returncode: int = 0) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(
-            args=["agent_runner", "--help"],
-            returncode=returncode,
-            stdout=f"Usage: agent [OPTIONS]\n  {PASSWORD_STDIN_ARG}\n".encode(),
-        )
-
-    def test_second_call_does_not_spawn(self, tmp_path: Path) -> None:
-        """The same binary's --help runs once, for the start probe and any other caller."""
-        binary = self._binary(tmp_path)
-        runner = ConcreteDeploymentRunner(tmp_path, is_aea=False)
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=self._completed(),
-        ) as mock_run:
-            assert runner._agent_runner_supports_password_stdin(binary=binary)
-            result = agent_runner_help(binary=binary, timeout=1)
-        assert mock_run.call_count == 1
-        assert PASSWORD_STDIN_ARG.encode() in result.stdout
-
-    def test_new_hash_probes_again(self, tmp_path: Path) -> None:
-        """A new release of the binary, with a new sidecar hash, runs --help again."""
-        binary = self._binary(tmp_path, "sha256:v1")
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=self._completed(),
-        ) as mock_run:
-            agent_runner_help(binary=binary, timeout=1)
-            self._binary(tmp_path, "sha256:v2")
-            agent_runner_help(binary=binary, timeout=1)
-        assert mock_run.call_count == 2
-
-    @pytest.mark.parametrize(
-        "outcome",
-        [
-            subprocess.CompletedProcess(args=[], returncode=1, stdout=b"crash"),
-            subprocess.TimeoutExpired(cmd="agent_runner --help", timeout=1),
-        ],
-        ids=["crash", "timeout"],
-    )
-    def test_failure_is_not_cached(self, tmp_path: Path, outcome: Any) -> None:
-        """A crashing or timed-out --help is run again on the next call."""
-        binary = self._binary(tmp_path)
-        effects = [outcome, self._completed()]
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            side_effect=effects,
-        ) as mock_run:
-            try:
-                agent_runner_help(binary=binary, timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
-            assert agent_runner_help(binary=binary, timeout=1).returncode == 0
-        assert mock_run.call_count == 2
-
-    def test_unhashable_binary_is_not_cached(self) -> None:
-        """A binary that cannot be hashed still gets probed, every time."""
-        with patch(
-            "operate.services.deployment_runner.subprocess.run",
-            return_value=self._completed(),
-        ) as mock_run:
-            agent_runner_help(binary="/missing/agent_runner", timeout=1)
-            agent_runner_help(binary="/missing/agent_runner", timeout=1)
-        assert mock_run.call_count == 2
+        assert args == ["/fake/agent_runner", PASSWORD_STDIN_ARG]
+        assert use_stdin is True
 
 
 # ---------------------------------------------------------------------------

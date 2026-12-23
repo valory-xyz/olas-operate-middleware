@@ -16,28 +16,33 @@
 #   limitations under the License.
 #
 # ------------------------------------------------------------------------------
-"""Run an agent's own checks before it is started."""
+"""Check, before a start, that the hosts a service's package declares answer."""
 
-import json
 import os
-import subprocess  # nosec
+import time
 import typing as t
+from concurrent.futures import ThreadPoolExecutor, wait
 
+import requests
+from aea.helpers.env_vars import apply_env_variables
 from aea.helpers.logging import setup_logger
 
-from operate.operate_types import AgentIssue, PrestartCheckResult, PrestartCheckStatus
-from operate.services.agent_assets import get_agent_runner_path
-from operate.services.deployment_runner import (
-    BaseDeploymentRunner,
-    agent_runner_help,
-    inject_runtime_ca_bundle,
-    no_window_creationflags,
+from operate.exceptions import PackageServiceConfigError
+from operate.operate_types import (
+    AgentIssue,
+    DeclaredPrestartCheck,
+    PrestartCheckResult,
+    PrestartCheckStatus,
 )
+from operate.services.deployment_runner import inject_runtime_ca_bundle
 from operate.services.service import Service, agent_environment
+from operate.services.service_env import service_yaml_documents
 
-PRESTART_CHECK_COMMAND = "prestart-check"
-PRESTART_CHECK_TIMEOUT = 120  # seconds, the one-file binary's unpack included
-EXIT_CODE_STATUS = {0: PrestartCheckStatus.PASSED, 1: PrestartCheckStatus.FAILED}
+PRESTART_CHECK_KEY = "prestart_check"  # under the service document's `deployment`
+# Seconds, per request and for the whole check; hosts are probed in parallel.
+HOST_PROBE_TIMEOUT = 10
+# No backoff: a dropped connection usually clears at once, and a wait eats the 10 s deadline.
+HOST_PROBE_RETRIES = 2
 
 logger = setup_logger(name="operate.prestart_check")
 
@@ -52,108 +57,144 @@ def _result(
     return PrestartCheckResult(status=status, issues=issues or [])
 
 
-def _service_env(service: Service) -> t.Dict[str, str]:
-    """Return the environment the agent is started with, as far as its checks need it."""
-    env = {
-        **agent_environment(service, os.environ),
-        "PYTHONUTF8": "1",
-        "PYTHONIOENCODING": "utf8",
-    }
-    return inject_runtime_ca_bundle(env)
+def _logged_outcome(
+    service: Service, result: PrestartCheckResult, detail: str = ""
+) -> PrestartCheckResult:
+    logger.info(
+        f"Prestart check of {service.service_config_id}: {result['status'].value}{detail}"
+    )
+    return result
 
 
-def _parse_output(returncode: int, stdout: bytes) -> PrestartCheckResult:
-    """Parse what the agent runner's prestart check printed.
+def _is_non_empty_str(value: t.Any) -> bool:
+    return isinstance(value, str) and bool(value)
 
-    :raises PrestartCheckError: when the exit code or the output is not the contract's.
+
+def declared_prestart_check(service: Service) -> t.Optional[DeclaredPrestartCheck]:
+    """The check the package declares under `deployment.prestart_check`, env applied; None when it declares none.
+
+    :raises PrestartCheckError: when the service.yaml can't be read or the block is malformed.
     """
-    status = EXIT_CODE_STATUS.get(returncode)
-    if status is None:
-        raise PrestartCheckError(f"exited with code {returncode}")
     try:
-        output = json.loads(stdout.decode(errors="replace"))
-    except json.JSONDecodeError as e:
-        raise PrestartCheckError(f"printed no JSON result: {e}") from e
-    if (
-        not isinstance(output, dict)
-        or output.get("status") != status.value
-        or not isinstance(output.get("issues"), list)
+        service_document, *_ = service_yaml_documents(service.package_absolute_path)
+    except PackageServiceConfigError as e:
+        raise PrestartCheckError(f"cannot read the service.yaml: {e!r}") from e
+    if not isinstance(service_document, dict):
+        raise PrestartCheckError(
+            f"the service document is not a mapping: {service_document!r}"
+        )
+    deployment = service_document.get("deployment")
+    if not isinstance(deployment, dict) or PRESTART_CHECK_KEY not in deployment:
+        return None
+    block = deployment[PRESTART_CHECK_KEY]
+    if not isinstance(block, dict):
+        raise PrestartCheckError(f"{PRESTART_CHECK_KEY} is not a mapping: {block!r}")
+    # Pearl sends values it computes at deploy as empty strings before then; let the declared defaults apply.
+    env = {
+        name: value
+        for name, value in agent_environment(service, os.environ).items()
+        if value != ""
+    }
+    try:
+        hosts = apply_env_variables(block.get("hosts"), env)
+    except ValueError as e:  # a placeholder with no value and no default
+        raise PrestartCheckError(f"cannot resolve the declared hosts: {e!r}") from e
+    issue = block.get("issue")
+    if not (
+        isinstance(hosts, list)
+        and hosts
+        and all(_is_non_empty_str(host) for host in hosts)
+        and isinstance(issue, dict)
+        and all(
+            _is_non_empty_str(issue.get(key))
+            for key in ("code", "title", "description")
+        )
     ):
-        raise PrestartCheckError(f"printed {output!r} with exit code {returncode}")
-    issues = output["issues"]
-    if status == PrestartCheckStatus.PASSED:
-        return _result(status)
-    if not issues or not all(_is_issue(issue) for issue in issues):
-        raise PrestartCheckError(f"failed without valid issues: {issues!r}")
-    return _result(
-        status,
-        [
-            AgentIssue(
-                code=issue["code"],
-                title=issue["title"],
-                description=issue["description"],
+        raise PrestartCheckError(f"malformed {PRESTART_CHECK_KEY}: {block!r}")
+    return DeclaredPrestartCheck(
+        hosts=hosts,
+        issue=AgentIssue(
+            code=issue["code"], title=issue["title"], description=issue["description"]
+        ),
+    )
+
+
+def _is_reachable(url: str, ca_bundle: t.Union[str, bool], deadline: float) -> bool:
+    """Whether a host answers at all before the deadline; any HTTP status counts as an answer."""
+    for attempt in range(1 + HOST_PROBE_RETRIES):
+        timeout = min(HOST_PROBE_TIMEOUT, deadline - time.monotonic())
+        if timeout <= 0:
+            logger.warning(f"Host {url}: deadline reached before a retry")
+            return False
+        try:
+            requests.head(
+                url,
+                timeout=timeout,
+                allow_redirects=False,
+                verify=ca_bundle,
             )
-            for issue in issues
-        ],
-    )
-
-
-def _is_issue(issue: t.Any) -> bool:
-    return isinstance(issue, dict) and all(
-        isinstance(issue.get(key), str) for key in ("code", "title", "description")
-    )
+            return True
+        except (
+            requests.exceptions.MissingSchema,
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.InvalidURL,
+        ):
+            # A bad host is a config fault, not the network: let the check report error.
+            raise
+        except (requests.exceptions.Timeout, requests.exceptions.SSLError) as e:
+            logger.warning(f"Host {url} did not answer: {e!r}")
+            return False
+        except requests.exceptions.ConnectionError as e:
+            logger.warning(
+                f"Host {url} dropped the connection (attempt {attempt + 1}): {e!r}"
+            )
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"Host {url} did not answer: {e!r}")
+            return False
+    logger.warning(f"Host {url} unreachable after {1 + HOST_PROBE_RETRIES} attempts")
+    return False
 
 
 def run_prestart_check(service: Service) -> PrestartCheckResult:
-    """Run the agent runner's ``prestart-check`` command for a service.
+    """Check that the hosts the service's package declares answer; launches nothing.
 
     Never raises: anything that keeps the check from completing is an ``error``.
     """
     try:
-        binary = get_agent_runner_path(service_dir=service.path)
-        help_result = agent_runner_help(
-            binary=binary, timeout=BaseDeploymentRunner.PASSWORD_STDIN_PROBE_TIMEOUT
-        )
-        help_output = help_result.stdout.decode(errors="replace")
-        if PRESTART_CHECK_COMMAND not in help_output:
-            # A crashing --help says nothing about whether the command exists.
-            if help_result.returncode != 0:
-                raise PrestartCheckError(
-                    f"--help exited with code {help_result.returncode}: "
-                    f"{help_output[:200]!r}"
-                )
-            logger.info(f"Agent runner {binary} has no {PRESTART_CHECK_COMMAND}")
-            return _result(PrestartCheckStatus.NOT_SUPPORTED)
-        process = subprocess.run(  # nosec
-            [
-                binary,
-                PRESTART_CHECK_COMMAND,
-                "--service-dir",
-                str(service.package_absolute_path),
-            ],
-            cwd=service.path,
-            env=_service_env(service),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=PRESTART_CHECK_TIMEOUT,
-            check=False,
-            creationflags=no_window_creationflags(),
-        )
-    except Exception as e:  # pylint: disable=broad-except
-        logger.error(
-            f"Prestart check of {service.service_config_id} could not run: {e!r}"
+        declared = declared_prestart_check(service)
+        if declared is None:
+            return _logged_outcome(
+                service,
+                _result(PrestartCheckStatus.NOT_SUPPORTED),
+                f" (no deployment.{PRESTART_CHECK_KEY} declared)",
+            )
+        hosts = declared["hosts"]
+        env = inject_runtime_ca_bundle(agent_environment(service, os.environ))
+        ca_bundle: t.Union[str, bool] = env.get("REQUESTS_CA_BUNDLE") or True
+        deadline = time.monotonic() + HOST_PROBE_TIMEOUT
+        executor = ThreadPoolExecutor(max_workers=len(hosts))
+        try:
+            futures = {
+                executor.submit(_is_reachable, url, ca_bundle, deadline): url
+                for url in hosts
+            }
+            # requests times connect and each read apart and DNS not at all, so bound the whole check here.
+            done, pending = wait(futures, timeout=HOST_PROBE_TIMEOUT)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        for future in pending:
+            logger.warning(
+                f"Host {futures[future]} did not answer within {HOST_PROBE_TIMEOUT} s"
+            )
+        reachable = [future.result() for future in done] + [False] * len(pending)
+    except Exception:  # pylint: disable=broad-except
+        logger.exception(
+            f"Prestart check of {service.service_config_id} could not complete"
         )
         return _result(PrestartCheckStatus.ERROR)
-    try:
-        result = _parse_output(process.returncode, process.stdout)
-    except PrestartCheckError as e:
-        stderr = process.stderr.decode(errors="replace")[-1000:]
-        logger.error(
-            f"Prestart check of {service.service_config_id} {e}; stderr: {stderr}"
-        )
-        return _result(PrestartCheckStatus.ERROR)
-    logger.info(
-        f"Prestart check of {service.service_config_id}: {result['status'].value}"
+    result = (
+        _result(PrestartCheckStatus.PASSED)
+        if all(reachable)
+        else _result(PrestartCheckStatus.FAILED, [declared["issue"]])
     )
-    return result
+    return _logged_outcome(service, result)
