@@ -153,7 +153,7 @@ def test_launch_imported_from_subprocess_is_checked() -> None:
 
 
 def test_launch_through_an_aliased_subprocess_module_is_checked() -> None:
-    """A launch through ``import subprocess as <name>`` is checked like ``subprocess.<name>``."""
+    """A launch through an aliased ``subprocess`` module is checked like one through ``subprocess``."""
     source = (
         "import subprocess as sp\n"
         "sp.Popen(args)\n"
