@@ -26,14 +26,13 @@ import traceback
 import typing as t
 from pathlib import Path
 from time import time
-from urllib.parse import urlparse
 
 from aea_ledger_ethereum import EthereumCrypto
 from web3 import Web3
 
 from operate.constants import PEARL_STORE_JSON, USER_JSON, ZERO_ADDRESS
 from operate.keys import KeysManager
-from operate.ledger import get_default_rpc, is_retired_rpc
+from operate.ledger import get_default_rpc, get_rpc_host, is_retired_rpc
 from operate.operate_types import AgentRelease as AgentReleaseType
 from operate.operate_types import (
     AgentReleaseRepo,
@@ -171,7 +170,7 @@ class MigrationManager:
             if not is_retired_rpc(rpc):
                 continue
 
-            retired_host = urlparse(rpc).hostname
+            retired_host = get_rpc_host(rpc)
             try:
                 # Configs before version 4 key chains by chain id
                 chain = (
@@ -448,6 +447,8 @@ class MigrationManager:
             if data["name"] is None:
                 data["name"] = release_data.repo  # pragma: no cover
 
+        # Older-version steps can move or rename chains, so check the final layout too
+        self._replace_retired_rpcs(data, path.name)
         data["version"] = SERVICE_CONFIG_VERSION
 
         # Redownload service path

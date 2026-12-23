@@ -49,6 +49,8 @@ That persisted service state includes, at a durable level:
 
 This local record is the middleware’s persistent view of the service. It is not a replacement for the protocol state, but it must stay aligned with it.
 
+On every daemon start, a saved chain RPC on a decommissioned host (`RETIRED_RPC_HOSTS` in `operate/ledger`) is replaced with that chain's default RPC, so background work such as the retired-program unstake does not keep failing on it. RPCs on any other host are kept.
+
 ## Service coordination
 
 Above each individual service, the middleware maintains a coordination layer for the set of locally known services.
