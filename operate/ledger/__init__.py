@@ -23,6 +23,7 @@ import os
 import typing as t
 from copy import deepcopy
 from math import ceil
+from urllib.parse import urlparse
 
 from aea.crypto.base import LedgerApi
 from aea.crypto.registries import make_ledger_api
@@ -70,6 +71,9 @@ DEFAULT_RPCS = {
     Chain.SOLANA: SOLANA_RPC,
 }
 
+# Decommissioned RPC hosts a saved service config may still point at
+RETIRED_RPC_HOSTS: t.Tuple[str, ...] = ("rpc-gate.autonolas.tech",)
+
 # Base currency for each chain
 CURRENCY_DENOMS = {
     Chain.ARBITRUM_ONE: "ETH",
@@ -104,6 +108,17 @@ NATIVE_CURRENCY_DECIMALS = 18
 def get_default_rpc(chain: Chain) -> str:
     """Get default RPC chain type."""
     return DEFAULT_RPCS[chain]
+
+
+def is_retired_rpc(rpc: t.Optional[str]) -> bool:
+    """Whether the RPC URL's host is a decommissioned one."""
+    if not rpc:
+        return False
+    try:
+        host = urlparse(rpc).hostname
+    except ValueError:
+        return False
+    return host in RETIRED_RPC_HOSTS
 
 
 def get_currency_denom(chain: Chain) -> str:

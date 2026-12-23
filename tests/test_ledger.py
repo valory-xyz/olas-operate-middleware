@@ -35,6 +35,7 @@ from operate.ledger import (
     GAS_ESTIMATE_FALLBACK_ADDRESSES,
     PEARL_RPC_PROXY,
     get_currency_smallest_unit,
+    is_retired_rpc,
     make_chain_ledger_api,
     update_tx_with_gas_estimate,
     update_tx_with_gas_pricing,
@@ -90,6 +91,46 @@ class TestDefaultRpcs:
         """Test an env value replaces the default."""
         env = {**os.environ, env_var: "https://rpc.example.org"}
         assert _default_rpc_in_fresh_process(chain, env) == "https://rpc.example.org"
+
+
+class TestIsRetiredRpc:
+    """Tests for is_retired_rpc."""
+
+    @pytest.mark.parametrize(
+        "rpc",
+        [
+            "https://rpc-gate.autonolas.tech/gnosis-rpc/",
+            "https://rpc-gate.autonolas.tech/base-rpc",
+            "https://RPC-Gate.Autonolas.Tech/gnosis-rpc/",
+            "http://rpc-gate.autonolas.tech",
+            "https://rpc-gate.autonolas.tech:443/gnosis-rpc/",
+        ],
+    )
+    def test_is_retired_rpc_matches_host_variants(self, rpc: str) -> None:
+        """Test path, case, port and trailing-slash variants of a retired host match."""
+        assert is_retired_rpc(rpc) is True
+
+    @pytest.mark.parametrize(
+        "rpc",
+        [
+            "https://rpc-gate.autonolas.tech.example.com/gnosis-rpc/",
+            "https://example.com/rpc-gate.autonolas.tech/gnosis-rpc/",
+            "https://proxy.autonolas.tech/pearl/gnosis-rpc",
+            "https://my-node.example.org/rpc-gate",
+        ],
+    )
+    def test_is_retired_rpc_rejects_lookalikes(self, rpc: str) -> None:
+        """Test hosts that only contain the retired host's name do not match."""
+        assert is_retired_rpc(rpc) is False
+
+    @pytest.mark.parametrize(
+        "rpc", [None, "", "rpc-gate.autonolas.tech/gnosis-rpc/", "http://[::1"]
+    )
+    def test_is_retired_rpc_handles_missing_or_invalid(
+        self, rpc: t.Optional[str]
+    ) -> None:
+        """Test a missing or unparsable RPC is not retired and does not raise."""
+        assert is_retired_rpc(rpc) is False
 
 
 class TestGetCurrencySmallestUnit:
