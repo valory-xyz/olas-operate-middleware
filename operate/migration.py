@@ -172,22 +172,17 @@ class MigrationManager:
 
             retired_host = get_rpc_host(rpc)
             try:
-                # Configs before version 4 key chains by chain id
-                chain = (
-                    Chain.from_id(int(chain_key))
-                    if chain_key.isdigit()
-                    else Chain(chain_key)
-                )
+                chain = Chain(chain_key)
                 default_rpc = get_default_rpc(chain)
             except (KeyError, ValueError):
-                self.logger.warning(
+                self.logger.error(
                     f"Service {service_id}: no default RPC for chain {chain_key}; "
                     f"keeping its RPC on retired host {retired_host}."
                 )
                 continue
 
             if is_retired_rpc(default_rpc):
-                self.logger.warning(
+                self.logger.error(
                     f"Service {service_id}: the default {chain.value} RPC is itself on "
                     f"a retired host; keeping the saved RPC on {retired_host}."
                 )
@@ -240,8 +235,11 @@ class MigrationManager:
                 f"Service configuration in {path} has version {version}, which means it was created with a newer version of olas-operate-middleware. Only configuration versions <= {SERVICE_CONFIG_VERSION} are supported by this version of olas-operate-middleware."
             )
 
-        # Version-independent fix-ups, run on every start
-        rpcs_replaced = self._replace_retired_rpcs(data, path.name)
+        # Older configs get this after their version steps, once chains are keyed by name
+        rpcs_replaced = (
+            version == SERVICE_CONFIG_VERSION
+            and self._replace_retired_rpcs(data, path.name)
+        )
 
         # Complete missing env vars for trader
         is_trader = "trader" in data["name"].lower()
@@ -447,7 +445,6 @@ class MigrationManager:
             if data["name"] is None:
                 data["name"] = release_data.repo  # pragma: no cover
 
-        # Older-version steps can move or rename chains, so check the final layout too
         self._replace_retired_rpcs(data, path.name)
         data["version"] = SERVICE_CONFIG_VERSION
 

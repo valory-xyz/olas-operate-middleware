@@ -34,7 +34,9 @@ from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     GAS_ESTIMATE_FALLBACK_ADDRESSES,
     PEARL_RPC_PROXY,
+    RETIRED_RPC_HOSTS,
     get_currency_smallest_unit,
+    get_rpc_host,
     is_retired_rpc,
     make_chain_ledger_api,
     update_tx_with_gas_estimate,
@@ -122,6 +124,11 @@ class TestIsRetiredRpc:
     def test_is_retired_rpc_rejects_lookalikes(self, rpc: str) -> None:
         """Test hosts that only contain the retired host's name do not match."""
         assert is_retired_rpc(rpc) is False
+
+    @pytest.mark.parametrize("host", RETIRED_RPC_HOSTS)
+    def test_retired_rpc_hosts_are_bare_lowercase_hostnames(self, host: str) -> None:
+        """Test each entry is in the form get_rpc_host returns, so it can ever match."""
+        assert get_rpc_host(f"https://{host}/") == host
 
     @pytest.mark.parametrize(
         "rpc", [None, "", "rpc-gate.autonolas.tech/gnosis-rpc/", "http://[::1"]
