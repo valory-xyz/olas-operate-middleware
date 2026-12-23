@@ -2414,7 +2414,11 @@ class TestHostPythonStartAgent:
         ("start_args", "use_stdin", "expected_stdin"),
         [
             (["/fake/runner", PASSWORD_STDIN_ARG], True, subprocess.PIPE),
-            (["/fake/runner", "--password", "pw"], False, None),  # nosec B106
+            (
+                ["/fake/runner", "--password", "pw"],
+                False,
+                subprocess.DEVNULL,
+            ),  # nosec B106
         ],
         ids=["stdin_capable", "legacy_argv"],
     )

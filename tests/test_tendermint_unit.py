@@ -192,7 +192,9 @@ class TestTendermintNodeMethods:
         node = self._make_node()
         with patch("operate.services.utils.tendermint.subprocess.call") as mock_call:
             node.init()
-        mock_call.assert_called_once_with(["tendermint", "init"])
+        mock_call.assert_called_once_with(
+            ["tendermint", "init"], stdin=subprocess.DEVNULL
+        )
 
     def test_monitor_none_monitoring_raises(self) -> None:
         """_monitor_tendermint_process raises ValueError when _monitoring is None."""
