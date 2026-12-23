@@ -241,7 +241,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
   - Wallet and Safe management
   - Recovery workflows
   - Bridge operations for cross-chain transfers
-- `launch.py`: reads the launch config from stdin, and the middleware that requires its token on every request and a JSON `Content-Type` on every write
+- `launch.py`: reads the launch config from stdin, `detach_stdin` (stdin to the null device, and on Windows the standard input handle too), and the middleware that requires its token on every request and a JSON `Content-Type` on every write
 - `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
 - `request_log.py`: `RequestSummaryMiddleware`, one `<METHOD> <route template> <status> <ms>ms` line per write or failed request (uvicorn's access log is off; no body is logged)
 - See `docs/api.md` for comprehensive API documentation
@@ -298,6 +298,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - **Service config:** `service.yaml` from open-autonomy with chain-specific `chain_configs` and IPFS hash history
 - **Code exclusions:** `operate/data/` is auto-generated and excluded from linting; see `tox.ini` for mypy exclusions
 - **Accepted service packages:** see `docs/services-and-deployment.md#accepted-service-packages`
+- **Child processes:** every `subprocess` launch under `operate/` passes its own `stdin` (`subprocess.DEVNULL`, or `PIPE if <key on stdin> else DEVNULL`), never `None`; `tests/test_subprocess_stdin.py` enforces it. On Windows a packaged build can fail to start a child that inherits stdin; `tests/packaged_launch/` checks this in a PyInstaller build (`pyinstaller ... tests/packaged_launch/program.py --onedir`, then `python tests/packaged_launch/drive.py <built .exe>`)
 
 ## Working with Smart Contracts
 
