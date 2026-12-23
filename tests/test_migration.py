@@ -295,6 +295,7 @@ class TestMigrateServiceRetiredRpc:
             manager._migrate_service(service_dir)  # pylint: disable=protected-access
 
         assert _saved_rpcs(service_dir) == {"optimism": OPTIMISM_DEFAULT_RPC}
+        manager.logger.error.assert_not_called()  # type: ignore[attr-defined]
 
 
 class TestMigrateWallets:
