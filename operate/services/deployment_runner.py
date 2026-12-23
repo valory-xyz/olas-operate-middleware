@@ -347,6 +347,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             args=args,
             cwd=cwd,
             env=without_account_password(os.environ),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -940,7 +941,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=args,
             cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
@@ -962,6 +963,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=[self._tendermint_bin],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,
@@ -1089,7 +1091,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
@@ -1113,6 +1115,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=[self._tendermint_bin],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,
@@ -1151,7 +1154,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
             args=args,
             cwd=str(working_dir / constants.DEPLOYMENT_AGENT_DIR),
             env=env,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             creationflags=(
@@ -1197,6 +1200,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
                 str(constants.TENDERMINT_COM_PORT),
             ],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,

@@ -42,6 +42,7 @@ from operate.services.deployment_runner import (
     PortInUseError,
     PyInstallerHostDeploymentRunnerLinux,
     PyInstallerHostDeploymentRunnerMac,
+    PyInstallerHostDeploymentRunnerWindows,
     _is_alive,
     _kill_process,
     get_port_listener_pids,
@@ -2177,7 +2178,7 @@ class TestPyInstallerMacStartProcessMethods:
 
         assert result is mock_popen
         mock_popen_cls.assert_called_once()
-        assert mock_popen_cls.call_args.kwargs["stdin"] is None
+        assert mock_popen_cls.call_args.kwargs["stdin"] is subprocess.DEVNULL
 
     def test_start_agent_process_pipes_password_via_stdin(self, tmp_path: Path) -> None:
         """With a stdin-capable binary the password goes down a stdin pipe."""
@@ -2247,6 +2248,68 @@ class TestPyInstallerMacStartProcessMethods:
 
         assert result is mock_popen
         mock_popen_cls.assert_called_once()
+        assert mock_popen_cls.call_args.kwargs["stdin"] is subprocess.DEVNULL
+
+
+# ---------------------------------------------------------------------------
+# PyInstallerHostDeploymentRunnerWindows._start_agent_process / _start_tendermint_process
+# ---------------------------------------------------------------------------
+
+
+class TestPyInstallerWindowsStartProcessStdin:
+    """The Windows runner gives every child its own stdin, never the daemon's."""
+
+    @staticmethod
+    def _runner(tmp_path: Path, is_aea: bool) -> PyInstallerHostDeploymentRunnerWindows:
+        build_dir = tmp_path / "svc" / "hash" / "build"
+        (build_dir / "agent").mkdir(parents=True)
+        with patch.object(
+            PyInstallerHostDeploymentRunnerWindows, "set_windows_object_job"
+        ):
+            return PyInstallerHostDeploymentRunnerWindows(build_dir, is_aea=is_aea)
+
+    @pytest.mark.parametrize(
+        ("is_aea", "expected_stdin"),
+        [(True, subprocess.DEVNULL), (False, subprocess.PIPE)],
+    )
+    def test_agent_gets_a_pipe_for_the_key_else_the_null_device(
+        self, tmp_path: Path, is_aea: bool, expected_stdin: int
+    ) -> None:
+        """An aea agent (key on argv) gets the null device; one that reads its key on stdin gets a pipe."""
+        runner = self._runner(tmp_path, is_aea=is_aea)
+        with (
+            patch.object(runner, "_open_agent_runner_log_file"),
+            patch.object(runner, "assign_to_job"),
+            patch.object(runner, "_deliver_key_secret_or_kill"),
+            patch.object(
+                type(runner),
+                "_agent_runner_bin",
+                new_callable=PropertyMock,
+                return_value="/fake/runner",
+            ),
+            patch(
+                "operate.services.deployment_runner.subprocess.Popen"
+            ) as mock_popen_cls,
+        ):
+            runner._start_agent_process(
+                env={},
+                working_dir=runner._work_directory,
+                key_secret="pw",  # nosec B106
+            )
+        assert mock_popen_cls.call_args.kwargs["stdin"] == expected_stdin
+
+    def test_tendermint_gets_the_null_device(self, tmp_path: Path) -> None:
+        """Tendermint's wrapper gets the null device as stdin."""
+        runner = self._runner(tmp_path, is_aea=True)
+        with (
+            patch.object(runner, "_open_tendermint_log_file"),
+            patch.object(runner, "assign_to_job"),
+            patch(
+                "operate.services.deployment_runner.subprocess.Popen"
+            ) as mock_popen_cls,
+        ):
+            runner._start_tendermint_process(env={}, working_dir=runner._work_directory)
+        assert mock_popen_cls.call_args.kwargs["stdin"] == subprocess.DEVNULL
 
 
 # ---------------------------------------------------------------------------

@@ -443,6 +443,7 @@ class HostDeploymentGenerator(BaseDeploymentGenerator):
                 tmhome,
                 "init",
             ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
