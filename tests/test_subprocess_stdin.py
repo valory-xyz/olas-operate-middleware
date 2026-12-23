@@ -90,12 +90,11 @@ def _module_launches_without_stdin() -> t.Dict[str, t.List[int]]:
 
 def test_every_launch_in_operate_sets_its_own_stdin() -> None:
     """No launch in ``operate/`` beyond the allowed ones leaves stdin unset, and each allowed one still exists."""
-    counts = {
-        module: len(lines) for module, lines in _module_launches_without_stdin().items()
-    }
+    found = _module_launches_without_stdin()
+    counts = {module: len(lines) for module, lines in found.items()}
     assert (
         counts == LAUNCHES_ALLOWED_TO_INHERIT_STDIN
-    ), f"Launches without their own stdin: {_module_launches_without_stdin()}"
+    ), f"Launches without their own stdin: {found}"
 
 
 @pytest.mark.parametrize(

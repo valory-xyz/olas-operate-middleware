@@ -153,6 +153,7 @@ def test_detach_stdin_points_fd_0_at_the_null_device() -> None:
         patch("operate.operate_http.launch.os.open", return_value=42) as os_open,
         patch("operate.operate_http.launch.os.dup2") as dup2,
         patch("operate.operate_http.launch.os.close") as close,
+        patch("operate.operate_http.launch.platform.system", return_value="Linux"),
     ):
         detach_stdin()
     mock_sys.stdin.close.assert_called_once()
