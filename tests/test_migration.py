@@ -21,6 +21,7 @@
 
 import json
 import logging
+import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -30,10 +31,204 @@ from operate.constants import PEARL_STORE_JSON
 from operate.exceptions import PackageCidMismatchError
 from operate.keys import KeysManager
 from operate.migration import MigrationManager
-from operate.operate_types import LedgerType, PEARL_STORE_VERSION
+from operate.operate_types import Chain, LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
 
 from tests.test_service_package_download import OTHER_CID, _serve_fixture
+
+RETIRED_GNOSIS_RPC = "https://rpc-gate.autonolas.tech/gnosis-rpc/"
+CUSTOM_RPC = "https://my-node.example.org/gnosis"
+GNOSIS_DEFAULT_RPC = "https://default.example.org/gnosis-rpc"
+BASE_DEFAULT_RPC = "https://default.example.org/base-rpc"
+
+
+@pytest.fixture
+def default_rpcs(monkeypatch: pytest.MonkeyPatch) -> t.Dict[Chain, str]:
+    """Pin the default RPCs, which the environment can override."""
+    rpcs = {Chain.GNOSIS: GNOSIS_DEFAULT_RPC, Chain.BASE: BASE_DEFAULT_RPC}
+    monkeypatch.setattr("operate.ledger.DEFAULT_RPCS", rpcs)
+    return rpcs
+
+
+def _write_service_with_rpcs(
+    tmp_path: Path, rpcs: t.Dict[str, str], version: int = SERVICE_CONFIG_VERSION
+) -> Path:
+    """Write a service config whose chains save the given RPCs; return its dir."""
+    service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}rpc"
+    service_dir.mkdir()
+    config_data = {
+        "name": "Test Service",
+        "version": version,
+        "service_config_id": service_dir.name,
+        "chain_configs": {
+            chain: {"ledger_config": {"rpc": rpc, "chain": chain}}
+            for chain, rpc in rpcs.items()
+        },
+    }
+    (service_dir / "config.json").write_text(json.dumps(config_data), encoding="utf-8")
+    return service_dir
+
+
+def _saved_rpcs(service_dir: Path) -> t.Dict[str, str]:
+    """Read each chain's saved RPC back from disk."""
+    data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+    return {
+        chain: config["ledger_config"]["rpc"]
+        for chain, config in data["chain_configs"].items()
+    }
+
+
+@pytest.mark.usefixtures("default_rpcs")
+class TestMigrateServiceRetiredRpc:
+    """Tests for the retired-RPC step of MigrationManager._migrate_service."""
+
+    def test_migrate_service_replaces_retired_rpc(self, tmp_path: Path) -> None:
+        """Test a Gnosis RPC on the retired host is replaced by the Gnosis default."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(tmp_path, {"gnosis": RETIRED_GNOSIS_RPC})
+
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert _saved_rpcs(service_dir) == {"gnosis": GNOSIS_DEFAULT_RPC}
+        logged = str(manager.logger.info.call_args_list)  # type: ignore[attr-defined]
+        assert "rpc-gate.autonolas.tech" in logged
+        assert RETIRED_GNOSIS_RPC not in logged
+
+    def test_migrate_service_replaces_retired_rpc_at_current_version(
+        self, tmp_path: Path
+    ) -> None:
+        """Test the step runs on a current-version config and keeps its version."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(tmp_path, {"gnosis": RETIRED_GNOSIS_RPC})
+
+        result = manager._migrate_service(  # pylint: disable=protected-access
+            service_dir
+        )
+
+        assert result is False
+        data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert data["version"] == SERVICE_CONFIG_VERSION
+        assert _saved_rpcs(service_dir) == {"gnosis": GNOSIS_DEFAULT_RPC}
+
+    @pytest.mark.parametrize(
+        "rpc", [GNOSIS_DEFAULT_RPC, CUSTOM_RPC], ids=["default", "custom"]
+    )
+    def test_migrate_service_keeps_rpc_on_other_host(
+        self, tmp_path: Path, rpc: str
+    ) -> None:
+        """Test the default RPC and a user's own RPC are kept and the file not rewritten."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(tmp_path, {"gnosis": rpc})
+        config_file = service_dir / "config.json"
+        before = config_file.read_text(encoding="utf-8")
+
+        with patch("operate.migration.json.dump") as dump:
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        dump.assert_not_called()
+        assert config_file.read_text(encoding="utf-8") == before
+
+    def test_migrate_service_replaces_only_retired_chains(self, tmp_path: Path) -> None:
+        """Test only the chain on the retired host is replaced."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(
+            tmp_path,
+            {
+                "gnosis": RETIRED_GNOSIS_RPC,
+                "base": "https://rpc-gate.autonolas.tech/base-rpc",
+                "optimism": CUSTOM_RPC,
+            },
+        )
+
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert _saved_rpcs(service_dir) == {
+            "gnosis": GNOSIS_DEFAULT_RPC,
+            "base": BASE_DEFAULT_RPC,
+            "optimism": CUSTOM_RPC,
+        }
+
+    def test_migrate_service_retired_rpc_idempotent(self, tmp_path: Path) -> None:
+        """Test a second start after the rewrite changes nothing."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(tmp_path, {"gnosis": RETIRED_GNOSIS_RPC})
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        after_first = (service_dir / "config.json").read_text(encoding="utf-8")
+
+        with patch("operate.migration.json.dump") as dump:
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        dump.assert_not_called()
+        assert (service_dir / "config.json").read_text(encoding="utf-8") == after_first
+
+    def test_migrate_service_skips_when_default_is_retired(
+        self, tmp_path: Path, default_rpcs: t.Dict[Chain, str]
+    ) -> None:
+        """Test a default RPC that is itself on a retired host is not written, and is logged."""
+        default_rpcs[Chain.GNOSIS] = "https://rpc-gate.autonolas.tech/other/"
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(tmp_path, {"gnosis": RETIRED_GNOSIS_RPC})
+
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert _saved_rpcs(service_dir) == {"gnosis": RETIRED_GNOSIS_RPC}
+        manager.logger.warning.assert_called()  # type: ignore[attr-defined]
+
+    def test_migrate_service_skips_unknown_chain(self, tmp_path: Path) -> None:
+        """Test a chain key with no known chain keeps its RPC and does not stop the others."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(
+            tmp_path, {"optimistic": RETIRED_GNOSIS_RPC, "gnosis": RETIRED_GNOSIS_RPC}
+        )
+
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert _saved_rpcs(service_dir) == {
+            "optimistic": RETIRED_GNOSIS_RPC,
+            "gnosis": GNOSIS_DEFAULT_RPC,
+        }
+        manager.logger.warning.assert_called()  # type: ignore[attr-defined]
+
+    def test_migrate_service_replaces_retired_rpc_with_version_upgrade(
+        self, tmp_path: Path
+    ) -> None:
+        """Test an older config gets the rewrite and still runs its older-version steps."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v7rpc"
+        service_dir.mkdir()
+        config_data = {
+            "name": "Test Service",
+            "version": 7,
+            "hash": "bafybeiFakeHash",
+            "package_path": "trader_pearl",
+            "agent_addresses": [],
+            "home_chain": "gnosis",
+            "chain_configs": {
+                "gnosis": {
+                    "ledger_config": {"rpc": RETIRED_GNOSIS_RPC, "chain": "gnosis"},
+                    "chain_data": {"multisig": "0xm"},
+                }
+            },
+            "env_variables": {},
+        }
+        (service_dir / "config.json").write_text(
+            json.dumps(config_data), encoding="utf-8"
+        )
+        mock_pkg = service_dir / "trader_pearl"
+        mock_pkg.mkdir()
+
+        with patch("operate.migration.download_verified", return_value=mock_pkg):
+            result = manager._migrate_service(  # pylint: disable=protected-access
+                service_dir
+            )
+
+        assert result is True
+        data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert data["version"] == SERVICE_CONFIG_VERSION
+        assert data["chain_configs"]["gnosis"]["chain_data"]["multisig"] != "0xm"
+        assert data["chain_configs"]["gnosis"]["ledger_config"]["rpc"] == (
+            GNOSIS_DEFAULT_RPC
+        )
 
 
 class TestMigrateWallets:
