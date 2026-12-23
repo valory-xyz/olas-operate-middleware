@@ -161,6 +161,74 @@ def test_detach_stdin_points_fd_0_at_the_null_device() -> None:
     close.assert_called_once_with(42)
 
 
+def _detach_calls(set_std_handle_result: int = 1) -> MagicMock:
+    """One mock recording ``dup2`` and the Win32 calls in order, with fd 0's handle 77."""
+    calls = MagicMock()
+    calls.ctypes.windll.kernel32.SetStdHandle.return_value = set_std_handle_result
+    calls.msvcrt.get_osfhandle.return_value = 77
+    return calls
+
+
+def _detach_stdin_on(system: str, calls: MagicMock) -> None:
+    """Run ``detach_stdin`` as on ``system``, with ``calls`` standing in for ``dup2``, ``ctypes`` and ``msvcrt``."""
+    with (
+        patch("operate.operate_http.launch.sys"),
+        patch("operate.operate_http.launch.os.open", return_value=42),
+        patch("operate.operate_http.launch.os.dup2", calls.dup2),
+        patch("operate.operate_http.launch.os.close"),
+        patch("operate.operate_http.launch.platform.system", return_value=system),
+        patch("operate.operate_http.launch.ctypes", calls.ctypes),
+        patch.dict(sys.modules, {"msvcrt": calls.msvcrt}),
+    ):
+        detach_stdin()
+
+
+def test_detach_stdin_makes_fd_0_the_windows_standard_input_handle() -> None:
+    """On Windows, once fd 0 is the null device, its handle becomes the standard input handle (STD_INPUT_HANDLE, -10)."""
+    calls = _detach_calls()
+    _detach_stdin_on("Windows", calls)
+    calls.msvcrt.get_osfhandle.assert_called_once_with(0)
+    calls.ctypes.c_void_p.assert_called_once_with(77)
+    calls.ctypes.windll.kernel32.SetStdHandle.assert_called_once_with(
+        -10, calls.ctypes.c_void_p.return_value
+    )
+    order = [
+        name
+        for name, _, _ in calls.mock_calls
+        if name.endswith(("dup2", "SetStdHandle"))
+    ]
+    assert order == ["dup2", "ctypes.windll.kernel32.SetStdHandle"]
+
+
+def test_detach_stdin_logs_and_continues_when_set_std_handle_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed ``SetStdHandle`` is logged, without the token, and ``detach_stdin`` returns normally."""
+    calls = _detach_calls(set_std_handle_result=0)
+    with caplog.at_level(logging.ERROR, logger="operate.operate_http.launch"):
+        _detach_stdin_on("Windows", calls)
+    assert "Could not set the standard input handle" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
+def test_detach_stdin_leaves_the_standard_input_handle_off_windows(system: str) -> None:
+    """On macOS and Linux only fd 0 is replaced."""
+    calls = _detach_calls()
+    _detach_stdin_on(system, calls)
+    calls.dup2.assert_called_once_with(42, 0)
+    calls.ctypes.windll.kernel32.SetStdHandle.assert_not_called()
+
+
+def test_detach_stdin_stops_when_fd_0_cannot_be_replaced() -> None:
+    """If fd 0 cannot point at the null device, the error stops the daemon before any handle is set."""
+    calls = _detach_calls()
+    calls.dup2.side_effect = OSError("dup2 failed")
+    with pytest.raises(OSError, match="dup2 failed"):
+        _detach_stdin_on("Windows", calls)
+    calls.ctypes.windll.kernel32.SetStdHandle.assert_not_called()
+
+
 def _run_daemon(home: t.Optional[Path]) -> MagicMock:
     """Run ``operate daemon`` with its steps stubbed on one parent mock, in call order."""
     from operate.cli import _daemon  # pylint: disable=import-outside-toplevel
