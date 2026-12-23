@@ -28,7 +28,7 @@ import pytest
 OPERATE_DIR = Path(__file__).parent.parent / "operate"
 LAUNCH_FUNCTIONS = frozenset({"Popen", "run", "call", "check_call", "check_output"})
 # The quickstart command line never detaches stdin, and this launch is the user's own command.
-LAUNCHES_ALLOWED_TO_INHERIT_STDIN = frozenset({"quickstart/analyse_logs.py"})
+LAUNCHES_ALLOWED_TO_INHERIT_STDIN = {"quickstart/analyse_logs.py": 1}
 
 
 def _subprocess_launch_names(tree: ast.Module) -> t.Set[str]:
@@ -89,18 +89,13 @@ def _module_launches_without_stdin() -> t.Dict[str, t.List[int]]:
 
 
 def test_every_launch_in_operate_sets_its_own_stdin() -> None:
-    """No launch in ``operate/`` outside the allowed modules leaves stdin unset."""
-    offenders = {
-        module: lines
-        for module, lines in _module_launches_without_stdin().items()
-        if module not in LAUNCHES_ALLOWED_TO_INHERIT_STDIN
+    """No launch in ``operate/`` beyond the allowed ones leaves stdin unset, and each allowed one still exists."""
+    counts = {
+        module: len(lines) for module, lines in _module_launches_without_stdin().items()
     }
-    assert not offenders, f"Launches without their own stdin: {offenders}"
-
-
-def test_allowed_modules_still_have_a_launch_without_stdin() -> None:
-    """Each allowed module still needs its exception, so none outlives its reason."""
-    assert LAUNCHES_ALLOWED_TO_INHERIT_STDIN <= set(_module_launches_without_stdin())
+    assert (
+        counts == LAUNCHES_ALLOWED_TO_INHERIT_STDIN
+    ), f"Launches without their own stdin: {_module_launches_without_stdin()}"
 
 
 @pytest.mark.parametrize(

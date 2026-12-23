@@ -126,11 +126,12 @@ def _set_std_input_handle_to_fd_0() -> None:
     """Make fd 0's handle the Windows standard input handle, which a packaged build can leave naming the closed one."""
     import msvcrt  # type: ignore[import] # pylint: disable=import-outside-toplevel,import-error
 
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     handle = msvcrt.get_osfhandle(0)  # type: ignore[attr-defined]
     if not kernel32.SetStdHandle(STD_INPUT_HANDLE, ctypes.c_void_p(handle)):
+        error = ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
         logger.error(
-            f"Could not set the standard input handle to the null device: {ctypes.WinError()}"  # type: ignore[attr-defined]
+            f"Could not set the standard input handle to the null device: {error}"
         )
 
 
