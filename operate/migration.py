@@ -191,7 +191,7 @@ class MigrationManager:
             ledger_config["rpc"] = default_rpc
             replaced = True
             self.logger.info(
-                f"Service {service_id}: replaced the {chain.value} RPC on retired host "
+                f"Service {service_id}: replacing the {chain.value} RPC on retired host "
                 f"{retired_host} with the default RPC."
             )
         return replaced

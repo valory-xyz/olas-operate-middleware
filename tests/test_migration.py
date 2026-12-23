@@ -30,7 +30,7 @@ import pytest
 from operate.constants import PEARL_STORE_JSON
 from operate.exceptions import PackageCidMismatchError
 from operate.keys import KeysManager
-from operate.migration import MigrationManager
+from operate.migration import DEFAULT_TRADER_ENV_VARS, MigrationManager
 from operate.operate_types import Chain, LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
 
@@ -55,12 +55,14 @@ def default_rpcs(monkeypatch: pytest.MonkeyPatch) -> t.Dict[Chain, str]:
     return rpcs
 
 
-def _write_service_with_rpcs(tmp_path: Path, rpcs: t.Dict[str, str]) -> Path:
+def _write_service_with_rpcs(
+    tmp_path: Path, rpcs: t.Dict[str, str], name: str = "Test Service"
+) -> Path:
     """Write a service config whose chains save the given RPCs; return its dir."""
     service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}rpc"
     service_dir.mkdir()
     config_data = {
-        "name": "Test Service",
+        "name": name,
         "version": SERVICE_CONFIG_VERSION,
         "service_config_id": service_dir.name,
         "chain_configs": {
@@ -163,6 +165,21 @@ class TestMigrateServiceRetiredRpc:
         data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
         assert data["version"] == SERVICE_CONFIG_VERSION
         assert _saved_rpcs(service_dir) == {"gnosis": GNOSIS_DEFAULT_RPC}
+
+    def test_migrate_service_replaces_retired_rpc_for_trader(
+        self, tmp_path: Path
+    ) -> None:
+        """Test a trader gets both the RPC rewrite and its missing env vars."""
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        service_dir = _write_service_with_rpcs(
+            tmp_path, {"gnosis": RETIRED_GNOSIS_RPC}, name="Trader Agent"
+        )
+
+        manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+        assert _saved_rpcs(service_dir) == {"gnosis": GNOSIS_DEFAULT_RPC}
+        data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+        assert data["env_variables"] == DEFAULT_TRADER_ENV_VARS
 
     def test_migrate_service_keeps_default_rpc(self, tmp_path: Path) -> None:
         """Test the default RPC is kept and the file not rewritten."""
