@@ -81,6 +81,45 @@ def _saved_rpcs(service_dir: Path) -> t.Dict[str, str]:
     }
 
 
+def _write_v7_service_with_rpc(tmp_path: Path, chain: str, rpc: str) -> Path:
+    """Write a version-7 service config saving one chain's RPC, with its package dir."""
+    service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v7rpc"
+    service_dir.mkdir()
+    config_data = {
+        "name": "Test Service",
+        "version": 7,
+        "hash": "bafybeiFakeHash",
+        "package_path": "trader_pearl",
+        "agent_addresses": [],
+        "home_chain": chain,
+        "chain_configs": {
+            chain: {
+                "ledger_config": {"rpc": rpc, "chain": chain},
+                "chain_data": {"multisig": "0xm"},
+            }
+        },
+        "env_variables": {},
+    }
+    (service_dir / "config.json").write_text(json.dumps(config_data), encoding="utf-8")
+    (service_dir / "trader_pearl").mkdir()
+    return service_dir
+
+
+def _migrate_v7_service(manager: MigrationManager, service_dir: Path) -> bool:
+    """Migrate a config from _write_v7_service_with_rpc without downloading its package."""
+    with patch(
+        "operate.migration.download_verified", return_value=service_dir / "trader_pearl"
+    ):
+        return manager._migrate_service(service_dir)  # pylint: disable=protected-access
+
+
+def _assert_logs_host_not_url(log_method: t.Any) -> None:
+    """Assert the log names the retired host but not the full RPC URL."""
+    logged = str(log_method.call_args_list)
+    assert "rpc-gate.autonolas.tech" in logged
+    assert RETIRED_GNOSIS_RPC not in logged
+
+
 def _assert_rpc_kept_without_write(tmp_path: Path, rpc: str) -> None:
     """Assert a Gnosis RPC survives migration and config.json is not rewritten."""
     manager = MigrationManager(home=tmp_path, logger=MagicMock())
@@ -107,9 +146,7 @@ class TestMigrateServiceRetiredRpc:
         manager._migrate_service(service_dir)  # pylint: disable=protected-access
 
         assert _saved_rpcs(service_dir) == {"gnosis": GNOSIS_DEFAULT_RPC}
-        logged = str(manager.logger.info.call_args_list)  # type: ignore[attr-defined]
-        assert "rpc-gate.autonolas.tech" in logged
-        assert RETIRED_GNOSIS_RPC not in logged
+        _assert_logs_host_not_url(manager.logger.info)
 
     def test_migrate_service_replaces_retired_rpc_at_current_version(
         self, tmp_path: Path
@@ -179,9 +216,7 @@ class TestMigrateServiceRetiredRpc:
         manager._migrate_service(service_dir)  # pylint: disable=protected-access
 
         assert _saved_rpcs(service_dir) == {"gnosis": RETIRED_GNOSIS_RPC}
-        logged = str(manager.logger.error.call_args_list)  # type: ignore[attr-defined]
-        assert "rpc-gate.autonolas.tech" in logged
-        assert RETIRED_GNOSIS_RPC not in logged
+        _assert_logs_host_not_url(manager.logger.error)
 
     def test_migrate_service_skips_unknown_chain(self, tmp_path: Path) -> None:
         """Test a chain key with no known chain keeps its RPC and does not stop the others."""
@@ -196,42 +231,16 @@ class TestMigrateServiceRetiredRpc:
             "optimistic": RETIRED_GNOSIS_RPC,
             "gnosis": GNOSIS_DEFAULT_RPC,
         }
-        logged = str(manager.logger.error.call_args_list)  # type: ignore[attr-defined]
-        assert "rpc-gate.autonolas.tech" in logged
-        assert RETIRED_GNOSIS_RPC not in logged
+        _assert_logs_host_not_url(manager.logger.error)
 
     def test_migrate_service_replaces_retired_rpc_with_version_upgrade(
         self, tmp_path: Path
     ) -> None:
         """Test an older config gets the rewrite and still runs its older-version steps."""
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
-        service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v7rpc"
-        service_dir.mkdir()
-        config_data = {
-            "name": "Test Service",
-            "version": 7,
-            "hash": "bafybeiFakeHash",
-            "package_path": "trader_pearl",
-            "agent_addresses": [],
-            "home_chain": "gnosis",
-            "chain_configs": {
-                "gnosis": {
-                    "ledger_config": {"rpc": RETIRED_GNOSIS_RPC, "chain": "gnosis"},
-                    "chain_data": {"multisig": "0xm"},
-                }
-            },
-            "env_variables": {},
-        }
-        (service_dir / "config.json").write_text(
-            json.dumps(config_data), encoding="utf-8"
-        )
-        mock_pkg = service_dir / "trader_pearl"
-        mock_pkg.mkdir()
+        service_dir = _write_v7_service_with_rpc(tmp_path, "gnosis", RETIRED_GNOSIS_RPC)
 
-        with patch("operate.migration.download_verified", return_value=mock_pkg):
-            result = manager._migrate_service(  # pylint: disable=protected-access
-                service_dir
-            )
+        result = _migrate_v7_service(manager, service_dir)
 
         assert result is True
         data = json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
@@ -256,43 +265,18 @@ class TestMigrateServiceRetiredRpc:
             "mode": RETIRED_GNOSIS_RPC,
             "gnosis": GNOSIS_DEFAULT_RPC,
         }
-        logged = str(manager.logger.error.call_args_list)  # type: ignore[attr-defined]
-        assert "rpc-gate.autonolas.tech" in logged
-        assert RETIRED_GNOSIS_RPC not in logged
+        _assert_logs_host_not_url(manager.logger.error)
 
     def test_migrate_service_replaces_retired_rpc_on_chain_renamed_by_upgrade(
         self, tmp_path: Path
     ) -> None:
         """Test a chain an older-version step renames gets its retired RPC replaced in one start."""
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
-        service_dir = tmp_path / f"{SERVICE_CONFIG_PREFIX}v7optimistic"
-        service_dir.mkdir()
-        config_data = {
-            "name": "Test Service",
-            "version": 7,
-            "hash": "bafybeiFakeHash",
-            "package_path": "trader_pearl",
-            "agent_addresses": [],
-            "home_chain": "optimistic",
-            "chain_configs": {
-                "optimistic": {
-                    "ledger_config": {
-                        "rpc": "https://rpc-gate.autonolas.tech/optimism-rpc/",
-                        "chain": "optimistic",
-                    },
-                    "chain_data": {"multisig": "0x1"},
-                }
-            },
-            "env_variables": {},
-        }
-        (service_dir / "config.json").write_text(
-            json.dumps(config_data), encoding="utf-8"
+        service_dir = _write_v7_service_with_rpc(
+            tmp_path, "optimistic", "https://rpc-gate.autonolas.tech/optimism-rpc/"
         )
-        mock_pkg = service_dir / "trader_pearl"
-        mock_pkg.mkdir()
 
-        with patch("operate.migration.download_verified", return_value=mock_pkg):
-            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        _migrate_v7_service(manager, service_dir)
 
         assert _saved_rpcs(service_dir) == {"optimism": OPTIMISM_DEFAULT_RPC}
         manager.logger.error.assert_not_called()  # type: ignore[attr-defined]
