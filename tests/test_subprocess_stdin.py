@@ -42,13 +42,24 @@ def _subprocess_launch_names(tree: ast.Module) -> t.Set[str]:
     }
 
 
-def _is_launch(call: ast.Call, imported: t.Set[str]) -> bool:
+def _subprocess_module_names(tree: ast.Module) -> t.Set[str]:
+    """Names a module binds to ``subprocess`` itself, ``import subprocess as <name>`` included."""
+    return {"subprocess"} | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == "subprocess" and alias.asname
+    }
+
+
+def _is_launch(call: ast.Call, modules: t.Set[str], imported: t.Set[str]) -> bool:
     func = call.func
     if isinstance(func, ast.Attribute):
         return (
             func.attr in LAUNCH_FUNCTIONS
             and isinstance(func.value, ast.Name)
-            and func.value.id == "subprocess"
+            and func.value.id in modules
         )
     return isinstance(func, ast.Name) and func.id in imported
 
@@ -69,12 +80,13 @@ def _sets_stdin(call: ast.Call) -> bool:
 def launches_without_stdin(source: str) -> t.List[int]:
     """Line numbers of the launches in ``source`` whose stdin is missing, ``None``, or ``None`` on one branch."""
     tree = ast.parse(source)
+    modules = _subprocess_module_names(tree)
     imported = _subprocess_launch_names(tree)
     return [
         node.lineno
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
-        and _is_launch(node, imported)
+        and _is_launch(node, modules, imported)
         and not _sets_stdin(node)
     ]
 
@@ -138,3 +150,13 @@ def test_launch_imported_from_subprocess_is_checked() -> None:
         "run(args)\n"
     )
     assert launches_without_stdin(source) == [2, 3]
+
+
+def test_launch_through_an_aliased_subprocess_module_is_checked() -> None:
+    """A launch through ``import subprocess as <name>`` is checked like ``subprocess.<name>``."""
+    source = (
+        "import subprocess as sp\n"
+        "sp.Popen(args)\n"
+        "sp.run(args, stdin=sp.DEVNULL)\n"
+    )
+    assert launches_without_stdin(source) == [2]

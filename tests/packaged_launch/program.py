@@ -48,7 +48,13 @@ def _std_input_handle() -> t.Optional[int]:
 
 
 def _wait_for_exit(name: str, process: subprocess.Popen) -> None:
-    code = process.wait(timeout=CHILD_TIMEOUT_SECONDS)
+    try:
+        code = process.wait(timeout=CHILD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        raise RuntimeError(
+            f"{name} did not finish within {CHILD_TIMEOUT_SECONDS} s"
+        ) from None
     if code != 0:
         raise RuntimeError(f"{name} started but exited with code {code}")
 
@@ -129,6 +135,11 @@ def check_launches(stale_handle: t.Optional[int], work_dir: Path) -> None:
     )
     host_build.start()
     host_build.join(CHILD_TIMEOUT_SECONDS)
+    if host_build.is_alive():
+        host_build.terminate()
+        raise RuntimeError(
+            f"tendermint init in the host build child did not finish within {CHILD_TIMEOUT_SECONDS} s"
+        )
     if host_build.exitcode != 0:
         raise RuntimeError(
             f"tendermint init in the host build child failed (exit code {host_build.exitcode})"
