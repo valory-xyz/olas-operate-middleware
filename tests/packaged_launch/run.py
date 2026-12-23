@@ -56,6 +56,8 @@ def build_program() -> str:
             "-m",
             "PyInstaller",
             "--noconfirm",
+            "--specpath",
+            str(REPO_ROOT / "build"),
             *PEARL_WIN_PYINSTALLER_FLAGS,
             str(Path(__file__).with_name("program.py")),
             "--onedir",
