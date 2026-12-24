@@ -23,6 +23,7 @@ import json
 import logging
 import shutil
 import traceback
+import typing as t
 from pathlib import Path
 from time import time
 
@@ -31,6 +32,7 @@ from web3 import Web3
 
 from operate.constants import PEARL_STORE_JSON, USER_JSON, ZERO_ADDRESS
 from operate.keys import KeysManager
+from operate.ledger import get_default_rpc, get_rpc_host, is_retired_rpc
 from operate.operate_types import AgentRelease as AgentReleaseType
 from operate.operate_types import (
     AgentReleaseRepo,
@@ -159,6 +161,41 @@ class MigrationManager:
 
         self.logger.info("Migrating wallet configs done.")
 
+    def _replace_retired_rpcs(self, data: t.Dict[str, t.Any], service_id: str) -> bool:
+        """Replace each chain's saved RPC on a retired host with that chain's default."""
+        replaced = False
+        for chain_key, chain_config in data.get("chain_configs", {}).items():
+            ledger_config = chain_config.get("ledger_config", {})
+            rpc = ledger_config.get("rpc")
+            if not is_retired_rpc(rpc):
+                continue
+
+            retired_host = get_rpc_host(rpc)
+            try:
+                chain = Chain(chain_key)
+                default_rpc = get_default_rpc(chain)
+            except (KeyError, ValueError):
+                self.logger.error(
+                    f"Service {service_id}: no default RPC for chain {chain_key}; "
+                    f"keeping its RPC on retired host {retired_host}."
+                )
+                continue
+
+            if is_retired_rpc(default_rpc):
+                self.logger.error(
+                    f"Service {service_id}: the default {chain.value} RPC is itself on "
+                    f"a retired host; keeping the saved RPC on {retired_host}."
+                )
+                continue
+
+            ledger_config["rpc"] = default_rpc
+            replaced = True
+            self.logger.info(
+                f"Service {service_id}: replacing the {chain.value} RPC on retired host "
+                f"{retired_host} with the default RPC."
+            )
+        return replaced
+
     def _migrate_service(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
         self,
         path: Path,
@@ -198,14 +235,22 @@ class MigrationManager:
                 f"Service configuration in {path} has version {version}, which means it was created with a newer version of olas-operate-middleware. Only configuration versions <= {SERVICE_CONFIG_VERSION} are supported by this version of olas-operate-middleware."
             )
 
+        # Older configs get this after their version steps, once chains are keyed by name
+        rpcs_replaced = (
+            version == SERVICE_CONFIG_VERSION
+            and self._replace_retired_rpcs(data, path.name)
+        )
+
         # Complete missing env vars for trader
-        if "trader" in data["name"].lower():
+        is_trader = "trader" in data["name"].lower()
+        if is_trader:
             data.setdefault("env_variables", {})
 
             for key, value in DEFAULT_TRADER_ENV_VARS.items():
                 if key not in data["env_variables"]:
                     data["env_variables"][key] = value
 
+        if is_trader or rpcs_replaced:
             with open(
                 path / Service._file,  # pylint: disable=protected-access
                 "w",
@@ -400,6 +445,7 @@ class MigrationManager:
             if data["name"] is None:
                 data["name"] = release_data.repo  # pragma: no cover
 
+        self._replace_retired_rpcs(data, path.name)
         data["version"] = SERVICE_CONFIG_VERSION
 
         # Redownload service path
