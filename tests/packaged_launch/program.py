@@ -31,8 +31,7 @@ from pathlib import Path
 
 # Not imported from operate.operate_http.launch, so the check also runs against code from before the fix.
 STD_INPUT_HANDLE = -10
-# Above any handle a process can hold (at most 2**24 handles, 4 apart) and not a negative pseudo-handle,
-# so a child that inherits it always fails, where a reused number could name something shareable.
+# Above any handle a process can hold and not a pseudo-handle, so a child that inherits it always fails.
 NEVER_VALID_HANDLE = 0x7FFFFFF0
 CHILD_TIMEOUT_SECONDS = 120
 STAND_IN_KEY_SECRET = "stand-in-key-secret"  # nosec B105
@@ -64,7 +63,7 @@ def _wait_for_exit(name: str, process: subprocess.Popen) -> None:
 
 
 def _use_bundled_aea_schemas() -> None:
-    """Point aea at the schemas inside the bundle, as Pearl's entry point ``operate/pearl.py`` does before anything loads a config."""
+    """Point aea at the schemas inside the bundle, as Pearl's entry point does before anything loads a config."""
     import aea.configurations.validation as validation_module  # pylint: disable=import-outside-toplevel
 
     bundle_root = sys._MEIPASS  # type: ignore[attr-defined] # pylint: disable=protected-access,no-member
@@ -116,6 +115,20 @@ def check_launches(work_dir: Path) -> None:
         raise ctypes.WinError()  # type: ignore[attr-defined]
     if _std_input_handle() != NEVER_VALID_HANDLE:
         raise AssertionError("The never-valid standard input handle was not set")
+    with open(work_dir / "control.log", "w", encoding="utf-8") as log_file:
+        try:
+            control = (
+                subprocess.Popen(  # pylint: disable=consider-using-with # nosec B603
+                    [sys.executable], stdout=log_file, stderr=log_file
+                )
+            )
+        except OSError:
+            pass
+        else:
+            control.wait(timeout=CHILD_TIMEOUT_SECONDS)
+            raise AssertionError(
+                "A child with no stdin set started, so the launches below would prove nothing"
+            )
 
     program = Path(sys.executable)
     for stand_in in ("tendermint_win.exe", "tendermint.exe"):
