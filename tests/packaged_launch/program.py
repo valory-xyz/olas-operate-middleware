@@ -31,9 +31,9 @@ from pathlib import Path
 
 # Not imported from operate.operate_http.launch, so the check also runs against code from before the fix.
 STD_INPUT_HANDLE = -10
-ERROR_INVALID_HANDLE = 6
 # Above any handle a process can hold and not a pseudo-handle, so a child that inherits it always fails.
 NEVER_VALID_HANDLE = 0x7FFFFFF0
+ERROR_INVALID_HANDLE = 6
 CHILD_TIMEOUT_SECONDS = 120
 STAND_IN_KEY_SECRET = "stand-in-key-secret"  # nosec B105
 
@@ -100,7 +100,7 @@ def check_stdin_handle(work_dir: Path) -> None:
 
 
 def _require_stdin_less_launch_to_fail(log_path: Path) -> None:
-    """Set the standard input handle to a never-valid one and check a child with no ``stdin`` set then fails to start."""
+    """Without a launch that fails here, the launches checked after it would pass whether or not they set their own stdin."""
     import ctypes  # pylint: disable=import-outside-toplevel
 
     if not _kernel32().SetStdHandle(STD_INPUT_HANDLE, NEVER_VALID_HANDLE):
@@ -119,7 +119,10 @@ def _require_stdin_less_launch_to_fail(log_path: Path) -> None:
                 raise
             print(f"Control launch failed as expected: {error}")
         else:
-            control.wait(timeout=CHILD_TIMEOUT_SECONDS)
+            try:
+                control.wait(timeout=CHILD_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                control.kill()
             raise AssertionError(
                 "A child with no stdin set started, so the launches would prove nothing"
             )
