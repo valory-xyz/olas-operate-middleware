@@ -19,9 +19,12 @@
 
 """The launch config Pearl sends on stdin, and the request rules it sets."""
 
+import ctypes
 import hmac
 import json
+import logging
 import os
+import platform
 import re
 import sys
 import threading
@@ -36,7 +39,10 @@ from starlette.websockets import WebSocketClose
 
 from operate.redaction import TOKEN_KIND, register_held_value
 
+logger = logging.getLogger(__name__)
+
 LAUNCH_CONFIG_TIMEOUT_SECONDS = 10.0
+STD_INPUT_HANDLE = -10
 ALLOWED_ORIGIN_RE = re.compile(r"http://localhost:\d+")
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 JSON_MEDIA_TYPE = "application/json"
@@ -116,14 +122,29 @@ def require_token(token: str) -> None:
         raise ValueError("The launch token is empty.")
 
 
+def _set_std_input_handle_to_fd_0() -> None:
+    """Make fd 0's handle the Windows standard input handle, which a packaged build can leave naming the closed one."""
+    import msvcrt  # type: ignore[import] # pylint: disable=import-outside-toplevel,import-error
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = msvcrt.get_osfhandle(0)  # type: ignore[attr-defined]
+    if not kernel32.SetStdHandle(STD_INPUT_HANDLE, ctypes.c_void_p(handle)):
+        error = ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+        logger.error(
+            f"Could not set the standard input handle to the null device: {error}"
+        )
+
+
 def detach_stdin() -> None:
-    """Point stdin at the null device, so child processes cannot read it."""
+    """Point stdin at the null device, so child processes cannot read it; on Windows also make it the process's standard input handle."""
     sys.stdin.close()
     null_fd = os.open(os.devnull, os.O_RDONLY)
     try:
         os.dup2(null_fd, 0)
     finally:
         os.close(null_fd)
+    if platform.system() == "Windows":
+        _set_std_input_handle_to_fd_0()
 
 
 class LaunchTokenMiddleware:  # pylint: disable=too-few-public-methods

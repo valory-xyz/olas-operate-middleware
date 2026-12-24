@@ -10,6 +10,8 @@
 
 It exits with an error, without serving, if stdin cannot be read, closes or sends a blank line, or the line does not arrive within 10 seconds; if the line is not valid JSON or not a JSON object; if `token` is missing, not a string or empty; or if `allowed_origin` is anything other than `http://localhost:<port>`. The token is kept in memory only.
 
+Once the line is read, stdin is closed and fd 0 points at the null device; on Windows that also becomes the process's standard input handle, and a failure to set it is logged without stopping the daemon. Every `subprocess` the daemon starts gets its own stdin: the null device, or a pipe that carries a non-AEA agent's key secret and is then closed. `multiprocessing` children inherit the detached stdin.
+
 ## Request rules
 
 Each request passes these, in order, before its route runs:
