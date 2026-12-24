@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Every child-process launch in ``operate/`` sets its own stdin, so none depends on the standard input it would inherit."""
+"""Launches in ``operate/`` set their own stdin, except those allowlisted below."""
 
 import ast
 import typing as t
