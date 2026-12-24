@@ -298,7 +298,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - **Service config:** `service.yaml` from open-autonomy with chain-specific `chain_configs` and IPFS hash history
 - **Code exclusions:** `operate/data/` is auto-generated and excluded from linting; see `tox.ini` for mypy exclusions
 - **Accepted service packages:** see `docs/services-and-deployment.md#accepted-service-packages`
-- **Child processes:** every `subprocess` launch under `operate/` sets its own `stdin` (`docs/api.md#launch-config`), enforced by `tests/test_subprocess_stdin.py`; check packaged Windows builds with `python tests/packaged_launch/run.py`
+- **Child processes:** every `subprocess` launch the daemon starts sets its own `stdin` (`docs/api.md#launch-config`), enforced by `tests/test_subprocess_stdin.py`; check packaged Windows builds with `python tests/packaged_launch/run.py`
 
 ## Working with Smart Contracts
 
