@@ -20,6 +20,7 @@
 """A PyInstaller ``--onedir`` program that reads the launch line, detaches stdin and checks children start; without a check flag it exits at once, as a stand-in binary."""
 
 import multiprocessing
+import os
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -30,6 +31,9 @@ from pathlib import Path
 
 # Not imported from operate.operate_http.launch, so the check also runs against code from before the fix.
 STD_INPUT_HANDLE = -10
+# Above any handle a process can hold (at most 2**24 handles, 4 apart) and not a negative pseudo-handle,
+# so a child that inherits it always fails, where a reused number could name something shareable.
+NEVER_VALID_HANDLE = 0x7FFFFFF0
 CHILD_TIMEOUT_SECONDS = 120
 STAND_IN_KEY_SECRET = "stand-in-key-secret"  # nosec B105
 
@@ -59,7 +63,18 @@ def _wait_for_exit(name: str, process: subprocess.Popen) -> None:
         raise RuntimeError(f"{name} started but exited with code {code}")
 
 
-def check_stdin_handle(_stale_handle: t.Optional[int], work_dir: Path) -> None:
+def _use_bundled_aea_schemas() -> None:
+    """Point aea at the schemas inside the bundle, as Pearl's entry point ``operate/pearl.py`` does before anything loads a config."""
+    import aea.configurations.validation as validation_module  # pylint: disable=import-outside-toplevel
+
+    bundle_root = sys._MEIPASS  # type: ignore[attr-defined] # pylint: disable=protected-access,no-member
+    validation_module._CUR_DIR = Path(bundle_root) / validation_module._CUR_DIR  # type: ignore[assignment] # pylint: disable=protected-access
+    validation_module._SCHEMAS_DIR = os.path.join(  # pylint: disable=protected-access
+        validation_module._CUR_DIR, "schemas"  # pylint: disable=protected-access
+    )
+
+
+def check_stdin_handle(work_dir: Path) -> None:
     """The standard input handle is fd 0's, and a child with no ``stdin`` set, as a library would start one, starts."""
     import msvcrt  # type: ignore[import] # pylint: disable=import-outside-toplevel,import-error
 
@@ -78,6 +93,7 @@ def check_stdin_handle(_stale_handle: t.Optional[int], work_dir: Path) -> None:
 
 def _tendermint_init(build_dir: str) -> None:
     """Run ``tendermint init`` through the host deployment generator, as the host build child process does."""
+    _use_bundled_aea_schemas()
     from operate.services.service import (  # pylint: disable=import-outside-toplevel
         HostDeploymentGenerator,
     )
@@ -87,18 +103,19 @@ def _tendermint_init(build_dir: str) -> None:
     generator.generate_config_tendermint()
 
 
-def check_launches(stale_handle: t.Optional[int], work_dir: Path) -> None:
-    """Tendermint, the agent and ``tendermint init`` start through the middleware's code with the closed stdin handle put back, so only their own stdin is proven."""
+def check_launches(work_dir: Path) -> None:
+    """Tendermint, the agent and ``tendermint init`` start through the middleware's code with a never-valid standard input handle, so only their own stdin is proven."""
     import ctypes  # pylint: disable=import-outside-toplevel
 
     from operate.services.deployment_runner import (  # pylint: disable=import-outside-toplevel
         PyInstallerHostDeploymentRunnerWindows,
     )
 
-    if not _kernel32().SetStdHandle(STD_INPUT_HANDLE, stale_handle):
+    _use_bundled_aea_schemas()
+    if not _kernel32().SetStdHandle(STD_INPUT_HANDLE, NEVER_VALID_HANDLE):
         raise ctypes.WinError()  # type: ignore[attr-defined]
-    if _std_input_handle() != stale_handle:
-        raise AssertionError("The closed standard input handle was not put back")
+    if _std_input_handle() != NEVER_VALID_HANDLE:
+        raise AssertionError("The never-valid standard input handle was not set")
 
     program = Path(sys.executable)
     for stand_in in ("tendermint_win.exe", "tendermint.exe"):
@@ -147,7 +164,7 @@ def check_launches(stale_handle: t.Optional[int], work_dir: Path) -> None:
     print("tendermint init started")
 
 
-CHECKS: t.Dict[str, t.Callable[[t.Optional[int], Path], None]] = {
+CHECKS: t.Dict[str, t.Callable[[Path], None]] = {
     "--check-stdin-handle": check_stdin_handle,
     "--check-launches": check_launches,
 }
@@ -165,11 +182,10 @@ def main() -> int:
         read_launch_config,
     )
 
-    stale_handle = _std_input_handle()
     read_launch_config(sys.stdin)
     detach_stdin()
     try:
-        check(stale_handle, Path(tempfile.mkdtemp()))
+        check(Path(tempfile.mkdtemp()))
     except Exception:  # pylint: disable=broad-except
         traceback.print_exc(file=sys.stdout)
         print(f"FAIL {sys.argv[1]}")
