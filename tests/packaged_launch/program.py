@@ -143,11 +143,11 @@ def _tendermint_init(build_dir: str) -> None:
 
 def check_launches(work_dir: Path) -> None:
     """Tendermint, the agent and ``tendermint init`` start through the middleware's code with a never-valid standard input handle, so only their own stdin is proven."""
+    _use_bundled_aea_schemas()  # before the import below, which loads aea's schemas
     from operate.services.deployment_runner import (  # pylint: disable=import-outside-toplevel
         PyInstallerHostDeploymentRunnerWindows,
     )
 
-    _use_bundled_aea_schemas()
     _require_stdin_less_launch_to_fail(work_dir / "control.log")
 
     program = Path(sys.executable)
