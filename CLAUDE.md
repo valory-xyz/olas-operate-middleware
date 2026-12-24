@@ -13,6 +13,8 @@ release and updating Pearl's middleware dependency; no deployment env variable i
 
 Olas Operate Middleware is a cross-platform Python package for running autonomous agents powered by the OLAS Network. It provides a daemon service with a FastAPI-based HTTP server that manages agent services, wallets, and blockchain interactions.
 
+Owns the service lifecycle, wallets and funding, the same way for every agent. New agent-specific behaviour belongs in the agent's repo; what differs per agent comes from its service package or the app's service template.
+
 ## Improvement Plan
 
 For remaining high-impact work (security fixes, data integrity, dead code removal, reliability), see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md). Phases 1 (stability fixes) and 2 (100% test coverage) are complete.
