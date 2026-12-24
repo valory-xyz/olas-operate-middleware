@@ -31,6 +31,7 @@ from pathlib import Path
 
 # Not imported from operate.operate_http.launch, so the check also runs against code from before the fix.
 STD_INPUT_HANDLE = -10
+ERROR_INVALID_HANDLE = 6
 # Above any handle a process can hold and not a pseudo-handle, so a child that inherits it always fails.
 NEVER_VALID_HANDLE = 0x7FFFFFF0
 CHILD_TIMEOUT_SECONDS = 120
@@ -66,8 +67,16 @@ def _use_bundled_aea_schemas() -> None:
     """Point aea at the schemas inside the bundle, as Pearl's entry point does before anything loads a config."""
     import aea.configurations.validation as validation_module  # pylint: disable=import-outside-toplevel
 
-    bundle_root = sys._MEIPASS  # type: ignore[attr-defined] # pylint: disable=protected-access,no-member
-    validation_module._CUR_DIR = Path(bundle_root) / validation_module._CUR_DIR  # type: ignore[assignment] # pylint: disable=protected-access
+    from operate.utils import (  # pylint: disable=import-outside-toplevel
+        pyinstaller_bundle_root,
+    )
+
+    bundle_root = pyinstaller_bundle_root()
+    if bundle_root is None:
+        raise RuntimeError(
+            "Not running from a PyInstaller bundle; build it with run.py"
+        )
+    validation_module._CUR_DIR = bundle_root / validation_module._CUR_DIR  # type: ignore[assignment] # pylint: disable=protected-access
     validation_module._SCHEMAS_DIR = os.path.join(  # pylint: disable=protected-access
         validation_module._CUR_DIR, "schemas"  # pylint: disable=protected-access
     )
@@ -90,9 +99,36 @@ def check_stdin_handle(work_dir: Path) -> None:
     _wait_for_exit("Child with no stdin set", child)
 
 
+def _require_stdin_less_launch_to_fail(log_path: Path) -> None:
+    """Set the standard input handle to a never-valid one and check a child with no ``stdin`` set then fails to start."""
+    import ctypes  # pylint: disable=import-outside-toplevel
+
+    if not _kernel32().SetStdHandle(STD_INPUT_HANDLE, NEVER_VALID_HANDLE):
+        raise ctypes.WinError()  # type: ignore[attr-defined]
+    if _std_input_handle() != NEVER_VALID_HANDLE:
+        raise AssertionError("The never-valid standard input handle was not set")
+    with open(log_path, "w", encoding="utf-8") as log_file:
+        try:
+            control = (
+                subprocess.Popen(  # pylint: disable=consider-using-with # nosec B603
+                    [sys.executable], stdout=log_file, stderr=log_file
+                )
+            )
+        except OSError as error:
+            if getattr(error, "winerror", None) != ERROR_INVALID_HANDLE:
+                raise
+            print(f"Control launch failed as expected: {error}")
+        else:
+            control.wait(timeout=CHILD_TIMEOUT_SECONDS)
+            raise AssertionError(
+                "A child with no stdin set started, so the launches would prove nothing"
+            )
+
+
 def _tendermint_init(build_dir: str) -> None:
     """Run ``tendermint init`` through the host deployment generator, as the host build child process does."""
     _use_bundled_aea_schemas()
+    _require_stdin_less_launch_to_fail(Path(build_dir).parent / "child_control.log")
     from operate.services.service import (  # pylint: disable=import-outside-toplevel
         HostDeploymentGenerator,
     )
@@ -104,31 +140,12 @@ def _tendermint_init(build_dir: str) -> None:
 
 def check_launches(work_dir: Path) -> None:
     """Tendermint, the agent and ``tendermint init`` start through the middleware's code with a never-valid standard input handle, so only their own stdin is proven."""
-    import ctypes  # pylint: disable=import-outside-toplevel
-
     from operate.services.deployment_runner import (  # pylint: disable=import-outside-toplevel
         PyInstallerHostDeploymentRunnerWindows,
     )
 
     _use_bundled_aea_schemas()
-    if not _kernel32().SetStdHandle(STD_INPUT_HANDLE, NEVER_VALID_HANDLE):
-        raise ctypes.WinError()  # type: ignore[attr-defined]
-    if _std_input_handle() != NEVER_VALID_HANDLE:
-        raise AssertionError("The never-valid standard input handle was not set")
-    with open(work_dir / "control.log", "w", encoding="utf-8") as log_file:
-        try:
-            control = (
-                subprocess.Popen(  # pylint: disable=consider-using-with # nosec B603
-                    [sys.executable], stdout=log_file, stderr=log_file
-                )
-            )
-        except OSError:
-            pass
-        else:
-            control.wait(timeout=CHILD_TIMEOUT_SECONDS)
-            raise AssertionError(
-                "A child with no stdin set started, so the launches below would prove nothing"
-            )
+    _require_stdin_less_launch_to_fail(work_dir / "control.log")
 
     program = Path(sys.executable)
     for stand_in in ("tendermint_win.exe", "tendermint.exe"):
