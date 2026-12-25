@@ -617,7 +617,7 @@ class TestCreateAppInfra:
     # ── middleware exception handler ───────────────────────────────────────────
 
     def test_middleware_handles_unhandled_exception(self) -> None:
-        """An unhandled exception is a 500 with a fixed body."""
+        """An unhandled exception is a 500 with a fixed body; its text is logged."""
         m = _make_mock_operate()
         # Make the /api route handler raise an exception
         m.json = property(lambda self: (_ for _ in ()).throw(RuntimeError("boom")))  # type: ignore[assignment]
@@ -629,12 +629,19 @@ class TestCreateAppInfra:
             async def _err_route() -> None:  # pylint: disable=unused-variable
                 raise RuntimeError("intentional error for middleware test")
 
-            with launch_client(app, raise_server_exceptions=False) as client:
+            with (
+                launch_client(app, raise_server_exceptions=False) as client,
+                patch("operate.cli.logger") as mock_logger,
+            ):
                 resp = client.get("/test_error_route")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             assert resp.json() == {
                 "error": "Internal server error. Please check the logs."
             }
+            assert (
+                "intentional error for middleware test"
+                in mock_logger.error.call_args.args[0]
+            )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

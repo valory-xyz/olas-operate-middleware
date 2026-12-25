@@ -132,7 +132,10 @@ class TestApi:
 
     def test_create_refusal_is_400(self, client: t.Any) -> None:
         """A create of a hash the release does not list is a 400 and creates nothing."""
-        with patch("operate.services.agent_assets.requests.get", side_effect=_github()):
+        with (
+            patch("operate.services.agent_assets.requests.get", side_effect=_github()),
+            patch("operate.cli.logger") as mock_logger,
+        ):
             response = client.post("/api/v2/service", json=_create(hash=AGENT_HASH))
 
         assert response.status_code == 400
@@ -140,6 +143,7 @@ class TestApi:
             "error": "The service package is not from a trusted, accepted agent release.",
             "error_code": "SERVICE_PACKAGE_NOT_ALLOWED",
         }
+        assert AGENT_HASH in mock_logger.warning.call_args.args[0]
         client.manager.create.assert_not_called()
 
     @pytest.mark.parametrize("method", ["post", "put", "patch"])
@@ -196,7 +200,10 @@ class TestApi:
         client.manager.update.side_effect = refusal
         body = _create() if method == "post" else {"env_variables": {}}
         url = "/api/v2/service" if method == "post" else "/api/v2/service/sc-1"
-        with patch("operate.services.agent_assets.requests.get", side_effect=_github()):
+        with (
+            patch("operate.services.agent_assets.requests.get", side_effect=_github()),
+            patch("operate.cli.logger") as mock_logger,
+        ):
             response = getattr(client, method)(url, json=body)
 
         assert response.status_code == 400
@@ -205,6 +212,7 @@ class TestApi:
             "error_code": "ENV_VARIABLE_NOT_ALLOWED",
             "variable": "UNDECLARED",
         }
+        assert "'UNDECLARED' is not declared" in mock_logger.warning.call_args.args[0]
 
     @pytest.mark.parametrize("method", ["put", "patch"])
     @pytest.mark.parametrize(
