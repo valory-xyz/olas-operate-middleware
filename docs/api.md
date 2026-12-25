@@ -2356,7 +2356,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 ```json
 {
-  "error": "The service package <hash> is not a service of the agent release <owner>/<repo>@<tag>.",
+  "error": "The service package is not from a trusted, accepted agent release.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
@@ -2365,7 +2365,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 ```json
 {
-  "error": "Environment variable 'NAME' is not declared by the package.",
+  "error": "A service environment variable is not allowed.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }

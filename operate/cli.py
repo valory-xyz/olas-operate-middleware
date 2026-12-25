@@ -1899,7 +1899,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Return the 400 response for a service package or env variable the API refuses."""
         logger.warning(f"Service request refused ({service_config_id=}): {e}")
         return JSONResponse(
-            content={"error": str(e), **e.to_error_fields()},
+            content={"error": e.public_message, **e.to_error_fields()},
             status_code=HTTPStatus.BAD_REQUEST,
         )
 

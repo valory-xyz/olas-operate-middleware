@@ -136,7 +136,10 @@ class TestApi:
             response = client.post("/api/v2/service", json=_create(hash=AGENT_HASH))
 
         assert response.status_code == 400
-        assert response.json()["error_code"] == "SERVICE_PACKAGE_NOT_ALLOWED"
+        assert response.json() == {
+            "error": "The service package is not from a trusted, accepted agent release.",
+            "error_code": "SERVICE_PACKAGE_NOT_ALLOWED",
+        }
         client.manager.create.assert_not_called()
 
     @pytest.mark.parametrize("method", ["post", "put", "patch"])
@@ -198,7 +201,7 @@ class TestApi:
 
         assert response.status_code == 400
         assert response.json() == {
-            "error": "Environment variable 'UNDECLARED' is not declared.",
+            "error": "A service environment variable is not allowed.",
             "error_code": "ENV_VARIABLE_NOT_ALLOWED",
             "variable": "UNDECLARED",
         }

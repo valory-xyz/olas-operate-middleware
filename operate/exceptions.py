@@ -84,6 +84,9 @@ class ServicePackageNotAllowedError(Exception):
     """The service package is not a service of a trusted, accepted agent release."""
 
     error_code: t.ClassVar[str] = "SERVICE_PACKAGE_NOT_ALLOWED"
+    public_message: t.ClassVar[str] = (
+        "The service package is not from a trusted, accepted agent release."
+    )
 
     def to_error_fields(self) -> t.Dict:
         """Return structured error fields for merging into a JSONResponse body."""
@@ -94,6 +97,7 @@ class EnvVariableNotAllowedError(Exception):
     """A service env variable is not allowed: its name is forbidden or not declared by its package, or its value is not a string within the size cap."""
 
     error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
+    public_message: t.ClassVar[str] = "A service environment variable is not allowed."
 
     def __init__(self, variable: str, reason: str) -> None:
         """Initialize the error."""
