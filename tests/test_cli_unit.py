@@ -617,7 +617,7 @@ class TestCreateAppInfra:
     # ── middleware exception handler ───────────────────────────────────────────
 
     def test_middleware_handles_unhandled_exception(self) -> None:
-        """Cover lines 514-516: middleware catches Exception and returns 500."""
+        """An unhandled exception is a 500 with a fixed body."""
         m = _make_mock_operate()
         # Make the /api route handler raise an exception
         m.json = property(lambda self: (_ for _ in ()).throw(RuntimeError("boom")))  # type: ignore[assignment]
@@ -632,6 +632,9 @@ class TestCreateAppInfra:
             with launch_client(app, raise_server_exceptions=False) as client:
                 resp = client.get("/test_error_route")
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert resp.json() == {
+                "error": "Internal server error. Please check the logs."
+            }
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1944,7 +1947,9 @@ class TestServiceRoutes:
             with launch_client(app) as c:
                 resp = c.post("/api/v2/service", json=VALORY_TEMPLATE)
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-            assert resp.json() == {"error": "bad template"}
+            assert resp.json() == {
+                "error": "Internal server error. Please check the logs."
+            }
 
     def test_deploy_service_not_logged_in(self) -> None:
         """Cover line 1261."""

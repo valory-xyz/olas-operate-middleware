@@ -79,7 +79,7 @@ The API uses appropriate HTTP status codes:
 - `409 Conflict`: Request conflicts with the current state of the resource
 - `415 Unsupported Media Type`: A write without `Content-Type: application/json`
 - `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
-- `500 Internal Server Error`: Server-side errors
+- `500 Internal Server Error`: Server-side errors. An error no route handles returns `{"error": "Internal server error. Please check the logs."}`; the detail is only logged
 
 ## General API Information
 
@@ -2690,7 +2690,7 @@ Returned when the Master EOA cannot pay for a transaction the deployment sends, 
 
 ```json
 {
-  "error": "Internal error message."
+  "error": "Failed to deploy service. Please check the logs."
 }
 ```
 
@@ -2724,7 +2724,7 @@ Stop a running service deployment locally.
 
 ```json
 {
-  "error": "Internal error message."
+  "error": "Internal server error. Please check the logs."
 }
 ```
 
