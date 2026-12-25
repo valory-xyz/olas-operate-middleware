@@ -208,7 +208,7 @@ class TestApi:
 
         assert response.status_code == 400
         assert response.json() == {
-            "error": "A service environment variable is not allowed.",
+            "error": "A service environment variable is not allowed. Please check the logs.",
             "error_code": "ENV_VARIABLE_NOT_ALLOWED",
             "variable": "UNDECLARED",
         }

@@ -97,7 +97,9 @@ class EnvVariableNotAllowedError(Exception):
     """A service env variable is not allowed: its name is forbidden or not declared by its package, or its value is not a string within the size cap."""
 
     error_code: t.ClassVar[str] = "ENV_VARIABLE_NOT_ALLOWED"
-    public_message: t.ClassVar[str] = "A service environment variable is not allowed."
+    public_message: t.ClassVar[str] = (
+        "A service environment variable is not allowed. Please check the logs."
+    )
 
     def __init__(self, variable: str, reason: str) -> None:
         """Initialize the error."""

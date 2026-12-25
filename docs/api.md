@@ -2365,7 +2365,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 ```json
 {
-  "error": "A service environment variable is not allowed.",
+  "error": "A service environment variable is not allowed. Please check the logs.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }
