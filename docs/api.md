@@ -79,7 +79,7 @@ The API uses appropriate HTTP status codes:
 - `409 Conflict`: Request conflicts with the current state of the resource
 - `415 Unsupported Media Type`: A write without `Content-Type: application/json`
 - `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
-- `500 Internal Server Error`: Server-side errors
+- `500 Internal Server Error`: Server-side errors. An error no route handles returns `{"error": "Internal server error. Please check the logs."}`; the detail is only logged
 
 ## General API Information
 
@@ -2356,7 +2356,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 ```json
 {
-  "error": "The service package <hash> is not a service of the agent release <owner>/<repo>@<tag>.",
+  "error": "The service package is not from a trusted, accepted agent release.",
   "error_code": "SERVICE_PACKAGE_NOT_ALLOWED"
 }
 ```
@@ -2365,7 +2365,7 @@ Returned when the agent release lookup fails (see [Accepted service packages](se
 
 ```json
 {
-  "error": "Environment variable 'NAME' is not declared by the package.",
+  "error": "A service environment variable is not allowed. Please check the logs.",
   "error_code": "ENV_VARIABLE_NOT_ALLOWED",
   "variable": "NAME"
 }
@@ -2690,7 +2690,7 @@ Returned when the Master EOA cannot pay for a transaction the deployment sends, 
 
 ```json
 {
-  "error": "Internal error message."
+  "error": "Failed to deploy service. Please check the logs."
 }
 ```
 
@@ -2724,7 +2724,7 @@ Stop a running service deployment locally.
 
 ```json
 {
-  "error": "Internal error message."
+  "error": "Internal server error. Please check the logs."
 }
 ```
 
