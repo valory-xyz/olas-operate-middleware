@@ -45,7 +45,7 @@ from aea.helpers.logging import setup_logger
 from autonomy.__version__ import __version__ as autonomy_version
 
 from operate import _is_usable_ca_bundle_path, constants, get_runtime_ca_bundle_env
-from operate.utils import secure_copy_private_key
+from operate.utils import pyinstaller_bundle_root, secure_copy_private_key
 from operate.utils.pid_file import (
     PIDFileError,
     StalePIDFile,
@@ -58,14 +58,9 @@ from operate.utils.pid_file import (
 from .agent_assets import AgentAssetManager, get_agent_code_path, get_agent_runner_path
 
 # On Linux /proc/<pid>/cmdline is world-readable, so a key secret passed via
-# argv is visible to every local user for the whole agent lifetime. Binaries
-# advertising this flag read the key secret from the first line of stdin instead.
+# argv is visible to every local user for the whole agent lifetime. Non-AEA
+# runners read the key secret from the first line of stdin instead.
 PASSWORD_STDIN_ARG = "--password-stdin"  # nosec B105
-
-
-def no_window_creationflags() -> int:
-    """Return the creation flags that keep a child from flashing a console on Windows."""
-    return 0x08000000 if platform.system() == "Windows" else 0  # CREATE_NO_WINDOW
 
 
 def inject_runtime_ca_bundle(env: Dict[str, str]) -> Dict[str, str]:
@@ -89,11 +84,6 @@ def inject_runtime_ca_bundle(env: Dict[str, str]) -> Dict[str, str]:
     return updated_env
 
 
-# Successful ``--help`` runs by binary sha256, since each run unpacks the one-file
-# binary (up to ~45 s) and both the start and the prestart check need it.
-_AGENT_RUNNER_HELP_CACHE: Dict[str, subprocess.CompletedProcess] = {}
-
-
 def without_account_password(env: t.Mapping[str, str]) -> Dict[str, str]:
     """A copy of ``env`` without any variable that can carry the account password."""
     return {
@@ -101,29 +91,6 @@ def without_account_password(env: t.Mapping[str, str]) -> Dict[str, str]:
         for name, value in env.items()
         if name not in constants.ACCOUNT_PASSWORD_ENV_VARS
     }
-
-
-def agent_runner_help(binary: str, timeout: float) -> subprocess.CompletedProcess:
-    """Run ``<binary> --help``, with stderr merged into stdout; cached per binary."""
-    try:
-        binary_hash: t.Optional[str] = AgentAssetManager.get_asset_sha256(Path(binary))
-    except OSError:
-        binary_hash = None
-    if binary_hash is not None and binary_hash in _AGENT_RUNNER_HELP_CACHE:
-        return _AGENT_RUNNER_HELP_CACHE[binary_hash]
-    result = subprocess.run(  # nosec
-        [binary, "--help"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        env=without_account_password(os.environ),
-        timeout=timeout,
-        check=False,
-        creationflags=no_window_creationflags(),
-    )
-    if binary_hash is not None and result.returncode == 0:
-        _AGENT_RUNNER_HELP_CACHE[binary_hash] = result
-    return result
 
 
 def is_github_rate_limited(exc: BaseException) -> bool:
@@ -258,9 +225,6 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
     TM_CONTROL_URL = constants.TM_CONTROL_URL
     SLEEP_BEFORE_TM_KILL = 2  # seconds
     START_TRIES = constants.DEPLOYMENT_START_TRIES_NUM
-    # A pyinstaller one-file binary self-extracts on start; worst case is
-    # ~45s for a 100MB Optimus binary on macOS with ARM chip
-    PASSWORD_STDIN_PROBE_TIMEOUT = 60  # seconds
     logger = setup_logger(name="operate.base_deployment_runner")
 
     @staticmethod
@@ -383,6 +347,7 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
             args=args,
             cwd=cwd,
             env=without_account_password(os.environ),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -830,43 +795,13 @@ class BaseDeploymentRunner(AbstractDeploymentRunner, metaclass=ABCMeta):
         """Return aea_bin path."""
         raise NotImplementedError  # pragma: no cover
 
-    def _agent_runner_supports_password_stdin(self, binary: str) -> bool:
-        """Check the agent binary's --help output for --password-stdin support."""
-        try:
-            result = agent_runner_help(
-                binary=binary, timeout=self.PASSWORD_STDIN_PROBE_TIMEOUT
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            self.logger.warning(
-                f"Could not probe agent binary for {PASSWORD_STDIN_ARG} support, "
-                f"falling back to the argv password: {e}"
-            )
-            return False
-        if PASSWORD_STDIN_ARG in result.stdout.decode(errors="replace"):
-            self.logger.info(f"Agent binary supports {PASSWORD_STDIN_ARG}")
-            return True
-        if result.returncode != 0:
-            # A crashing --help is not a determination of "unsupported"; make
-            # the argv-password fallback visible and diagnosable.
-            self.logger.warning(
-                f"{PASSWORD_STDIN_ARG} probe exited with code "
-                f"{result.returncode} (output: {result.stdout[:200]!r}); "
-                f"falling back to the argv password"
-            )
-        else:
-            self.logger.info(f"Agent binary does not support {PASSWORD_STDIN_ARG}")
-        return False
-
     def _resolve_agent_start_args(self, key_secret: str) -> t.Tuple[List[str], bool]:
         """Return agent argv and whether the key secret goes on stdin, decided by branch so a secret equal to the flag cannot flip it."""
         binary = self._agent_runner_bin
         if self._is_aea:
             # aea's CLI only accepts the key secret as an argument
             return [binary, "-s", "run", "--password", key_secret], False
-        if self._agent_runner_supports_password_stdin(binary=binary):
-            return [binary, PASSWORD_STDIN_ARG], True
-        # Legacy binaries without stdin support still need argv
-        return [binary, "--password", key_secret], False
+        return [binary, PASSWORD_STDIN_ARG], True
 
     def _write_key_secret_to_stdin(
         self, process: subprocess.Popen, key_secret: str
@@ -1006,7 +941,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=args,
             cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
@@ -1028,6 +963,7 @@ class PyInstallerHostDeploymentRunnerMac(PyInstallerHostDeploymentRunner):
         process = subprocess.Popen(  # pylint: disable=consider-using-with,subprocess-popen-preexec-fn # nosec
             args=[self._tendermint_bin],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,
@@ -1155,7 +1091,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=args,
             cwd=working_dir / constants.DEPLOYMENT_AGENT_DIR,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             env=env,
@@ -1179,6 +1115,7 @@ class PyInstallerHostDeploymentRunnerWindows(
         process = subprocess.Popen(  # pylint: disable=consider-using-with # nosec
             args=[self._tendermint_bin],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,
@@ -1217,7 +1154,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
             args=args,
             cwd=str(working_dir / constants.DEPLOYMENT_AGENT_DIR),
             env=env,
-            stdin=subprocess.PIPE if key_secret_on_stdin else None,
+            stdin=subprocess.PIPE if key_secret_on_stdin else subprocess.DEVNULL,
             stdout=self._agent_log_file,
             stderr=self._agent_log_file,
             creationflags=(
@@ -1263,6 +1200,7 @@ class HostPythonHostDeploymentRunner(BaseDeploymentRunner):
                 str(constants.TENDERMINT_COM_PORT),
             ],
             cwd=working_dir,
+            stdin=subprocess.DEVNULL,
             stdout=self._tm_log_file,
             stderr=self._tm_log_file,
             env=env,
@@ -1376,7 +1314,7 @@ class DeploymentManager:
     def _get_host_deployment_runner_class() -> Type[BaseDeploymentRunner]:
         """Return depoyment runner class according to running env."""
 
-        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        if pyinstaller_bundle_root() is not None:
             # pyinstaller inside!
             if platform.system() == "Darwin":
                 return PyInstallerHostDeploymentRunnerMac

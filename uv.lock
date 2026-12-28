@@ -1864,7 +1864,7 @@ wheels = [
 
 [[package]]
 name = "olas-operate-middleware"
-version = "0.15.63"
+version = "0.15.77"
 source = { editable = "." }
 default-groups = "all"
 dependencies = [

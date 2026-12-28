@@ -937,6 +937,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                                 },
                                             ),
                                             agent_addresses=[],
+                                            check_env=False,
                                         )
                                         # Patch in the real on-chain token ID and
                                         # the current Safe address, then re-persist

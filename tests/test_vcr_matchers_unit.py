@@ -27,7 +27,7 @@ from vcr.request import Request
 
 from tests.vcr_matchers import infer_chain, rpc_body, rpc_uri
 
-ETH = "https://rpc-gate.autonolas.tech/ethereum-rpc/"
+ETH = "https://proxy.autonolas.tech/ethereum-rpc/"
 ETH_OTHER_HOST = "https://eth-mainnet.g.alchemy.com/v2/key"
 OPTIMISM = "https://mainnet.optimism.io"
 RELAY = "https://api.relay.link/quote"

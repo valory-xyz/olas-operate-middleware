@@ -31,15 +31,26 @@ import time
 import zipfile
 from contextlib import suppress
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 
 import requests
-from aea.configurations.data_types import PublicId
+from aea.configurations.data_types import PackageType, PublicId
 from aea.helpers.logging import setup_logger
+from aea.package_manager.v1 import PackageManagerV1
 
-from operate.constants import AGENT_RUNNER_PREFIX, CONFIG_JSON, DEFAULT_TIMEOUT
+from operate.constants import (
+    AGENT_RELEASE_TAG,
+    AGENT_RUNNER_PREFIX,
+    CONFIG_JSON,
+    DEFAULT_TIMEOUT,
+    RC_BUILD_MARKER,
+    TRUSTED_AGENT_REPOS,
+)
+from operate.exceptions import AgentReleaseLookupError, ServicePackageNotAllowedError
+from operate.utils import pyinstaller_bundle_root
 
 # In-process cache for release metadata keyed by (owner, repo, release).
 # Each entry stores the response dict and a monotonic timestamp so the cache
@@ -48,6 +59,9 @@ from operate.constants import AGENT_RUNNER_PREFIX, CONFIG_JSON, DEFAULT_TIMEOUT
 # indefinitely in a long-running daemon.
 _CACHE_TTL_SECONDS = 300  # 5 minutes
 _release_metadata_cache: Dict[Tuple[str, str, str], Tuple[dict, float]] = {}
+# A release vouches only for its own packages (dev), not its dependencies (third_party).
+_OWN_PACKAGES_SECTION = PackageManagerV1.LocalPackageType.DEV.value
+_SERVICE_KEY_PREFIX = f"{PackageType.SERVICE.value}/"
 
 
 def clear_release_metadata_cache() -> None:
@@ -64,14 +78,49 @@ class AgentRelease:
     release: str
     is_aea: bool
 
+    @classmethod
+    def from_json(cls, agent_release: Any) -> "AgentRelease":
+        """The release a service template or config names in `agent_release`; ValueError unless it has string owner, name and version and a boolean `is_aea`."""
+        repository = (
+            agent_release.get("repository") if isinstance(agent_release, dict) else None
+        )
+        if not isinstance(repository, dict):
+            raise ValueError(f"Not an agent release: {agent_release!r}")
+        owner, repo, release = (
+            repository.get(key) for key in ("owner", "name", "version")
+        )
+        is_aea = agent_release.get("is_aea")
+        if not (
+            isinstance(is_aea, bool)
+            and isinstance(owner, str)
+            and isinstance(repo, str)
+            and isinstance(release, str)
+        ):
+            raise ValueError(f"Not an agent release: {agent_release!r}")
+        return cls(is_aea=is_aea, owner=owner, repo=repo, release=release)
+
     @property
     def release_url(self) -> str:
         """Get release  api url."""
         return f"https://api.github.com/repos/{self.owner}/{self.repo}/releases/tags/{self.release}"
 
+    @property
+    def packages_json_url(self) -> str:
+        """The URL of `packages/packages.json` at this release's tag."""
+        return f"https://raw.githubusercontent.com/{self.owner}/{self.repo}/refs/tags/{self.release}/packages/packages.json"
+
     def invalidate_cache(self) -> None:
         """Drop this release's cached metadata so the next lookup refetches."""
         _release_metadata_cache.pop((self.owner, self.repo, self.release), None)
+
+    def cache_release_data(self, release_data: Dict[str, Any]) -> None:
+        """Keep freshly fetched release metadata for the runner download, which reads its `assets`."""
+        if "assets" not in release_data:
+            return
+        _release_metadata_cache[(self.owner, self.repo, self.release)] = (
+            release_data,
+            time.monotonic(),
+        )
 
     def get_url_and_hash(self, asset_name: str) -> tuple[str, str]:
         """Get download url and asset sha256 hash."""
@@ -92,7 +141,7 @@ class AgentRelease:
                     f"(status {response.status_code}) missing 'assets' key. "
                     f"Body: {body_preview}"
                 )
-            _release_metadata_cache[cache_key] = (release_data, now)
+            self.cache_release_data(release_data)
 
         assets_filtered = [i for i in release_data["assets"] if i["name"] == asset_name]
         if not assets_filtered:
@@ -104,6 +153,82 @@ class AgentRelease:
         file_url = asset["browser_download_url"]
 
         return file_url, file_hash
+
+
+def accepts_prereleases() -> bool:
+    """Whether this build carries the RC marker."""
+    bundle_root = pyinstaller_bundle_root()
+    return bundle_root is not None and (bundle_root / RC_BUILD_MARKER).is_file()
+
+
+def _fetch_json(url: str) -> Any:
+    """GET `url` as JSON; `None` when GitHub answers 404."""
+    try:
+        response = requests.get(url, timeout=DEFAULT_TIMEOUT)
+    except requests.RequestException as e:
+        raise AgentReleaseLookupError(f"Agent release lookup failed: {e}") from e
+    if response.status_code == HTTPStatus.NOT_FOUND:
+        return None
+    if response.status_code != HTTPStatus.OK:
+        raise AgentReleaseLookupError(
+            f"Agent release lookup failed: {url} answered {response.status_code}."
+        )
+    try:
+        return response.json()
+    except ValueError as e:
+        raise AgentReleaseLookupError(
+            f"Agent release lookup failed: {url} is not JSON."
+        ) from e
+
+
+def check_agent_release(service_hash: str, agent_release: AgentRelease) -> None:
+    """Raise ServicePackageNotAllowedError unless the hash is a service of a trusted, accepted release of agent_release; AgentReleaseLookupError when the lookup fails."""
+    name = f"{agent_release.owner}/{agent_release.repo}@{agent_release.release}"
+    repo_key = (agent_release.owner.lower(), agent_release.repo.lower())
+    if repo_key not in TRUSTED_AGENT_REPOS or not AGENT_RELEASE_TAG.fullmatch(
+        agent_release.release
+    ):
+        raise ServicePackageNotAllowedError(
+            f"The agent release {name} is not from a trusted agent repository."
+        )
+
+    agent_release.invalidate_cache()
+    release_data = _fetch_json(agent_release.release_url)
+    if release_data is None:
+        raise ServicePackageNotAllowedError(
+            f"The agent release {name} is not published."
+        )
+    if not isinstance(release_data, dict):
+        raise AgentReleaseLookupError(
+            f"Agent release lookup failed: {name} is not a release object."
+        )
+    agent_release.cache_release_data(release_data)
+    if release_data.get("draft") is not False:
+        raise ServicePackageNotAllowedError(
+            f"The agent release {name} is not published."
+        )
+    if release_data.get("prerelease") is not False and not accepts_prereleases():
+        raise ServicePackageNotAllowedError(
+            f"The agent release {name} is a prerelease."
+        )
+
+    packages = _fetch_json(agent_release.packages_json_url)
+    if packages is None:
+        raise ServicePackageNotAllowedError(
+            f"The agent release {name} has no packages/packages.json."
+        )
+    own = packages.get(_OWN_PACKAGES_SECTION) if isinstance(packages, dict) else None
+    if not isinstance(own, dict):
+        raise AgentReleaseLookupError(
+            f"Agent release lookup failed: packages/packages.json of {name} has no '{_OWN_PACKAGES_SECTION}' object."
+        )
+    if not any(
+        key.startswith(_SERVICE_KEY_PREFIX) and value == service_hash
+        for key, value in own.items()
+    ):
+        raise ServicePackageNotAllowedError(
+            f"The service package {service_hash} is not a service of the agent release {name}."
+        )
 
 
 class AgentAssetManager:
@@ -200,14 +325,7 @@ class AgentAssetManager:
         service_config = json.loads(service_config_file.read_text())
         if "agent_release" not in service_config:
             raise ValueError(f"Agent release details are not found in {service_config}")
-        agent_release_data = service_config["agent_release"]
-        agent_release = AgentRelease(
-            is_aea=agent_release_data["is_aea"],
-            owner=agent_release_data["repository"]["owner"],
-            repo=agent_release_data["repository"]["name"],
-            release=agent_release_data["repository"]["version"],
-        )
-        return agent_release
+        return AgentRelease.from_json(service_config["agent_release"])
 
     @staticmethod
     def get_local_file_sha256(path: Path) -> str:

@@ -45,6 +45,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from web3 import Web3
 
+from operate import redaction
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import ProviderRequest
 from operate.cli import OperateApp, create_app
@@ -592,12 +593,6 @@ def _get_service_template_trader() -> ServiceTemplate:
                     "value": "",
                     "provision_type": ServiceEnvProvisionType.COMPUTED,
                 },
-                "MECH_REQUEST_PRICE": {
-                    "name": "Mech request price",
-                    "description": "",
-                    "value": "",
-                    "provision_type": ServiceEnvProvisionType.COMPUTED,
-                },
                 "USE_MECH_MARKETPLACE": {
                     "name": "Use Mech marketplace",
                     "description": "",
@@ -734,12 +729,6 @@ def _get_service_template_multichain_service() -> ServiceTemplate:
                 },
                 "MECH_CONTRACT_ADDRESS": {
                     "name": "Mech contract address",
-                    "description": "",
-                    "value": "",
-                    "provision_type": ServiceEnvProvisionType.COMPUTED,
-                },
-                "MECH_REQUEST_PRICE": {
-                    "name": "Mech request price",
                     "description": "",
                     "value": "",
                     "provision_type": ServiceEnvProvisionType.COMPUTED,
@@ -934,3 +923,14 @@ def mock_ipfs_download(
     )
 
     return fake_download
+
+
+@pytest.fixture
+def fresh_redaction_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> redaction.HeldValueRegistry:
+    """An empty held-value registry, with no redaction failure reported yet, for one test."""
+    fresh = redaction.HeldValueRegistry()
+    monkeypatch.setattr(redaction, "_REGISTRY", fresh)
+    monkeypatch.setattr(redaction, "_reported_failures", set())
+    return fresh
