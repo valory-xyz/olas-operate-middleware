@@ -42,8 +42,10 @@ WRONG_USDC = "0x" + USDC[CHAIN][2:].swapcase()
 
 SAFE_USDC = int(5e6)
 SIGNER_USDC = int(2e6)
-SAFE_ETH = int(4e15)
+SAFE_ETH = int(5e16)
 SIGNER_ETH = int(5e16)
+# Below both amounts, so the Pearl Safe's gain shows that each of them arrived.
+GAS_ALLOWANCE = int(3e16)
 
 
 def _saved_tokens(service: Service) -> t.Dict[str, t.Any]:
@@ -128,9 +130,11 @@ class TestWithdrawSavedSpelling(OnFork):
         safe_usdc = _balance(USDC[CHAIN], agent_safe)
         signer_usdc = _balance(USDC[CHAIN], signer)
         safe_eth = _balance(ZERO_ADDRESS, agent_safe)
+        signer_eth = _balance(ZERO_ADDRESS, signer)
         assert safe_usdc >= SAFE_USDC
         assert signer_usdc >= SIGNER_USDC
         assert safe_eth >= SAFE_ETH
+        assert signer_eth >= SIGNER_ETH
         master_usdc = _balance(USDC[CHAIN], master_safe)
         master_eth = _balance(ZERO_ADDRESS, master_safe)
 
@@ -155,4 +159,7 @@ class TestWithdrawSavedSpelling(OnFork):
         assert (
             _balance(USDC[CHAIN], master_safe) - master_usdc == safe_usdc + signer_usdc
         )
-        assert _balance(ZERO_ADDRESS, master_safe) - master_eth >= safe_eth
+        assert (
+            _balance(ZERO_ADDRESS, master_safe) - master_eth
+            >= safe_eth + signer_eth - GAS_ALLOWANCE
+        )
