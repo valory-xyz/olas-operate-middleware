@@ -51,6 +51,7 @@ def _mirror_batch(**kwargs):  # type: ignore[no-untyped-def]
 EOA_ADDR = "0x" + "a" * 40
 SAFE_ADDR = "0x" + "b" * 40
 BACKUP_ADDR = "0x" + "c" * 40
+MASTER_SAFE_ADDR = "0x" + "e" * 40
 ERC20_TOKEN = Web3.to_checksum_address("0x" + "d" * 40)
 
 # GNOSIS native topup; used to derive the "critical" threshold
@@ -895,7 +896,6 @@ class TestTokenSavedInAnotherSpelling:
 
     CHAIN = Chain.ETHEREUM
     USDC_ADDRESS = USDC[Chain.ETHEREUM]
-    MASTER_SAFE = "0x" + "e" * 40
 
     @pytest.fixture(
         params=[str.swapcase, str.lower], ids=["wrong-capitals", "lower-case"]
@@ -952,7 +952,7 @@ class TestTokenSavedInAnotherSpelling:
                 side_effect=_mirror_batch,
             ) as batch,
         ):
-            _make_manager().drain_service_safe(service, self.MASTER_SAFE, self.CHAIN)
+            _make_manager().drain_service_safe(service, MASTER_SAFE_ADDR, self.CHAIN)
 
         sent = batch.call_args.kwargs["transfers"]
         assert [(tr.asset, tr.amount) for tr in sent] == [
@@ -965,18 +965,18 @@ class TestTokenSavedInAnotherSpelling:
     ) -> None:
         """A Safe owned by the Pearl Safe sends one USDC and one native transfer."""
         wallet_manager = MagicMock()
-        wallet_manager.load.return_value.safes = {self.CHAIN: self.MASTER_SAFE}
+        wallet_manager.load.return_value.safes = {self.CHAIN: MASTER_SAFE_ADDR}
         with (
             patch(
                 "operate.services.funding_manager.get_owners",
-                return_value=[self.MASTER_SAFE],
+                return_value=[MASTER_SAFE_ADDR],
             ),
             patch("operate.services.funding_manager.EthSafeTxBuilder") as builder,
         ):
             sftxb = builder.return_value
             sftxb.new_tx.return_value.settle.return_value = {"status": 1}
             _make_manager(wallet_manager=wallet_manager).drain_service_safe(
-                service, self.MASTER_SAFE, self.CHAIN
+                service, MASTER_SAFE_ADDR, self.CHAIN
             )
 
         erc20 = sftxb.get_safe_b_erc20_transfer_messages
@@ -1007,7 +1007,7 @@ class TestTokenSavedInAnotherSpelling:
             ) as transfer,
             patch("operate.services.funding_manager.drain_eoa"),
         ):
-            _make_manager().drain_agents_eoas(service, self.MASTER_SAFE, self.CHAIN)
+            _make_manager().drain_agents_eoas(service, MASTER_SAFE_ADDR, self.CHAIN)
 
         transfer.assert_called_once()
         assert transfer.call_args.kwargs["token"] == self.USDC_ADDRESS
@@ -1018,7 +1018,6 @@ class TestDrainSkipsInvalidToken:
     """An entry that isn't an address doesn't stop the withdrawal."""
 
     CHAIN = Chain.ETHEREUM
-    MASTER_SAFE = "0x" + "e" * 40
 
     @staticmethod
     def _balance_of_valid_token(address: str) -> int:
@@ -1055,7 +1054,7 @@ class TestDrainSkipsInvalidToken:
             contracts.erc20.get_instance.side_effect = get_instance
             manager.drain_service_safe(
                 _make_service_requiring(self.CHAIN, invalid),
-                self.MASTER_SAFE,
+                MASTER_SAFE_ADDR,
                 self.CHAIN,
             )
 
@@ -1091,7 +1090,7 @@ class TestDrainSkipsInvalidToken:
             ledger_api.return_value.get_balance.return_value = 1000
             manager.drain_agents_eoas(
                 _make_service_requiring(self.CHAIN, invalid),
-                self.MASTER_SAFE,
+                MASTER_SAFE_ADDR,
                 self.CHAIN,
             )
 
@@ -1894,19 +1893,7 @@ CELO_FACE = WRAPPED_NATIVE_ASSET[Chain.CELO]
 
 def _make_celo_service() -> MagicMock:
     """Create a minimal mock Service on Celo with one agent EOA."""
-    service = MagicMock()
-    service.name = "celo-service"
-    service.agent_addresses = [EOA_ADDR]
-    chain_config = MagicMock()
-    chain_config.chain_data.multisig = SAFE_ADDR
-    chain_config.chain_data.user_params.fund_requirements = {
-        ZERO_ADDRESS: MagicMock(),
-        CELO_FACE: MagicMock(),
-    }
-    chain_config.ledger_config.rpc = "http://fake-rpc"
-    chain_config.ledger_config.chain = Chain.CELO
-    service.chain_configs = {Chain.CELO.value: chain_config}
-    return service
+    return _make_service_requiring(Chain.CELO, ZERO_ADDRESS, CELO_FACE)
 
 
 class TestCeloNativeErc20Face:
