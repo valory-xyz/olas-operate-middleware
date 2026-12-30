@@ -118,6 +118,21 @@ class TestGetAssetName:
         result = get_asset_name(Chain.ETHEREUM, olas_address)
         assert result == "OLAS"
 
+    @pytest.mark.parametrize(
+        ("tokens", "name"),
+        [(OLAS, "OLAS"), (USDC, "USDC"), (WRAPPED_NATIVE_ASSET, "WETH")],
+    )
+    @pytest.mark.parametrize("respell", [str.lower, str.swapcase])
+    def test_known_token_is_named_whatever_its_spelling(
+        self,
+        tokens: t.Dict[Chain, str],
+        name: str,
+        respell: t.Callable[[str], str],
+    ) -> None:
+        """Letter case does not matter when naming a known token."""
+        address = "0x" + respell(tokens[Chain.ETHEREUM][2:])
+        assert get_asset_name(Chain.ETHEREUM, address) == name
+
     def test_unknown_address_returns_address_itself(self) -> None:
         """Test an unknown address is returned unchanged."""
         unknown = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"

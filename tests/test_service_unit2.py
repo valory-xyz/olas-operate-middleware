@@ -41,6 +41,7 @@ from operate.constants import (
     ZERO_ADDRESS,
 )
 from operate.exceptions import EnvVariableNotAllowedError
+from operate.ledger.profiles import USDC
 from operate.operate_http.exceptions import NotAllowed
 from operate.operate_types import (
     Chain,
@@ -2314,6 +2315,133 @@ class TestServiceUpdate:
 # ---------------------------------------------------------------------------
 # tests for Service.update_user_params_from_template
 # ---------------------------------------------------------------------------
+
+
+class TestSavedTokenSpelling:
+    """Token addresses are corrected in memory, and in the file on the next save."""
+
+    CHECKSUM = USDC[Chain.GNOSIS]
+    SAVED = "0x" + CHECKSUM[2:].swapcase()
+    REQUIREMENTS = {
+        ZERO_ADDRESS: {"agent": 1, "safe": 2},
+        SAVED: {"agent": 3, "safe": 4},
+    }
+
+    @staticmethod
+    def _config(service_dir: Path) -> t.Dict[str, t.Any]:
+        return json.loads((service_dir / "config.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _tokens(config: t.Dict[str, t.Any]) -> t.Dict[str, t.Any]:
+        return config["chain_configs"]["gnosis"]["chain_data"]["user_params"][
+            "fund_requirements"
+        ]
+
+    def _service_dir(self, tmp_path: Path) -> Path:
+        """A service directory whose saved file has the wrong spelling."""
+        service_dir = tmp_path / "sc-test"
+        service_dir.mkdir()
+        _write_service_config(service_dir)
+        config = self._config(service_dir)
+        self._tokens(config).update(self.REQUIREMENTS)
+        (service_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        return service_dir
+
+    def _assert_corrected(self, service: Service) -> None:
+        requirements = service.chain_configs[
+            "gnosis"
+        ].chain_data.user_params.fund_requirements
+        assert {k: (v.agent, v.safe) for k, v in requirements.items()} == {
+            ZERO_ADDRESS: (1, 2),
+            self.CHECKSUM: (3, 4),
+        }
+
+    def test_load_leaves_the_file_untouched(self, tmp_path: Path) -> None:
+        """Every load corrects the spelling in memory only."""
+        service_dir = self._service_dir(tmp_path)
+        before = (service_dir / "config.json").read_bytes()
+
+        for _ in range(2):
+            self._assert_corrected(Service.load(path=service_dir))
+
+        assert (service_dir / "config.json").read_bytes() == before
+
+    def test_save_corrects_the_file_and_keeps_its_version(self, tmp_path: Path) -> None:
+        """The first save after a load writes the checksum spelling."""
+        service_dir = self._service_dir(tmp_path)
+        version = self._config(service_dir)["version"]
+
+        Service.load(path=service_dir).store()
+
+        saved = self._config(service_dir)
+        assert set(self._tokens(saved)) == {ZERO_ADDRESS, self.CHECKSUM}
+        assert saved["version"] == version
+
+    @pytest.mark.parametrize("partial_update", [True, False])
+    def test_update_corrects_the_template(
+        self, tmp_path: Path, partial_update: bool
+    ) -> None:
+        """A full and a partial update both correct the template's spelling."""
+        service = _make_service(tmp_path)
+        template = update_template(
+            service,
+            configurations={
+                "gnosis": {
+                    "rpc": "https://rpc.gnosis.io",
+                    "staking_program_id": "no_staking",
+                    "nft": "bafybeinft",
+                    "agent_id": 25,
+                    "cost_of_bond": 1000,
+                    "fund_requirements": self.REQUIREMENTS,
+                }
+            },
+        )
+
+        with patch_update_deps(service):
+            service.update(template, partial_update=partial_update)
+
+        self._assert_corrected(service)
+
+    def test_create_corrects_the_template(
+        self, tmp_path: Path, mock_ipfs_download: t.Any
+    ) -> None:
+        """A new service is saved with the checksum spelling."""
+        service = Service.new(
+            agent_addresses=[_AGENT_ADDR],
+            service_template={
+                "name": "Test",
+                "hash": _HASH,
+                "description": "desc",
+                "home_chain": "gnosis",
+                "env_variables": {},
+                "agent_release": {
+                    "is_aea": True,
+                    "repository": {
+                        "owner": "valory-xyz",
+                        "name": "trader",
+                        "version": "v0.0.1",
+                    },
+                },
+                "configurations": {
+                    "gnosis": {
+                        "rpc": "https://rpc.gnosis.io",
+                        "staking_program_id": "no_staking",
+                        "nft": "bafybeinft",
+                        "agent_id": 25,
+                        "cost_of_bond": 1000,
+                        "fund_requirements": self.REQUIREMENTS,
+                    }
+                },
+            },
+            storage=tmp_path,
+            check_env=False,
+        )
+
+        self._assert_corrected(service)
+        assert set(self._tokens(self._config(service.path))) == {
+            ZERO_ADDRESS,
+            self.CHECKSUM,
+        }
 
 
 class TestUpdateUserParamsFromTemplate:

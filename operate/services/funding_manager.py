@@ -61,7 +61,13 @@ from operate.ledger.profiles import (
     get_asset_name,
     is_native_erc20_face,
 )
-from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
+from operate.operate_types import (
+    Chain,
+    ChainAmounts,
+    LedgerType,
+    OnChainState,
+    to_checksum_if_address,
+)
 from operate.serialization import BigInt
 from operate.services.protocol import EthSafeTxBuilder, StakingManager, StakingState
 from operate.services.service import NON_EXISTENT_TOKEN, Service
@@ -111,12 +117,12 @@ class DestinationTargets(t.NamedTuple):
 
 
 def _service_erc20_tokens(service: Service, chain: Chain) -> t.Set[str]:
-    """ERC-20s a service may hold on a chain: the known ones plus its requirements."""
+    """ERC-20s a service may hold on a chain (known ones plus its requirements), each once."""
     required = service.chain_configs[
         chain.value
     ].chain_data.user_params.fund_requirements.keys()
     return {
-        token
+        to_checksum_if_address(token)
         for token in set(erc20_tokens_excluding_native_face(chain)) | set(required)
         if token != ZERO_ADDRESS and not is_native_erc20_face(chain, token)
     }

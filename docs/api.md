@@ -2767,7 +2767,7 @@ Terminates and unbonds a service on-chain, and withdraws all the funds from the 
 
 ### `GET /api/v2/service/{service_config_id}/safe_withdrawable_balance`
 
-Get per-chain, per-token withdrawable balances for the Agent Safe. Native token balance is fully withdrawable (Safes do not pay their own gas — the signer EOA does). ERC20 balances are returned as-is.
+Get per-chain, per-token withdrawable balances for the Agent Safe. Native token balance is fully withdrawable (Safes do not pay their own gas — the signer EOA does). ERC20 balances are returned as-is, each token once, keyed by its address in checksum spelling.
 
 **Response (Success - 200):**
 

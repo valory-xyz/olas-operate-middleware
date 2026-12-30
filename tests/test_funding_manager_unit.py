@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from autonomy.chain.exceptions import ChainInteractionError
+from web3 import Web3
 
 from operate.constants import (
     MASTER_EOA_PLACEHOLDER,
@@ -31,7 +32,7 @@ from operate.constants import (
     SERVICE_SAFE_PLACEHOLDER,
     ZERO_ADDRESS,
 )
-from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
+from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, USDC, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 from operate.services.funding_manager import FundingInProgressError, FundingManager
@@ -50,7 +51,7 @@ def _mirror_batch(**kwargs):  # type: ignore[no-untyped-def]
 EOA_ADDR = "0x" + "a" * 40
 SAFE_ADDR = "0x" + "b" * 40
 BACKUP_ADDR = "0x" + "c" * 40
-ERC20_TOKEN = "0x" + "d" * 40
+ERC20_TOKEN = Web3.to_checksum_address("0x" + "d" * 40)
 
 # GNOSIS native topup; used to derive the "critical" threshold
 _GNOSIS_NATIVE_TOPUP = int(DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS])
@@ -843,7 +844,7 @@ class TestGetSafeWithdrawableBalance:
         mgr = _make_manager()
         service = MagicMock()
         chain = Chain.GNOSIS
-        extra_token = "0x" + "f" * 40
+        extra_token = Web3.to_checksum_address("0x" + "f" * 40)
         chain_config = MagicMock()
         chain_config.chain_data.multisig = SAFE_ADDR
         chain_config.chain_data.user_params.fund_requirements.keys.return_value = {
@@ -872,6 +873,149 @@ class TestGetSafeWithdrawableBalance:
             result = mgr.get_safe_withdrawable_balance(service=service, chain=chain)
 
         assert result["withdrawable_amounts"][extra_token] == "777"
+
+
+# ---------------------------------------------------------------------------
+# One token saved under another spelling
+# ---------------------------------------------------------------------------
+
+
+class TestTokenSavedInAnotherSpelling:
+    """A saved token the middleware also knows is moved once, whatever its spelling.
+
+    The mocked service did not go through loading, so its list is not corrected.
+    """
+
+    CHAIN = Chain.ETHEREUM
+    USDC_ADDRESS = USDC[Chain.ETHEREUM]
+    MASTER_SAFE = "0x" + "e" * 40
+
+    @pytest.fixture(params=["wrong-capitals", "lower-case"])
+    def service(self, request: pytest.FixtureRequest) -> MagicMock:
+        """A service whose list holds USDC in a spelling other than the known one."""
+        digits = self.USDC_ADDRESS[2:]
+        saved = "0x" + (
+            digits.lower() if request.param == "lower-case" else digits.swapcase()
+        )
+        service = MagicMock()
+        service.agent_addresses = [EOA_ADDR]
+        chain_config = MagicMock()
+        chain_config.chain_data.multisig = SAFE_ADDR
+        chain_config.chain_data.user_params.fund_requirements = {
+            ZERO_ADDRESS: MagicMock(),
+            saved: MagicMock(),
+        }
+        chain_config.ledger_config.rpc = "http://fake-rpc"
+        chain_config.ledger_config.chain = self.CHAIN
+        service.chain_configs = {self.CHAIN.value: chain_config}
+        return service
+
+    @pytest.fixture
+    def contracts(self) -> t.Iterator[MagicMock]:
+        """Ledger mocks where USDC, in any spelling, is the only token with a balance."""
+
+        def get_instance(ledger_api: t.Any, contract_address: str) -> MagicMock:
+            instance = MagicMock()
+            is_usdc = contract_address.lower() == self.USDC_ADDRESS.lower()
+            instance.functions.balanceOf.return_value.call.return_value = (
+                500 if is_usdc else 0
+            )
+            return instance
+
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as ledger_api,
+            patch("operate.services.funding_manager.registry_contracts") as contracts,
+        ):
+            ledger_api.return_value.get_balance.return_value = 1000
+            contracts.erc20.get_instance.side_effect = get_instance
+            yield contracts
+
+    def test_withdrawable_balance_lists_it_once(
+        self, service: MagicMock, contracts: MagicMock
+    ) -> None:
+        """The balance has one USDC key, in checksum spelling."""
+        amounts = _make_manager().get_safe_withdrawable_balance(service, self.CHAIN)[
+            "withdrawable_amounts"
+        ]
+        usdc_keys = [k for k in amounts if k.lower() == self.USDC_ADDRESS.lower()]
+        assert usdc_keys == [self.USDC_ADDRESS]
+        assert amounts[self.USDC_ADDRESS] == "500"
+
+    def test_agent_owned_safe_transfers_it_once(
+        self, service: MagicMock, contracts: MagicMock
+    ) -> None:
+        """A Safe owned by the Agent Signer sends one USDC and one native transfer."""
+        with (
+            patch(
+                "operate.services.funding_manager.get_owners", return_value=[EOA_ADDR]
+            ),
+            patch("operate.services.funding_manager.EthSafeTxBuilder"),
+            patch(
+                "operate.services.funding_manager.transfer_batch_from_safe",
+                side_effect=_mirror_batch,
+            ) as batch,
+        ):
+            _make_manager().drain_service_safe(service, self.MASTER_SAFE, self.CHAIN)
+
+        sent = batch.call_args.kwargs["transfers"]
+        assert [(tr.asset, tr.amount) for tr in sent] == [
+            (self.USDC_ADDRESS, 500),
+            (ZERO_ADDRESS, 1000),
+        ]
+
+    def test_master_owned_safe_transfers_it_once(
+        self, service: MagicMock, contracts: MagicMock
+    ) -> None:
+        """A Safe owned by the Pearl Safe sends one USDC and one native transfer."""
+        wallet_manager = MagicMock()
+        wallet_manager.load.return_value.safes = {self.CHAIN: self.MASTER_SAFE}
+        with (
+            patch(
+                "operate.services.funding_manager.get_owners",
+                return_value=[self.MASTER_SAFE],
+            ),
+            patch("operate.services.funding_manager.EthSafeTxBuilder") as builder,
+        ):
+            sftxb = builder.return_value
+            sftxb.new_tx.return_value.settle.return_value = {"status": 1}
+            _make_manager(wallet_manager=wallet_manager).drain_service_safe(
+                service, self.MASTER_SAFE, self.CHAIN
+            )
+
+        erc20 = sftxb.get_safe_b_erc20_transfer_messages
+        erc20.assert_called_once()
+        assert erc20.call_args.kwargs["token"] == self.USDC_ADDRESS
+        assert erc20.call_args.kwargs["amount"] == 500
+        sftxb.get_safe_b_native_transfer_messages.assert_called_once()
+
+    def test_agent_signer_transfers_it_once(
+        self, service: MagicMock, contracts: MagicMock
+    ) -> None:
+        """The Agent Signer sends its USDC in one transfer."""
+
+        def balance(asset_address: str, **_: t.Any) -> int:
+            return 500 if asset_address.lower() == self.USDC_ADDRESS.lower() else 0
+
+        with (
+            patch(
+                "operate.services.funding_manager.get_asset_balance",
+                side_effect=balance,
+            ),
+            patch(
+                "operate.services.funding_manager.estimate_transfer_tx_fee",
+                return_value=1,
+            ),
+            patch(
+                "operate.services.funding_manager.transfer_erc20_from_eoa"
+            ) as transfer,
+            patch("operate.services.funding_manager.drain_eoa"),
+        ):
+            _make_manager().drain_agents_eoas(service, self.MASTER_SAFE, self.CHAIN)
+
+        transfer.assert_called_once()
+        assert transfer.call_args.kwargs["token"] == self.USDC_ADDRESS
 
 
 # ---------------------------------------------------------------------------

@@ -644,11 +644,12 @@ def get_asset_name(chain: Chain, asset_address: str) -> str:
     if asset_address == ZERO_ADDRESS or is_native_erc20_face(chain, asset_address):
         return get_currency_denom(chain)
 
-    if WRAPPED_NATIVE_ASSET.get(chain) == asset_address:
+    address = asset_address.lower()
+    if WRAPPED_NATIVE_ASSET.get(chain, "").lower() == address:
         return f"W{get_currency_denom(chain)}"
 
     for symbol, tokens in ERC20_TOKENS.items():
-        if tokens.get(chain) == asset_address:
+        if tokens.get(chain, "").lower() == address:
             return symbol
 
     return asset_address
