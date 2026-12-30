@@ -875,6 +875,21 @@ class TestGetSafeWithdrawableBalance:
         assert result["withdrawable_amounts"][extra_token] == "777"
 
 
+def _make_service_requiring(chain: Chain, *tokens: str) -> MagicMock:
+    """A mocked service with one agent and a Safe, whose saved list holds the tokens."""
+    chain_config = MagicMock()
+    chain_config.chain_data.multisig = SAFE_ADDR
+    chain_config.chain_data.user_params.fund_requirements = {
+        token: MagicMock() for token in tokens
+    }
+    chain_config.ledger_config.rpc = "http://fake-rpc"
+    chain_config.ledger_config.chain = chain
+    service = MagicMock()
+    service.agent_addresses = [EOA_ADDR]
+    service.chain_configs = {chain.value: chain_config}
+    return service
+
+
 class TestTokenSavedInAnotherSpelling:
     """The join is right by itself: the mocked service skips the correction done on load."""
 
@@ -888,18 +903,7 @@ class TestTokenSavedInAnotherSpelling:
     def service(self, request: pytest.FixtureRequest) -> MagicMock:
         """A service whose list holds USDC in a spelling other than the known one."""
         saved = "0x" + request.param(self.USDC_ADDRESS[2:])
-        service = MagicMock()
-        service.agent_addresses = [EOA_ADDR]
-        chain_config = MagicMock()
-        chain_config.chain_data.multisig = SAFE_ADDR
-        chain_config.chain_data.user_params.fund_requirements = {
-            ZERO_ADDRESS: MagicMock(),
-            saved: MagicMock(),
-        }
-        chain_config.ledger_config.rpc = "http://fake-rpc"
-        chain_config.ledger_config.chain = self.CHAIN
-        service.chain_configs = {self.CHAIN.value: chain_config}
-        return service
+        return _make_service_requiring(self.CHAIN, ZERO_ADDRESS, saved)
 
     @pytest.fixture
     def contracts(self) -> t.Iterator[MagicMock]:
@@ -1016,17 +1020,6 @@ class TestDrainSkipsInvalidToken:
     CHAIN = Chain.ETHEREUM
     MASTER_SAFE = "0x" + "e" * 40
 
-    def _service(self, invalid: str) -> MagicMock:
-        chain_config = MagicMock()
-        chain_config.chain_data.multisig = SAFE_ADDR
-        chain_config.chain_data.user_params.fund_requirements = {invalid: MagicMock()}
-        chain_config.ledger_config.rpc = "http://fake-rpc"
-        chain_config.ledger_config.chain = self.CHAIN
-        service = MagicMock()
-        service.agent_addresses = [EOA_ADDR]
-        service.chain_configs = {self.CHAIN.value: chain_config}
-        return service
-
     @staticmethod
     def _balance_of_valid_token(address: str) -> int:
         """What the chain library does: refuse anything that isn't an address."""
@@ -1061,7 +1054,9 @@ class TestDrainSkipsInvalidToken:
             ledger_api.return_value.get_balance.return_value = 1000
             contracts.erc20.get_instance.side_effect = get_instance
             manager.drain_service_safe(
-                self._service(invalid), self.MASTER_SAFE, self.CHAIN
+                _make_service_requiring(self.CHAIN, invalid),
+                self.MASTER_SAFE,
+                self.CHAIN,
             )
 
         assets = {tr.asset for tr in batch.call_args.kwargs["transfers"]}
@@ -1095,7 +1090,9 @@ class TestDrainSkipsInvalidToken:
         ):
             ledger_api.return_value.get_balance.return_value = 1000
             manager.drain_agents_eoas(
-                self._service(invalid), self.MASTER_SAFE, self.CHAIN
+                _make_service_requiring(self.CHAIN, invalid),
+                self.MASTER_SAFE,
+                self.CHAIN,
             )
 
         tokens = {call.kwargs["token"] for call in transfer.call_args_list}

@@ -142,6 +142,12 @@ class TestGetAssetName:
         assert result == unknown
 
 
+def test_token_tables_use_checksum_spelling() -> None:
+    """Known tokens are matched by exact text, so each is in checksum spelling."""
+    addresses = {addr for tokens in ERC20_TOKENS.values() for addr in tokens.values()}
+    assert {addr for addr in addresses if not Web3.is_checksum_address(addr)} == set()
+
+
 class TestGetAssetSymbol:
     """Tests for get_asset_symbol function."""
 

@@ -459,7 +459,8 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             address = to_checksum_if_address(token)
             if not Web3.is_address(address):
                 self.logger.warning(
-                    f"Skipping invalid token address in config: {token!r}"
+                    f"Skipping invalid token address in config: {token!r} "
+                    f"(service_config_id={service.service_config_id}, chain={chain.value})"
                 )
                 continue
             tokens.add(address)
