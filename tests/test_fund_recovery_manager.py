@@ -1521,6 +1521,8 @@ class TestExecuteMultisigFetch:
         assert assigned_multisig == Web3.to_checksum_address(_AGENT_SAFE_ADDR)
         assert assigned_multisig != _SAFE_ADDR
         assert result.success is True
+        # The recovery stub is not API input, so the env rule does not apply.
+        assert mock_sm_instance.create.call_args.kwargs["check_env"] is False
 
     def test_multisig_set_to_non_existent_when_zero_address(self) -> None:
         """When get_service_info returns ZERO_ADDRESS at index 1, multisig is NON_EXISTENT_MULTISIG."""

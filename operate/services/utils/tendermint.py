@@ -221,7 +221,7 @@ class TendermintNode:
     def init(self) -> None:
         """Initialize Tendermint node."""
         cmd = self._build_init_command()
-        subprocess.call(cmd)  # nosec
+        subprocess.call(cmd, stdin=subprocess.DEVNULL)  # nosec
 
     def _monitor_tendermint_process(
         self,
@@ -270,7 +270,7 @@ class TendermintNode:
         self.log(f"Starting Tendermint: {cmd}\n")
         self._process = (
             subprocess.Popen(  # nosec # pylint: disable=consider-using-with,W1509
-                cmd, **kwargs
+                cmd, stdin=subprocess.DEVNULL, **kwargs
             )
         )
         if os.name == "nt":
@@ -368,7 +368,8 @@ class TendermintNode:
                 "--home",
                 str(self.params.home),
                 "unsafe-reset-all",
-            ]
+            ],
+            stdin=subprocess.DEVNULL,
         )
 
     def reset_genesis_file(
