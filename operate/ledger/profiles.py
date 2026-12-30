@@ -36,7 +36,7 @@ from operate.ledger import (
     get_currency_denom,
     get_default_ledger_api,
 )
-from operate.operate_types import Chain, ContractAddresses
+from operate.operate_types import Chain, ContractAddresses, to_checksum_if_address
 from operate.serialization import BigInt
 
 # TODO: Refactor, remove the usage of CONTRACTS and use CHAIN_PROFILES from Open Autonomy instead.
@@ -644,14 +644,12 @@ def get_asset_name(chain: Chain, asset_address: str) -> str:
     if asset_address == ZERO_ADDRESS or is_native_erc20_face(chain, asset_address):
         return get_currency_denom(chain)
 
-    address = asset_address.lower()
-    wrapped = WRAPPED_NATIVE_ASSET.get(chain)
-    if wrapped is not None and wrapped.lower() == address:
+    address = to_checksum_if_address(asset_address)
+    if WRAPPED_NATIVE_ASSET.get(chain) == address:
         return f"W{get_currency_denom(chain)}"
 
     for symbol, tokens in ERC20_TOKENS.items():
-        token = tokens.get(chain)
-        if token is not None and token.lower() == address:
+        if tokens.get(chain) == address:
             return symbol
 
     return asset_address
