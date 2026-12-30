@@ -2313,7 +2313,7 @@ class TestServiceUpdate:
 
 
 # ---------------------------------------------------------------------------
-# tests for Service.update_user_params_from_template
+# tests for the spelling of saved token addresses
 # ---------------------------------------------------------------------------
 
 
@@ -2442,6 +2442,11 @@ class TestSavedTokenSpelling:
             ZERO_ADDRESS,
             self.CHECKSUM,
         }
+
+
+# ---------------------------------------------------------------------------
+# tests for Service.update_user_params_from_template
+# ---------------------------------------------------------------------------
 
 
 class TestUpdateUserParamsFromTemplate:

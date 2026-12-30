@@ -875,16 +875,8 @@ class TestGetSafeWithdrawableBalance:
         assert result["withdrawable_amounts"][extra_token] == "777"
 
 
-# ---------------------------------------------------------------------------
-# One token saved under another spelling
-# ---------------------------------------------------------------------------
-
-
 class TestTokenSavedInAnotherSpelling:
-    """A saved token the middleware also knows is moved once, whatever its spelling.
-
-    The mocked service did not go through loading, so its list is not corrected.
-    """
+    """The join is right by itself: the mocked service skips the correction done on load."""
 
     CHAIN = Chain.ETHEREUM
     USDC_ADDRESS = USDC[Chain.ETHEREUM]

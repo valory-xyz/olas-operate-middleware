@@ -30,6 +30,7 @@ from operate.constants import CONFIG_JSON, ZERO_ADDRESS
 from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import DUST, USDC
 from operate.operate_types import Chain, DeploymentStatus, OnChainState
+from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import get_asset_balance
 
@@ -87,8 +88,11 @@ class TestWithdrawSavedSpelling(OnFork):
         running: bool,
         already_ended: bool,
         test_operate: OperateApp,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The Safe and the Signer are emptied, without starting the agent."""
+        # Login queues maintenance, which would drain an ended agent on its own.
+        monkeypatch.setattr(ServiceManager, "service_maintenance", lambda _self: {})
         service_manager = test_operate.service_manager()
         service = deploy_connect_like_service(test_operate, CHAIN)
         service_config_id = service.service_config_id
@@ -137,6 +141,7 @@ class TestWithdrawSavedSpelling(OnFork):
 
         assert response.status_code == 200, response.text
         stop_process.assert_called_once()
+        assert service.deployment.status == DeploymentStatus.BUILT
         assert (
             service_manager._get_on_chain_state(  # noqa: SLF001
                 service=service, chain=CHAIN.value

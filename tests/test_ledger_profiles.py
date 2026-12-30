@@ -133,9 +133,11 @@ class TestGetAssetName:
         address = "0x" + respell(tokens[Chain.ETHEREUM][2:])
         assert get_asset_name(Chain.ETHEREUM, address) == name
 
-    def test_unknown_address_returns_address_itself(self) -> None:
+    @pytest.mark.parametrize(
+        "unknown", ["0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", ""]
+    )
+    def test_unknown_address_returns_address_itself(self, unknown: str) -> None:
         """Test an unknown address is returned unchanged."""
-        unknown = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
         result = get_asset_name(Chain.GNOSIS, unknown)
         assert result == unknown
 

@@ -2197,6 +2197,8 @@ Get service refill requirements.
 
 Create a new service.
 
+Token addresses in `fund_requirements` may be sent in any letter case. Every response that holds a service returns them in checksum spelling; an entry that isn't an address is returned as it was sent.
+
 `agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
 The service package must be a service of a trusted, published agent release named by `agent_release`, and every `env_variables` entry must be declared by the package and pass the [env rule](services-and-deployment.md#accepted-service-packages); otherwise the response is a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VARIABLE_NOT_ALLOWED`. A release lookup GitHub does not answer returns the `502` below.

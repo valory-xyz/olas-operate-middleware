@@ -645,11 +645,13 @@ def get_asset_name(chain: Chain, asset_address: str) -> str:
         return get_currency_denom(chain)
 
     address = asset_address.lower()
-    if WRAPPED_NATIVE_ASSET.get(chain, "").lower() == address:
+    wrapped = WRAPPED_NATIVE_ASSET.get(chain)
+    if wrapped is not None and wrapped.lower() == address:
         return f"W{get_currency_denom(chain)}"
 
     for symbol, tokens in ERC20_TOKENS.items():
-        if tokens.get(chain, "").lower() == address:
+        token = tokens.get(chain)
+        if token is not None and token.lower() == address:
             return symbol
 
     return asset_address
