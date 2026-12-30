@@ -882,13 +882,12 @@ class TestTokenSavedInAnotherSpelling:
     USDC_ADDRESS = USDC[Chain.ETHEREUM]
     MASTER_SAFE = "0x" + "e" * 40
 
-    @pytest.fixture(params=["wrong-capitals", "lower-case"])
+    @pytest.fixture(
+        params=[str.swapcase, str.lower], ids=["wrong-capitals", "lower-case"]
+    )
     def service(self, request: pytest.FixtureRequest) -> MagicMock:
         """A service whose list holds USDC in a spelling other than the known one."""
-        digits = self.USDC_ADDRESS[2:]
-        saved = "0x" + (
-            digits.lower() if request.param == "lower-case" else digits.swapcase()
-        )
+        saved = "0x" + request.param(self.USDC_ADDRESS[2:])
         service = MagicMock()
         service.agent_addresses = [EOA_ADDR]
         chain_config = MagicMock()
@@ -1008,6 +1007,102 @@ class TestTokenSavedInAnotherSpelling:
 
         transfer.assert_called_once()
         assert transfer.call_args.kwargs["token"] == self.USDC_ADDRESS
+
+
+@pytest.mark.parametrize("invalid", ["not-an-address", "0x1234"])
+class TestDrainSkipsInvalidToken:
+    """An entry that isn't an address doesn't stop the withdrawal."""
+
+    CHAIN = Chain.ETHEREUM
+    MASTER_SAFE = "0x" + "e" * 40
+
+    def _service(self, invalid: str) -> MagicMock:
+        chain_config = MagicMock()
+        chain_config.chain_data.multisig = SAFE_ADDR
+        chain_config.chain_data.user_params.fund_requirements = {invalid: MagicMock()}
+        chain_config.ledger_config.rpc = "http://fake-rpc"
+        chain_config.ledger_config.chain = self.CHAIN
+        service = MagicMock()
+        service.agent_addresses = [EOA_ADDR]
+        service.chain_configs = {self.CHAIN.value: chain_config}
+        return service
+
+    @staticmethod
+    def _balance_of_valid_token(address: str) -> int:
+        """What the chain library does: refuse anything that isn't an address."""
+        Web3.to_checksum_address(address)
+        return 500
+
+    def test_service_safe(self, invalid: str) -> None:
+        """The Safe's known tokens and native balance are still sent."""
+
+        def get_instance(ledger_api: t.Any, contract_address: str) -> MagicMock:
+            instance = MagicMock()
+            instance.functions.balanceOf.return_value.call.return_value = (
+                self._balance_of_valid_token(contract_address)
+            )
+            return instance
+
+        manager = _make_manager()
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as ledger_api,
+            patch("operate.services.funding_manager.registry_contracts") as contracts,
+            patch(
+                "operate.services.funding_manager.get_owners", return_value=[EOA_ADDR]
+            ),
+            patch("operate.services.funding_manager.EthSafeTxBuilder"),
+            patch(
+                "operate.services.funding_manager.transfer_batch_from_safe",
+                side_effect=_mirror_batch,
+            ) as batch,
+        ):
+            ledger_api.return_value.get_balance.return_value = 1000
+            contracts.erc20.get_instance.side_effect = get_instance
+            manager.drain_service_safe(
+                self._service(invalid), self.MASTER_SAFE, self.CHAIN
+            )
+
+        assets = {tr.asset for tr in batch.call_args.kwargs["transfers"]}
+        assert {USDC[self.CHAIN], ZERO_ADDRESS} <= assets
+        assert invalid not in assets
+        manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
+
+    def test_agent_signer(self, invalid: str) -> None:
+        """The Agent Signer's known tokens and native balance are still sent."""
+
+        def balance(asset_address: str, **_: t.Any) -> int:
+            return self._balance_of_valid_token(asset_address)
+
+        manager = _make_manager()
+        with (
+            patch(
+                "operate.services.funding_manager.make_chain_ledger_api"
+            ) as ledger_api,
+            patch(
+                "operate.services.funding_manager.get_asset_balance",
+                side_effect=balance,
+            ),
+            patch(
+                "operate.services.funding_manager.estimate_transfer_tx_fee",
+                return_value=1,
+            ),
+            patch(
+                "operate.services.funding_manager.transfer_erc20_from_eoa"
+            ) as transfer,
+            patch("operate.services.funding_manager.drain_eoa") as drain,
+        ):
+            ledger_api.return_value.get_balance.return_value = 1000
+            manager.drain_agents_eoas(
+                self._service(invalid), self.MASTER_SAFE, self.CHAIN
+            )
+
+        tokens = {call.kwargs["token"] for call in transfer.call_args_list}
+        assert USDC[self.CHAIN] in tokens
+        assert invalid not in tokens
+        drain.assert_called_once()
+        manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------

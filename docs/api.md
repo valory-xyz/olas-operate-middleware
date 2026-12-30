@@ -2197,7 +2197,7 @@ Get service refill requirements.
 
 Create a new service.
 
-Token addresses in `fund_requirements` may be sent in any letter case. Every response that holds a service returns them in checksum spelling; an entry that isn't an address is returned as it was sent.
+Token addresses in `fund_requirements` may be sent in any letter case. Every response that holds a service returns them in checksum spelling; an entry that isn't an address is returned as it was sent, and withdrawals skip it.
 
 `agent_release` must name a release by a plain owner, repository name and tag, with a boolean `is_aea`, and each `configurations.<chain>.rpc`, if given, must be the RPC configured for that chain; otherwise the response is a `400`.
 
