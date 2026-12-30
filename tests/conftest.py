@@ -781,7 +781,7 @@ CONNECT_NFT = "bafybeidldvcrd7exlqwutoa5fj7nh6mjrkh7w6tuuwofwdifavvezj6g2e"
 CONNECT_AGENT_ID = 116
 
 
-def connect_like_template(chain: Chain) -> ServiceTemplate:
+def _connect_like_template(chain: Chain) -> ServiceTemplate:
     """A no-staking, Connect-like service on one chain, needing native + USDC."""
     return ServiceTemplate(
         {
@@ -839,7 +839,7 @@ def deploy_connect_like_service(operate: OperateApp, chain: Chain) -> Service:
     fork_add_balance(chain, master_safe, token=USDC[chain], amount=int(1000e6))
 
     service_manager = operate.service_manager()
-    service = service_manager.create(service_template=connect_like_template(chain))
+    service = service_manager.create(service_template=_connect_like_template(chain))
     service_manager.deploy_service_onchain_from_safe(
         service_config_id=service.service_config_id
     )

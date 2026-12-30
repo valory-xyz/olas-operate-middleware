@@ -2326,6 +2326,16 @@ class TestSavedTokenSpelling:
         ZERO_ADDRESS: {"agent": 1, "safe": 2},
         SAVED: {"agent": 3, "safe": 4},
     }
+    CONFIGURATIONS = {
+        "gnosis": {
+            "rpc": "https://rpc.gnosis.io",
+            "staking_program_id": "no_staking",
+            "nft": "bafybeinft",
+            "agent_id": 25,
+            "cost_of_bond": 1000,
+            "fund_requirements": REQUIREMENTS,
+        }
+    }
 
     @staticmethod
     def _config(service_dir: Path) -> t.Dict[str, t.Any]:
@@ -2385,16 +2395,7 @@ class TestSavedTokenSpelling:
         service = _make_service(tmp_path)
         template = update_template(
             service,
-            configurations={
-                "gnosis": {
-                    "rpc": "https://rpc.gnosis.io",
-                    "staking_program_id": "no_staking",
-                    "nft": "bafybeinft",
-                    "agent_id": 25,
-                    "cost_of_bond": 1000,
-                    "fund_requirements": self.REQUIREMENTS,
-                }
-            },
+            configurations=self.CONFIGURATIONS,
         )
 
         with patch_update_deps(service):
@@ -2422,16 +2423,7 @@ class TestSavedTokenSpelling:
                         "version": "v0.0.1",
                     },
                 },
-                "configurations": {
-                    "gnosis": {
-                        "rpc": "https://rpc.gnosis.io",
-                        "staking_program_id": "no_staking",
-                        "nft": "bafybeinft",
-                        "agent_id": 25,
-                        "cost_of_bond": 1000,
-                        "fund_requirements": self.REQUIREMENTS,
-                    }
-                },
+                "configurations": self.CONFIGURATIONS,
             },
             storage=tmp_path,
             check_env=False,
