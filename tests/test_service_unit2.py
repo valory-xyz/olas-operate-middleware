@@ -2349,9 +2349,7 @@ class TestSavedTokenSpelling:
 
     def _service_dir(self, tmp_path: Path) -> Path:
         """A service directory whose saved file has the wrong spelling."""
-        service_dir = tmp_path / "sc-test"
-        service_dir.mkdir()
-        _write_service_config(service_dir)
+        service_dir = _make_service(tmp_path).path
         config = self._config(service_dir)
         self._tokens(config).update(self.REQUIREMENTS)
         (service_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
