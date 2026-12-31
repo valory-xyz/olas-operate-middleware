@@ -152,7 +152,7 @@ class CreateSafeResult(t.TypedDict):
 
 
 class DrainResult(t.NamedTuple):
-    """What a drain moved, as amount per asset, and the assets it couldn't move."""
+    """Amount moved per asset, and the assets left behind, except native below its own gas."""
 
     moved: t.Dict[str, int]
     left: t.List[str]
@@ -885,9 +885,7 @@ class EthereumMasterWallet(
         if safe_leg:
             batch = self.transfer_batch(chain=chain, transfers=safe_leg, rpc=rpc)
             if batch.tx_hash is None or len(batch.sent) != len(safe_leg):
-                # The aggregate funds check passed, so any pre-filtered
-                # entry means a revert or a balance race — fail loudly
-                # instead of silently skipping Safe transfers.
+                # Funds were checked above, so a dropped entry means a revert or a balance race.
                 raise RuntimeError(
                     f"Safe batch transfer on chain {chain.name} executed "
                     f"{len(batch.sent)} of {len(safe_leg)} due transfer(s) "
@@ -945,14 +943,7 @@ class EthereumMasterWallet(
         from_safe: bool = True,
         rpc: t.Optional[str] = None,
     ) -> DrainResult:
-        """Drain all erc20/native assets to the given account.
-
-        With ``from_safe=True`` all assets move in one batched Safe tx whose
-        pre-filter may drop individual entries, and a failed batch raises.
-        With ``from_safe=False`` assets move in per-asset EOA txs, native
-        last; its amount includes the gas of its own transfer. Native that
-        can't pay for that gas counts as neither moved nor left.
-        """
+        """Drain all erc20/native assets to the given account; a failed Safe batch raises."""
         assets = erc20_tokens_excluding_native_face(chain) + [ZERO_ADDRESS]
         result = DrainResult(moved={}, left=[])
         balances: t.Dict[str, int] = {}
@@ -995,8 +986,9 @@ class EthereumMasterWallet(
                         chain=chain, sender_address=self.address, to=withdrawal_address
                     )
                     if balance <= fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER:
-                        logger.info(
-                            f"{balance} native units on {chain} don't cover their own gas"
+                        logger.warning(
+                            f"{balance} native units of {self.address} on {chain.value} "
+                            f"stay: they don't cover their transfer fee of {fee}"
                         )
                         continue
                 self.transfer(

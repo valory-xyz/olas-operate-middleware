@@ -345,14 +345,8 @@ class TestDrainAgentsEOAs:
         mock_transfer_erc20.assert_not_called()
         mock_drain_eoa.assert_not_called()
 
-    def test_zero_estimate_treated_as_short_gas(self) -> None:
-        """A zero fee estimate (silent eth_estimateGas failure) is treated as short gas.
-
-        update_with_gas_estimate(raise_on_try=False) inside
-        estimate_transfer_tx_fee leaves tx['gas']=0 when the dry-run cannot run
-        (e.g. EOA cannot pay for gas), so the function returns 0. We must
-        recognise that signal instead of incorrectly concluding gas is enough.
-        """
+    def test_failed_estimate_treated_as_short_gas(self) -> None:
+        """The fee is that of the cheapest transaction when its gas can't be estimated."""
         from operate.wallet.master import InsufficientFundsException
 
         manager = _make_manager()
@@ -360,6 +354,10 @@ class TestDrainAgentsEOAs:
 
         ledger_api = MagicMock()
         ledger_api.get_balance.return_value = 1
+        ledger_api.update_with_gas_estimate.return_value = {
+            "gas": 0,
+            "maxFeePerGas": 1,
+        }
 
         with (
             patch(
@@ -373,10 +371,6 @@ class TestDrainAgentsEOAs:
             patch(
                 "operate.services.funding_manager.get_asset_name",
                 return_value="USDC.e",
-            ),
-            patch(
-                "operate.services.funding_manager.estimate_transfer_tx_fee",
-                return_value=0,
             ),
             patch(
                 "operate.services.funding_manager.transfer_erc20_from_eoa"

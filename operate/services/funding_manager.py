@@ -202,12 +202,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     * len(token_balances)
                     + native_transfer_fee
                 )
-                # update_with_gas_estimate inside estimate_transfer_tx_fee
-                # uses raise_on_try=False, so a failed eth_estimateGas leaves
-                # tx['gas']=0 → fee=0. Treat that as proof of insufficient gas.
-                gas_insufficient = (
-                    native_transfer_fee == 0 or native_balance < required_gas
-                )
+                gas_insufficient = native_balance < required_gas
             except (Web3RPCError, ChainInteractionError) as e:
                 # The estimate itself can fail with "insufficient funds for
                 # gas * price + value" when the EOA cannot even pay for the

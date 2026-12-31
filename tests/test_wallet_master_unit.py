@@ -1117,6 +1117,30 @@ class TestMasterWalletManager:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("amount", "asset"),
+    [(1_000, ZERO_ADDRESS), (500, ZERO_ADDRESS), (500, TOKEN_ADDR)],
+    ids=["native-drain", "native", "erc20"],
+)
+def test_a_reverted_eoa_transfer_raises(
+    tmp_path: Path, amount: int, asset: str
+) -> None:
+    """It isn't reported as sent, and isn't tried again."""
+    wallet = _make_wallet(tmp_path)
+    wallet._crypto = MagicMock()  # pylint: disable=protected-access
+    settler = MagicMock()
+    settler.transact.return_value.settle.return_value.tx_receipt = {"status": 0}
+    with (
+        patch.object(wallet, "get_balance", return_value=1_000),
+        patch.object(wallet, "ledger_api"),
+        patch("operate.wallet.master.estimate_transfer_tx_fee", return_value=100),
+        patch("operate.wallet.master.TxSettler", return_value=settler),
+        pytest.raises(ChainInteractionError, match="reverted on-chain"),
+    ):
+        wallet.transfer(SAFE_ADDR, amount, Chain.GNOSIS, asset=asset, from_safe=False)
+    settler.transact.assert_called_once()
+
+
 class TestTransferFromEoa:
     """Tests for EthereumMasterWallet._transfer_from_eoa (lines 307-367)."""
 
@@ -1545,12 +1569,12 @@ class TestEthereumDrainTransferException:
 
     @staticmethod
     def _drain_eoa(
-        tmp_path: Path, balances: t.List[t.Any], transfer: t.Any = "0xhash"
+        tmp_path: Path, balances: t.List[t.Any], transfer: t.Any = ()
     ) -> t.Tuple[DrainResult, MagicMock]:
-        """Drain an EOA with one token; a native transfer needs 11 native units."""
+        """Drain an EOA with one token; a native transfer needs more than 11 native units."""
         wallet = _make_wallet(tmp_path)
         with (
-            patch.object(wallet, "get_balance", side_effect=balances),
+            patch.object(wallet, "get_balance", side_effect=balances) as get_balance,
             patch.object(wallet, "transfer", side_effect=transfer) as mock_transfer,
             patch("operate.wallet.master.estimate_transfer_tx_fee", return_value=10),
             patch(
@@ -1558,7 +1582,13 @@ class TestEthereumDrainTransferException:
                 {Chain.GNOSIS.id: [TOKEN_ADDR]},
             ),
         ):
-            result = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
+            result = wallet.drain(
+                "0xWithdrawal", Chain.GNOSIS, from_safe=False, rpc="https://rpc.test"
+            )
+        for read in get_balance.call_args_list:
+            assert read.kwargs["from_safe"] is False
+            assert read.kwargs["rpc"] == "https://rpc.test"
+        assert get_balance.call_args.kwargs["asset"] == ZERO_ADDRESS
         return result, mock_transfer
 
     def test_a_failed_eoa_transfer_leaves_its_asset(self, tmp_path: Path) -> None:
@@ -1629,7 +1659,6 @@ class TestEthereumDrainTransferException:
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        # The first asset with balance 100 should be in the returned dict
         assert list(result.moved.values()) == [100]
         assert result.left == []
 

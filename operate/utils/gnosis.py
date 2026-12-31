@@ -81,6 +81,8 @@ def is_rpc_error(error: Exception) -> bool:
 # transfer per ERC20). Unused gas is refunded, so over-provisioning the limit
 # is free.
 _ERC20_TRANSFER_GAS_FALLBACK = 65_000
+#: The least that any transaction costs.
+_NATIVE_TRANSFER_GAS = 21_000
 
 
 class SafeOperation(Enum):
@@ -905,7 +907,7 @@ def transfer_erc20_from_eoa(
         # Submitting that tx is rejected as "intrinsic gas too low" and
         # TxSettler then reprices it (fee only, never gas) until it times out.
         # Apply a bounded ERC20-transfer fallback so the transfer is sent.
-        if tx.get("gas", 0) < 21_000:
+        if tx.get("gas", 0) < _NATIVE_TRANSFER_GAS:
             tx["gas"] = _ERC20_TRANSFER_GAS_FALLBACK
         return tx
 
@@ -972,7 +974,8 @@ def estimate_transfer_tx_fee(
         transaction=tx,
         raise_on_try=False,
     )
-    chain_fee = tx["gas"] * tx["maxFeePerGas"]
+    # A failed gas estimate leaves 0, for example when the sender can't pay for the gas.
+    chain_fee = max(tx["gas"], _NATIVE_TRANSFER_GAS) * tx["maxFeePerGas"]
     # Nitro folds the L1 component into eth_estimateGas, so adding
     # get_l1_data_fee double counts: that is why Robinhood is left out.
     # Arbitrum One stays for now — it over-reserves ~3%, to be changed separately.

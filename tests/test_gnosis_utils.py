@@ -1299,8 +1299,40 @@ class TestTransferErc20FromEoa:
                 )
 
 
+@pytest.mark.parametrize(
+    ("send", "args"),
+    [
+        (drain_eoa, ("0xTo", Chain.GNOSIS.id)),
+        (transfer_erc20_from_eoa, ("0xToken", "0xTo", 5)),
+    ],
+)
+def test_a_reverted_eoa_transfer_raises(
+    send: t.Callable[..., str], args: t.Tuple[t.Any, ...]
+) -> None:
+    """It isn't reported as sent."""
+    ledger = MagicMock()
+    ledger.get_balance.return_value = 1_000
+    settler = MagicMock()
+    settler.transact.return_value.settle.return_value.tx_receipt = {"status": 0}
+    with (
+        patch("operate.utils.gnosis.estimate_transfer_tx_fee", return_value=100),
+        patch("operate.utils.gnosis.Chain.from_id", return_value=Chain.GNOSIS),
+        patch("operate.utils.gnosis.wrap_gas_spike_as_insufficient_funds"),
+        patch("operate.utils.gnosis.TxSettler", return_value=settler),
+        pytest.raises(ChainInteractionError, match="reverted on-chain"),
+    ):
+        send(ledger, MagicMock(), *args)
+
+
 class TestEstimateTransferTxFee:
     """Tests for estimate_transfer_tx_fee."""
+
+    def test_a_failed_gas_estimate_is_no_free_transfer(self) -> None:
+        """The fee is then that of the cheapest transaction."""
+        ledger = MagicMock()
+        ledger.update_with_gas_estimate.return_value = {"gas": 0, "maxFeePerGas": 1000}
+        fee = estimate_transfer_tx_fee(Chain.POLYGON, "0xSender", "0xTo", ledger)
+        assert fee == 21_000 * 1000
 
     def test_non_l2_chain_excludes_l1_fee(self) -> None:
         """Test that a non-L2 chain (Gnosis) does not add the L1 data fee."""

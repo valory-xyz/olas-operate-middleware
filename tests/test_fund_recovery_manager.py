@@ -2458,7 +2458,6 @@ def test_execute_reports_assets_that_stay_in_a_wallet(
 def test_execute_funds_moved_tracked_when_drain_returns_nonzero() -> None:
     """When wallet.drain moved something, total_funds_moved is populated."""
     mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
-    # EOA drain moved something
     mock_wallet.drain.return_value = DrainResult(moved={ZERO_ADDRESS: 1000}, left=[])
 
     with (
