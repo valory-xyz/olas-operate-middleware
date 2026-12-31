@@ -99,6 +99,7 @@ from operate.utils.gnosis import (
     get_owners,
     read_pearl_wallet_owners,
     remove_owner,
+    settled_tx_hash,
     swap_owner,
 )
 from operate.utils.gnosis import transfer as transfer_from_safe
@@ -148,6 +149,13 @@ class CreateSafeResult(t.TypedDict):
     transfer_txs: t.Dict[str, str]
     transfer_errors: t.Dict[str, str]
     message: str
+
+
+class DrainResult(t.NamedTuple):
+    """What a drain moved, as amount per asset, and the assets it couldn't move."""
+
+    moved: t.Dict[str, int]
+    left: t.List[str]
 
 
 class MasterWallet(LocalResource):
@@ -257,11 +265,8 @@ class MasterWallet(LocalResource):
         chain: Chain,
         from_safe: bool = True,
         rpc: t.Optional[str] = None,
-    ) -> t.Dict[str, int]:
-        """Drain all erc20/native assets to the given account.
-
-        Returns a mapping of asset address to amount transferred.
-        """
+    ) -> DrainResult:
+        """Drain all erc20/native assets to the given account."""
         raise NotImplementedError()
 
     @classmethod
@@ -483,7 +488,7 @@ class EthereumMasterWallet(
                 return tx
 
             try:
-                return (
+                return settled_tx_hash(
                     TxSettler(
                         ledger_api=ledger_api,
                         crypto=self.crypto,
@@ -493,9 +498,6 @@ class EthereumMasterWallet(
                         sleep=ON_CHAIN_INTERACT_SLEEP,
                         tx_builder=_build_drain_tx,
                     )
-                    .transact()
-                    .settle()
-                    .tx_hash
                 )
             except (ValueError, ChainInteractionError) as exc:
                 last_exc = exc
@@ -565,7 +567,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -575,9 +577,6 @@ class EthereumMasterWallet(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
 
     def _transfer_from_safe(
@@ -659,7 +658,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -669,9 +668,6 @@ class EthereumMasterWallet(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_transfer_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
 
     def transfer(  # pylint: disable=too-many-arguments
@@ -890,8 +886,8 @@ class EthereumMasterWallet(
             batch = self.transfer_batch(chain=chain, transfers=safe_leg, rpc=rpc)
             if batch.tx_hash is None or len(batch.sent) != len(safe_leg):
                 # The aggregate funds check passed, so any pre-filtered
-                # entry means an infrastructure failure or a balance race —
-                # fail loudly instead of silently skipping Safe transfers.
+                # entry means a revert or a balance race — fail loudly
+                # instead of silently skipping Safe transfers.
                 raise RuntimeError(
                     f"Safe batch transfer on chain {chain.name} executed "
                     f"{len(batch.sent)} of {len(safe_leg)} due transfer(s) "
@@ -948,20 +944,17 @@ class EthereumMasterWallet(
         chain: Chain,
         from_safe: bool = True,
         rpc: t.Optional[str] = None,
-    ) -> t.Dict[str, int]:
+    ) -> DrainResult:
         """Drain all erc20/native assets to the given account.
 
-        Returns a mapping of asset address to amount transferred.
-
         With ``from_safe=True`` all assets move in one batched Safe tx whose
-        pre-filter may drop individual entries; the returned amounts are the
-        batch's executed transfers, and a failed batch raises. With
-        ``from_safe=False`` assets move in
-        per-asset EOA txs and the snapshot amount is recorded, which can
-        overstate the native amount by the gas the drain itself burned.
+        pre-filter may drop individual entries, and a failed batch raises.
+        With ``from_safe=False`` assets move in per-asset EOA txs, native
+        last; its amount includes the gas of its own transfer. Native that
+        can't pay for that gas counts as neither moved nor left.
         """
         assets = erc20_tokens_excluding_native_face(chain) + [ZERO_ADDRESS]
-        moved: t.Dict[str, int] = {}
+        result = DrainResult(moved={}, left=[])
         balances: t.Dict[str, int] = {}
         for asset in assets:
             balance = self.get_balance(
@@ -975,7 +968,7 @@ class EthereumMasterWallet(
             # drop individual entries, so what actually moved is taken from
             # the batch's executed transfers instead of assumed.
             if not balances:
-                return moved
+                return result
             batch = self.transfer_batch(
                 chain=chain,
                 transfers=[
@@ -985,11 +978,27 @@ class EthereumMasterWallet(
                 rpc=rpc,
             )
             for _, asset, amount in batch.sent:
-                moved[asset] = moved.get(asset, 0) + amount
-            return moved
+                result.moved[asset] = amount
+            result.left.extend(asset for asset in balances if asset not in result.moved)
+            return result
 
         for asset, balance in balances.items():
             try:
+                if asset == ZERO_ADDRESS:
+                    # Read again, as the ERC20 transfers paid their gas from it.
+                    balance = int(
+                        self.get_balance(
+                            chain=chain, asset=asset, from_safe=False, rpc=rpc
+                        )
+                    )
+                    fee = estimate_transfer_tx_fee(
+                        chain=chain, sender_address=self.address, to=withdrawal_address
+                    )
+                    if balance <= fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER:
+                        logger.info(
+                            f"{balance} native units on {chain} don't cover their own gas"
+                        )
+                        continue
                 self.transfer(
                     to=withdrawal_address,
                     amount=balance,
@@ -998,8 +1007,9 @@ class EthereumMasterWallet(
                     from_safe=False,
                     rpc=rpc,
                 )
-                moved[asset] = balance
+                result.moved[asset] = balance
             except Exception as exc:  # pylint: disable=broad-except
+                result.left.append(asset)
                 logger.warning(
                     "Failed to transfer asset %s on chain %s: %s",
                     asset,
@@ -1007,7 +1017,7 @@ class EthereumMasterWallet(
                     str(exc),
                 )
 
-        return moved
+        return result
 
     @classmethod
     def new(

@@ -227,6 +227,15 @@ def skill_input_hex_to_payload(payload: str) -> dict:
     return tx_params
 
 
+def settled_tx_hash(settler: TxSettler) -> str:
+    """Send a transaction and return its hash; raises if it reverts, which TxSettler doesn't."""
+    settler = settler.transact().settle()
+    receipt = settler.tx_receipt
+    if receipt is not None and receipt.get("status") == 0:
+        raise ChainInteractionError(f"Transaction {settler.tx_hash} reverted on-chain.")
+    return settler.tx_hash
+
+
 def create_safe(
     ledger_api: LedgerApi,
     crypto: Crypto,
@@ -379,7 +388,7 @@ def send_safe_txs(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -389,9 +398,6 @@ def send_safe_txs(
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -551,7 +557,7 @@ def transfer(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -561,9 +567,6 @@ def transfer(
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -731,7 +734,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        settler = (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -741,18 +744,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
         )
-
-    # A Safe tx whose inner MultiSend reverts is mined with status 0 and
-    # moves nothing; TxSettler does not raise on a reverted receipt.
-    receipt = settler.tx_receipt
-    if receipt is not None and receipt.get("status") == 0:
-        raise ChainInteractionError(
-            f"MultiSend batch transaction {settler.tx_hash} reverted on-chain."
-        )
-    return settler.tx_hash
 
 
 def transfer_batch_from_safe(  # pylint: disable=too-many-locals
@@ -924,7 +916,7 @@ def transfer_erc20_from_eoa(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -934,9 +926,6 @@ def transfer_erc20_from_eoa(
                 sleep=ON_CHAIN_INTERACT_SLEEP,
                 tx_builder=_build_transfer_tx,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -1061,7 +1050,7 @@ def drain_eoa(
             return tx
 
         try:
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=crypto,
@@ -1071,9 +1060,6 @@ def drain_eoa(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
         except (ValueError, ChainInteractionError) as e:
             last_exc = e

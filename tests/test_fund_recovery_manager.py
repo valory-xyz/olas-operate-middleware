@@ -47,6 +47,7 @@ from operate.services.fund_recovery_manager import (
     _get_service_state,
     _mnemonic_to_address,
 )
+from operate.wallet.master import DrainResult
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1563,7 +1564,7 @@ class TestFundRecoveryManagerScan:
 def _make_execute_mocks():  # type: ignore[no-untyped-def]
     """Return a standard set of mocks for execute() tests (no services, no safes)."""
     mock_wallet = MagicMock()
-    mock_wallet.drain.return_value = {}
+    mock_wallet.drain.return_value = DrainResult(moved={}, left=[])
     mock_wallet.safes = {}
     mock_wallet.safe_chains = []
     mock_wallet.ledger_api.return_value = MagicMock()
@@ -2371,7 +2372,7 @@ def test_execute_safe_drain_exception_adds_to_errors() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if kwargs.get("from_safe"):
             raise RuntimeError("safe drain failed")
-        return {}
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2399,7 +2400,7 @@ def test_execute_eoa_drain_exception_adds_to_errors() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if not kwargs.get("from_safe"):
             raise RuntimeError("eoa drain failed")
-        return {}
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2418,11 +2419,47 @@ def test_execute_eoa_drain_exception_adds_to_errors() -> None:
     assert result.success is False
 
 
-def test_execute_funds_moved_tracked_when_drain_returns_nonzero() -> None:
-    """When wallet.drain returns a non-empty dict, total_funds_moved is populated."""
+@pytest.mark.parametrize("from_safe", [True, False], ids=["safe", "eoa"])
+@pytest.mark.parametrize("moved", [{}, {ZERO_ADDRESS: 5}], ids=["none", "some"])
+def test_execute_reports_assets_that_stay_in_a_wallet(
+    from_safe: bool, moved: t.Dict[str, int]
+) -> None:
+    """What moved is counted, and what couldn't be moved is an error."""
     mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
-    # EOA drain returns a non-empty dict
-    mock_wallet.drain.return_value = {ZERO_ADDRESS: 1000}
+    tokens = ["0x" + "1" * 40, "0x" + "2" * 40]
+    mock_wallet.drain.side_effect = lambda **kwargs: (
+        DrainResult(moved=moved, left=tokens)
+        if kwargs["from_safe"] is from_safe
+        else DrainResult(moved={}, left=[])
+    )
+
+    with (
+        patch(f"{_MODULE}.KeysManager"),
+        patch(f"{_MODULE}.MasterWalletManager", return_value=mock_wm_instance),
+        patch(f"{_MODULE}.FundingManager"),
+        patch(f"{_MODULE}.ServiceManager", return_value=mock_sm_instance),
+        patch(
+            f"{_MODULE}._get_master_safes_from_contracts",
+            side_effect=lambda **kwargs: (
+                {_SAFE_ADDR: []} if kwargs["chain"] == Chain.GNOSIS else {}
+            ),
+        ),
+        patch(f"{_MODULE}.get_default_rpc", return_value="https://rpc.test"),
+    ):
+        result = FundRecoveryManager().execute(_TEST_MNEMONIC, _DEST_ADDR)
+
+    source = f"safe={_SAFE_ADDR} drain_safe" if from_safe else "drain_eoa"
+    assert f"chain=100 {source}: not moved: {', '.join(tokens)}" in result.errors
+    assert result.success is False
+    assert result.partial_failure is bool(moved)
+    assert bool(result.total_funds_moved) is bool(moved)
+
+
+def test_execute_funds_moved_tracked_when_drain_returns_nonzero() -> None:
+    """When wallet.drain moved something, total_funds_moved is populated."""
+    mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
+    # EOA drain moved something
+    mock_wallet.drain.return_value = DrainResult(moved={ZERO_ADDRESS: 1000}, left=[])
 
     with (
         patch(f"{_MODULE}.KeysManager"),
@@ -2445,7 +2482,7 @@ def test_execute_safe_funds_moved_tracked_when_drain_returns_nonzero() -> None:
     mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
 
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
-        return {ZERO_ADDRESS: 500}
+        return DrainResult(moved={ZERO_ADDRESS: 500}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2480,8 +2517,8 @@ def test_execute_partial_failure_when_errors_and_funds_moved() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if not kwargs.get("from_safe"):
             eoa_call_count[0] += 1
-            return {ZERO_ADDRESS: 999}
-        return {}
+            return DrainResult(moved={ZERO_ADDRESS: 999}, left=[])
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 

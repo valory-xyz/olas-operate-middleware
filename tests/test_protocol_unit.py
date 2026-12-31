@@ -276,8 +276,7 @@ class TestGnosisSafeTransaction:
             else:
                 with pytest.raises(raised, match=message):
                     safe_tx.build()
-        if raised is not None:
-            assert "value" not in mock_ledger.api.eth.call.call_args.args[0]
+                assert "value" not in mock_ledger.api.eth.call.call_args.args[0]
 
     def test_settle_raises_the_would_revert_error_unwrapped(self) -> None:
         """Settle re-raises the builder's error that TxSettler wrapped."""

@@ -56,6 +56,7 @@ from operate.utils.gnosis import (
     remove_owner,
     send_safe_multisend_txs,
     send_safe_txs,
+    settled_tx_hash,
     simulate_safe_sub_tx,
     skill_input_hex_to_payload,
     swap_owner,
@@ -126,6 +127,19 @@ class TestIsRpcError:
     def test_other_errors(self) -> None:
         """Only a revert can be an RPC error in disguise."""
         assert not is_rpc_error(BadFunctionCallOutput("empty data"))
+
+
+@pytest.mark.parametrize("receipt", [None, {"status": 1}, {"status": 0}])
+def test_settled_tx_hash(receipt: t.Optional[t.Dict[str, int]]) -> None:
+    """Only a receipt with status 0 is a revert."""
+    settler = MagicMock()
+    settled = settler.transact.return_value.settle.return_value
+    settled.tx_hash, settled.tx_receipt = "0xhash", receipt
+    if receipt == {"status": 0}:
+        with pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"):
+            settled_tx_hash(settler)
+    else:
+        assert settled_tx_hash(settler) == "0xhash"
 
 
 class TestSafeOperation:
@@ -2184,6 +2198,36 @@ class TestTransferBatchFromSafe:
 
         mock_send.assert_not_called()
         mock_transfer.assert_not_called()
+
+    @pytest.mark.parametrize("asset", [ZERO_ADDRESS, "0xToken"])
+    def test_a_single_transfer_that_reverts_raises(self, asset: str) -> None:
+        """It isn't reported as sent."""
+        mock_ledger = MagicMock()
+        mock_ledger.api.eth.call.return_value = b""
+        contracts = self._erc20_contracts_mock()
+        contracts.gnosis_safe.get_raw_safe_transaction_hash.return_value = {
+            "tx_hash": "0x" + "ab" * 32
+        }
+
+        with (
+            patch(
+                "operate.utils.gnosis.get_asset_balance", return_value=BigInt(10**18)
+            ),
+            patch("operate.utils.gnosis.registry_contracts", contracts),
+            patch("operate.utils.gnosis.Chain.from_id"),
+            patch(
+                "operate.utils.gnosis.TxSettler",
+                _calling_txsettler_cls(tx_receipt={"status": 0}),
+            ),
+            pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"),
+        ):
+            transfer_batch_from_safe(
+                ledger_api=mock_ledger,
+                crypto=MagicMock(),
+                safe="0xSafe",
+                multisend_address=MULTISEND_ADDR,
+                transfers=[Transfer("0xAlice", asset, 100)],
+            )
 
     def test_prefilter_drops_failing_simulation(self) -> None:
         """An entry whose simulation reverts is dropped; the rest are batched."""

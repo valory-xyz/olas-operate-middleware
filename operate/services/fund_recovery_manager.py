@@ -1018,7 +1018,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                         )
 
                                 # ── Step 5: Drain this Master Safe ────────────────────
-                                moved = wallet.drain(
+                                moved, left = wallet.drain(
                                     withdrawal_address=destination_checksum,
                                     chain=chain,
                                     from_safe=True,
@@ -1030,6 +1030,11 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                     chain_funds_moved.setdefault(safe_addr, {})[
                                         token
                                     ] = BigInt(int(prev) + amount)
+                                if left:
+                                    errors.append(
+                                        f"chain={chain_id} safe={safe_addr} drain_safe: "
+                                        f"not moved: {', '.join(left)}"
+                                    )
 
                             except Exception as exc:  # pylint: disable=broad-except
                                 logger.warning(
@@ -1050,7 +1055,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
 
                         # ── Step 6: Drain Master EOA ──────────────────────────────────
                         try:
-                            moved = wallet.drain(
+                            moved, left = wallet.drain(
                                 withdrawal_address=destination_checksum,
                                 chain=chain,
                                 from_safe=False,
@@ -1061,6 +1066,11 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                 )
                                 chain_funds_moved.setdefault(eoa_address, {})[token] = (
                                     BigInt(int(prev) + amount)
+                                )
+                            if left:
+                                errors.append(
+                                    f"chain={chain_id} drain_eoa: "
+                                    f"not moved: {', '.join(left)}"
                                 )
                         except Exception as exc:  # pylint: disable=broad-except
                             logger.warning(

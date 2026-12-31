@@ -51,6 +51,7 @@ from operate.utils.gnosis import BatchResult, Transfer
 from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
 from operate.wallet.master import (
     CreateSafeStatus,
+    DrainResult,
     EthereumMasterWallet,
     InsufficientFundsException,
     MasterWallet,
@@ -587,7 +588,7 @@ class TestEthereumDrain:
             ) as mock_batch,
             patch.object(wallet, "transfer") as mock_transfer,
         ):
-            moved = wallet.drain("0xWithdrawal", Chain.GNOSIS)
+            moved, left = wallet.drain("0xWithdrawal", Chain.GNOSIS)
         mock_transfer.assert_not_called()
         mock_batch.assert_called_once()
         transfers = mock_batch.call_args.kwargs["transfers"]
@@ -595,6 +596,7 @@ class TestEthereumDrain:
         assert transfers[0][0] == "0xWithdrawal"
         assert transfers[0][2] == 100
         assert list(moved.values()) == [100]
+        assert left == []
 
     def test_drain_from_eoa_transfers_per_asset(self, tmp_path: Path) -> None:
         """EOA drain keeps the per-asset transfer loop (not batchable)."""
@@ -607,7 +609,7 @@ class TestEthereumDrain:
             patch.object(wallet, "transfer") as mock_transfer,
             patch.object(wallet, "transfer_batch") as mock_batch,
         ):
-            moved = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
+            moved, left = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
         mock_batch.assert_not_called()
         assert mock_transfer.call_count == 1
         call_kwargs = mock_transfer.call_args[1]
@@ -615,6 +617,7 @@ class TestEthereumDrain:
         assert call_kwargs["amount"] == 100
         assert call_kwargs["from_safe"] is False
         assert list(moved.values()) == [100]
+        assert left == []
 
 
 # ---------------------------------------------------------------------------
@@ -1540,40 +1543,76 @@ class TestEthereumDrainTransferException:
             wallet.drain("0xWithdrawal", Chain.GNOSIS)
         assert raised.value is error
 
-    def test_drain_eoa_transfer_exception_is_swallowed(self, tmp_path: Path) -> None:
-        """When an EOA transfer raises, the asset is excluded from moved."""
-        wallet = _make_wallet(
-            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
-        )
-        balance_side_effect = [100] + [0] * 20
+    @staticmethod
+    def _drain_eoa(
+        tmp_path: Path, balances: t.List[t.Any], transfer: t.Any = "0xhash"
+    ) -> t.Tuple[DrainResult, MagicMock]:
+        """Drain an EOA with one token; a native transfer needs 11 native units."""
+        wallet = _make_wallet(tmp_path)
         with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet, "transfer", side_effect=RuntimeError("tx broadcast failed")
+            patch.object(wallet, "get_balance", side_effect=balances),
+            patch.object(wallet, "transfer", side_effect=transfer) as mock_transfer,
+            patch("operate.wallet.master.estimate_transfer_tx_fee", return_value=10),
+            patch(
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
-        assert not result
+        return result, mock_transfer
 
-    def test_drain_batch_all_prefiltered_returns_empty(self, tmp_path: Path) -> None:
-        """A batch returning None (all entries pre-filtered) moves nothing."""
+    def test_a_failed_eoa_transfer_leaves_its_asset(self, tmp_path: Path) -> None:
+        """The other assets are still moved."""
+        errors = [RuntimeError("tx broadcast failed"), "0xhash"]
+        result, _ = self._drain_eoa(tmp_path, [100, 50, 50], errors)
+        assert result == DrainResult(moved={ZERO_ADDRESS: 50}, left=[TOKEN_ADDR])
+
+    def test_eoa_drain_sends_the_native_balance_that_gas_left(
+        self, tmp_path: Path
+    ) -> None:
+        """The token transfer's gas is taken off before the native transfer."""
+        result, transfer = self._drain_eoa(tmp_path, [100, 50, 43], ["0x1", "0x2"])
+        assert result == DrainResult(moved={TOKEN_ADDR: 100, ZERO_ADDRESS: 43}, left=[])
+        assert transfer.call_args.kwargs["amount"] == 43
+
+    @pytest.mark.parametrize(("native", "sent"), [(11, False), (12, True)])
+    def test_eoa_drain_skips_native_that_cannot_pay_its_gas(
+        self, tmp_path: Path, native: int, sent: bool
+    ) -> None:
+        """Such a rest can't be moved, so it isn't reported either."""
+        result, transfer = self._drain_eoa(tmp_path, [0, native, native], ["0x1"])
+        assert transfer.called is sent
+        assert result == DrainResult(moved={ZERO_ADDRESS: 12} if sent else {}, left=[])
+
+    def test_unreadable_native_balance_is_left(self, tmp_path: Path) -> None:
+        """It can't be told how much there is, so the asset is reported."""
+        result, _ = self._drain_eoa(tmp_path, [0, 50, ConnectionError("down")])
+        assert result == DrainResult(moved={}, left=[ZERO_ADDRESS])
+
+    def test_drain_batch_all_prefiltered_leaves_every_asset(
+        self, tmp_path: Path
+    ) -> None:
+        """A batch without any transfer moves nothing."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
-        balance_side_effect = [100] + [0] * 20
         with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
+            patch.object(wallet, "get_balance", side_effect=[100, 50]),
             patch.object(
                 wallet,
                 "transfer_batch",
                 return_value=BatchResult(tx_hash=None, sent=[]),
             ),
+            patch(
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
+            ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert not result
+        assert result == DrainResult(moved={}, left=[TOKEN_ADDR, ZERO_ADDRESS])
 
     def test_drain_returns_moved_assets_on_success(self, tmp_path: Path) -> None:
-        """drain() returns a dict mapping asset address to transferred amount."""
+        """drain() returns the transferred amount of each asset."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1591,13 +1630,13 @@ class TestEthereumDrainTransferException:
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
         # The first asset with balance 100 should be in the returned dict
-        assert len(result) == 1
-        assert 100 in result.values()
+        assert list(result.moved.values()) == [100]
+        assert result.left == []
 
     def test_drain_partial_batch_reports_only_moved_assets(
         self, tmp_path: Path
     ) -> None:
-        """Assets dropped by the batch pre-filter are excluded from moved."""
+        """Assets dropped by the batch pre-filter are left, not moved."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1621,7 +1660,7 @@ class TestEthereumDrainTransferException:
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert result == {TOKEN_ADDR: 100}
+        assert result == DrainResult(moved={TOKEN_ADDR: 100}, left=[ZERO_ADDRESS])
 
 
 # ---------------------------------------------------------------------------
@@ -2422,6 +2461,7 @@ class TestTransferFromEoaDrainModeRetry:
                 return self
 
             tx_hash = "0xok"
+            tx_receipt = {"status": 1}
 
         mock_api = MagicMock()
 
