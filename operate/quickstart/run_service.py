@@ -786,7 +786,9 @@ def run_service(  # pragma: no cover
     service = get_service(manager, template)
 
     # reload manger and config after setting operate.password
-    manager = operate.service_manager(skip_dependency_check=skip_dependency_check)
+    manager = operate.service_manager(
+        skip_dependency_check=skip_dependency_check, allow_custom_staking=True
+    )
     config = load_local_config(operate=operate, service_name=t.cast(str, service.name))
     # Refuse a retired program first, so no funds move for a refused deploy.
     _refuse_retired_or_exit(manager, service.service_config_id)

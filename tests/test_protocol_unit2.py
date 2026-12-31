@@ -34,7 +34,8 @@ from autonomy.chain.exceptions import ChainInteractionError
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3RPCError
 
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, ReplyRefusedError
+from operate.ledger.profiles import SERVICE_MANAGERS
 from operate.operate_types import Chain as OperateChain
 from operate.services.protocol import (
     EthSafeTxBuilder,
@@ -1184,16 +1185,20 @@ class TestChainUtilSafe:
 class TestChainUtilServiceManagerAddress:
     """Tests for _ChainUtil.service_manager_address."""
 
-    def test_service_manager_address_returns_config_value(self) -> None:
-        """service_manager_address reads from ContractConfigs."""
-        cu = _make_chain_util()
+    def test_service_manager_address_is_the_one_of_the_table(self) -> None:
+        """The reported address is accepted in any case, and refused if it is another one."""
+        expected = SERVICE_MANAGERS[OperateChain(_make_chain_util().chain_type.value)]
         mock_cc = MagicMock()
-        mock_cc.service_manager.contracts = {cu.chain_type: "0xServiceMgr"}
 
         with patch("operate.services.protocol.ContractConfigs", mock_cc):
-            result = cu.service_manager_address
+            cu = _make_chain_util()
+            mock_cc.service_manager.contracts = {cu.chain_type: expected.lower()}
+            assert cu.service_manager_address == expected
 
-        assert result == "0xServiceMgr"
+            cu = _make_chain_util()
+            mock_cc.service_manager.contracts = {cu.chain_type: "0xServiceMgr"}
+            with pytest.raises(ReplyRefusedError, match="0xServiceMgr"):
+                _ = cu.service_manager_address
 
 
 # ---------------------------------------------------------------------------
@@ -1674,8 +1679,8 @@ class TestGetDeployDataFromSafe:
                 return_value=MagicMock(),
             ),
             patch(
-                "operate.services.protocol.get_deployment_with_recovery_payload",
-                return_value="new_safe_payload",
+                "operate.services.protocol.agent_wallet_payload",
+                side_effect={5: "new_safe_payload"}.get,
             ),
             patch(
                 "operate.services.protocol.get_poly_safe_deployment_payload",
@@ -1696,6 +1701,7 @@ class TestGetDeployDataFromSafe:
                 reuse_multisig=reuse_multisig,
                 use_poly_safe=use_poly_safe,
                 agent_eoa_crypto=agent_crypto,
+                new_wallet_salt=5,
             )
 
         if payload == "poly_payload":
@@ -1713,6 +1719,13 @@ class TestGetDeployDataFromSafe:
                 "value": 0,
             }
         ]
+
+    def test_new_safe_raises_without_a_number(self) -> None:
+        """A new Safe is not created at an address nobody worked out."""
+        with pytest.raises(ValueError, match="needs a number"):
+            _make_eth_safe_tx_builder().get_deploy_data_from_safe(
+                service_id=1, master_safe=_MASTER_SAFE
+            )
 
     def test_new_poly_safe_raises_when_no_crypto(self) -> None:
         """Raises ValueError when poly safe requested but no agent_eoa_crypto."""

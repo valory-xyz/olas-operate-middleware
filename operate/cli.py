@@ -516,7 +516,9 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             service.store()
 
     def service_manager(
-        self, skip_dependency_check: t.Optional[bool] = False
+        self,
+        skip_dependency_check: t.Optional[bool] = False,
+        allow_custom_staking: bool = False,
     ) -> services.manage.ServiceManager:
         """Load service manager."""
         return services.manage.ServiceManager(
@@ -527,6 +529,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             logger=logger,
             skip_dependency_check=skip_dependency_check,
             chain_tx_locks=self._chain_tx_locks,
+            allow_custom_staking=allow_custom_staking,
         )
 
     @property

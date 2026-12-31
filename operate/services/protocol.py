@@ -47,7 +47,6 @@ from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.metadata import publish_metadata
 from autonomy.chain.service import (
     get_agent_instances,
-    get_deployment_with_recovery_payload,
     get_poly_safe_deployment_payload,
     get_service_info,
     get_token_deposit_amount,
@@ -70,14 +69,14 @@ from operate.constants import (
 from operate.data import DATA_DIR
 from operate.data.contracts.dual_staking_token.contract import DualStakingTokenContract
 from operate.data.contracts.staking_token.contract import StakingTokenContract
-from operate.exceptions import SafeTransactionWouldRevertError
+from operate.exceptions import ReplyRefusedError, SafeTransactionWouldRevertError
 from operate.ledger import (
     get_default_ledger_api,
     make_chain_ledger_api,
     update_tx_with_gas_estimate,
     update_tx_with_gas_pricing,
 )
-from operate.ledger.profiles import CONTRACTS, STAKING
+from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
 from operate.operate_types import Chain as OperateChain
 from operate.operate_types import ContractAddresses
 from operate.services.service import NON_EXISTENT_TOKEN
@@ -92,6 +91,7 @@ from operate.utils.gnosis import (
     normalize_tx_data_to_bytes,
     skill_input_hex_to_payload,
 )
+from operate.utils.safe_address import agent_wallet_payload
 from operate.wallet.master import MasterWallet
 
 ETHEREUM_ERC20 = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
@@ -927,7 +927,14 @@ class _ChainUtil:
     @cached_property
     def service_manager_address(self) -> str:
         """Get service manager contract address."""
-        return ContractConfigs.service_manager.contracts[self.chain_type]
+        reported = ContractConfigs.service_manager.contracts[self.chain_type]
+        expected = SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
+        if reported.lower() != expected.lower():
+            raise ReplyRefusedError(
+                f"The service manager on {self.chain_type.value} is reported at "
+                f"{reported}, not at {expected}."
+            )
+        return expected
 
     @property
     def service_manager_instance(self) -> Contract:  # pragma: no cover
@@ -1583,11 +1590,13 @@ class EthSafeTxBuilder(_ChainUtil):
         use_poly_safe: bool = False,
         agent_eoa_crypto: t.Optional[Crypto] = None,
         skip_owner_check: bool = False,
+        new_wallet_salt: t.Optional[int] = None,
     ) -> t.List[t.Dict[str, t.Any]]:
         """Get the deploy data instructions for a safe.
 
         Every deploy goes through the recovery module: a reused Safe must have it
-        enabled, and a new Safe is created with it.
+        enabled, and a new Safe is created with it. `new_wallet_salt` sets the
+        address of a new Safe.
         """
         if reuse_multisig:
             (
@@ -1614,7 +1623,9 @@ class EthSafeTxBuilder(_ChainUtil):
             )
             wrapper_contract = POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT
         else:
-            deployment_payload = get_deployment_with_recovery_payload()
+            if new_wallet_salt is None:
+                raise ValueError("A new Agent Wallet needs a number.")
+            deployment_payload = agent_wallet_payload(new_wallet_salt)
             wrapper_contract = SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT
 
         gnosis_safe_multisig = ContractConfigs.get(wrapper_contract.name).contracts[

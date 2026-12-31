@@ -1,0 +1,244 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+"""Tests for operate.services.agent_wallet."""
+
+import typing as t
+from unittest.mock import MagicMock, patch
+
+import pytest
+from autonomy.chain.base import registry_contracts
+
+from operate.constants import ZERO_ADDRESS
+from operate.exceptions import ReplyRefusedError
+from operate.ledger.profiles import CONTRACTS
+from operate.operate_types import Chain
+from operate.services import agent_wallet
+from operate.services.agent_wallet import (
+    MAX_WALLET_INDEXES,
+    check_same_wallet,
+    check_unsaved_wallet,
+    new_agent_wallet,
+)
+from operate.utils.safe_address import (
+    agent_wallet_payload,
+    agent_wallet_salt,
+    expected_agent_wallet,
+)
+
+_CHAIN = Chain.GNOSIS
+_AGENT = "0x1111111111111111111111111111111111111111"
+_OTHER_AGENT = "0x2222222222222222222222222222222222222222"
+_MASTER_SAFE = "0x3333333333333333333333333333333333333333"
+_SERVICE_ID = 7
+#: A number that isn't one of the ten Pearl works out.
+_OLD_NUMBER = 1_700_000_000
+_OLD_WALLET = expected_agent_wallet(_CHAIN, _AGENT, _OLD_NUMBER)
+
+
+def _wallet_at(index: int) -> str:
+    salt = agent_wallet_salt(_AGENT, _CHAIN, _SERVICE_ID, index)
+    return expected_agent_wallet(_CHAIN, _AGENT, salt)
+
+
+def _ledger_api_with_code_at(taken: t.Collection[str]) -> MagicMock:
+    ledger_api = MagicMock()
+    ledger_api.api.eth.get_code.side_effect = lambda address: (
+        b"\x01" if address in taken else b""
+    )
+    return ledger_api
+
+
+@pytest.mark.parametrize("taken", [0, 1, MAX_WALLET_INDEXES - 1])
+def test_agent_wallet_uses_next_index(taken: int) -> None:
+    """The first index whose address has no contract is used."""
+    ledger_api = _ledger_api_with_code_at({_wallet_at(i) for i in range(taken)})
+
+    wallet = new_agent_wallet(ledger_api, _CHAIN, _AGENT, _SERVICE_ID)
+
+    assert wallet.address == _wallet_at(taken)
+    assert wallet.salt == agent_wallet_salt(_AGENT, _CHAIN, _SERVICE_ID, taken)
+
+
+def test_agent_wallet_index_limit() -> None:
+    """With all ten addresses taken, the search fails."""
+    ledger_api = _ledger_api_with_code_at({_wallet_at(i) for i in range(10)})
+
+    with pytest.raises(RuntimeError, match="No free Agent Wallet address"):
+        new_agent_wallet(ledger_api, _CHAIN, _AGENT, _SERVICE_ID)
+
+    assert ledger_api.api.eth.get_code.call_count == 10
+
+
+def test_saved_wallet_is_compared_in_any_case() -> None:
+    """Only another address is refused, and only if one is saved."""
+    check_same_wallet(_CHAIN, _OLD_WALLET.lower(), _OLD_WALLET)
+    check_same_wallet(_CHAIN, _OLD_WALLET, None)
+    check_same_wallet(_CHAIN, _OLD_WALLET, ZERO_ADDRESS)
+    with pytest.raises(ReplyRefusedError):
+        check_same_wallet(_CHAIN, _wallet_at(0), _OLD_WALLET)
+
+
+def _deployment(number: int) -> bytes:
+    """Transaction data with a deployment payload at an odd offset, as in a batch."""
+    return b"\xab" * 101 + bytes.fromhex(agent_wallet_payload(number)[2:]) + b"\xcd" * 9
+
+
+class _FakeLogs:
+    """An RPC with one log per given block, which limits the block range of a request."""
+
+    def __init__(
+        self, inputs: t.Dict[int, bytes], head: int = 250_000, max_range: int = 100_000
+    ) -> None:
+        self.inputs = inputs
+        self.max_range = max_range
+        self.requests: t.List[t.Dict[str, t.Any]] = []
+        self.eth = MagicMock(block_number=head)
+        self.eth.get_logs.side_effect = self._get_logs
+        self.eth.get_transaction.side_effect = lambda block: {"input": inputs[block]}
+
+    def _get_logs(self, request: t.Dict[str, t.Any]) -> t.List[t.Dict[str, t.Any]]:
+        self.requests.append(request)
+        start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+        if end - start + 1 > self.max_range:
+            raise ValueError("range too large")
+        return [
+            {"transactionHash": block}
+            for block in sorted(self.inputs)
+            if start <= block <= end
+        ]
+
+
+def _check(
+    logs: _FakeLogs, reported: str = _OLD_WALLET, owners: t.Sequence[str] = (_AGENT,)
+) -> None:
+    with patch.object(agent_wallet, "get_owners", return_value=list(owners)):
+        check_unsaved_wallet(
+            ledger_api=MagicMock(api=logs),
+            chain=_CHAIN,
+            service_id=_SERVICE_ID,
+            reported=reported,
+            agent=_AGENT,
+            master_safe=_MASTER_SAFE,
+        )
+
+
+@pytest.mark.parametrize(
+    ("inputs", "accepted"),
+    [
+        ({240_000: _deployment(_OLD_NUMBER)}, True),
+        ({5: _deployment(_OLD_NUMBER)}, True),
+        # A later deployment that reuses the wallet doesn't carry its number.
+        ({10: _deployment(_OLD_NUMBER), 200_000: b"\x01\x02"}, True),
+        ({10: _deployment(3) + _deployment(_OLD_NUMBER)}, True),
+        ({10: _deployment(3)}, False),
+        ({10: b""}, False),
+        ({}, False),
+    ],
+    ids=[
+        "recent",
+        "oldest-blocks",
+        "reused-later",
+        "second-in-batch",
+        "other-number",
+        "no-number",
+        "no-creation",
+    ],
+)
+def test_unsaved_agent_wallet_from_creation(
+    inputs: t.Dict[int, bytes], accepted: bool
+) -> None:
+    """An unsaved Agent Wallet is accepted if its creation leads to its address."""
+    if accepted:
+        _check(_FakeLogs(inputs))
+        return
+    with pytest.raises(ReplyRefusedError, match="No creation found"):
+        _check(_FakeLogs(inputs))
+
+
+def test_unsaved_agent_wallet_of_another_agent_is_refused() -> None:
+    """The creation has to lead to the address with this agent as the owner."""
+    other = expected_agent_wallet(_CHAIN, _OTHER_AGENT, _OLD_NUMBER)
+    with pytest.raises(ReplyRefusedError, match="No creation found"):
+        _check(_FakeLogs({10: _deployment(_OLD_NUMBER)}), reported=other)
+
+
+def test_unsaved_agent_wallet_at_a_known_address_needs_no_search() -> None:
+    """An Agent Wallet at one of the ten addresses is recognised without its creation."""
+    logs = _FakeLogs({})
+    _check(logs, reported=_wallet_at(3).lower())
+    assert not logs.requests
+
+
+@pytest.mark.parametrize(
+    ("owners", "accepted"),
+    [
+        ([_AGENT.lower()], True),
+        ([_MASTER_SAFE], True),
+        ([_AGENT, _MASTER_SAFE], False),
+        ([_OTHER_AGENT], False),
+        ([], False),
+    ],
+)
+def test_unsaved_agent_wallet_owners(owners: t.List[str], accepted: bool) -> None:
+    """Its owner is the agent or, after a termination, the Master Safe."""
+    if accepted:
+        _check(_FakeLogs({}), reported=_wallet_at(0), owners=owners)
+        return
+    with pytest.raises(ReplyRefusedError, match="unexpected owners"):
+        _check(_FakeLogs({}), reported=_wallet_at(0), owners=owners)
+
+
+def test_creation_search_adapts_to_the_block_range_of_the_rpc() -> None:
+    """A refused range is halved, and every block is still covered."""
+    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000, max_range=10_000)
+    _check(logs)
+    request = logs.requests[0]
+    assert request["address"] == CONTRACTS[_CHAIN]["service_registry"]
+    assert request["topics"][1:] == [
+        f"0x{_SERVICE_ID:064x}",
+        "0x" + "0" * 24 + _OLD_WALLET[2:].lower(),
+    ]
+
+
+def test_creation_search_stops_at_its_limit() -> None:
+    """A search that would take too many requests ends in a refusal."""
+    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000_000)
+    with pytest.raises(ReplyRefusedError):
+        _check(logs)
+    assert len(logs.requests) == 500
+
+
+def test_creation_search_reports_an_rpc_that_gives_no_logs() -> None:
+    """An RPC that refuses even one block fails the check."""
+    with pytest.raises(ValueError, match="range too large"):
+        _check(_FakeLogs({}, max_range=0))
+
+
+def test_creation_topic_is_the_event_of_the_registry() -> None:
+    """The searched topic is the one the registry contract emits."""
+    contract = registry_contracts.service_registry.contract_interface["ethereum"]
+    event = next(
+        item
+        for item in contract["abi"]
+        if item.get("name") == "CreateMultisigWithAgents"
+    )
+    assert [arg["type"] for arg in event["inputs"]] == ["uint256", "address"]
+    assert all(arg["indexed"] for arg in event["inputs"])
+    # pylint: disable-next=protected-access
+    assert len(agent_wallet._WALLET_CREATED_TOPIC) == 66
