@@ -2233,7 +2233,7 @@ class TestFundingJob:
             ),
         ):
             task = asyncio.create_task(manager.funding_job(mock_service_manager))
-            await _REAL_SLEEP(0.1)
+            await _wait_until(lambda: mock_fund_eoa.called)
             task.cancel()
             try:
                 await task

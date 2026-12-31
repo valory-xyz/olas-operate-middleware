@@ -1604,6 +1604,7 @@ class TestEthereumDrainTransferException:
         result, transfer = self._drain_eoa(tmp_path, [100, 50, 43], ["0x1", "0x2"])
         assert result == DrainResult(moved={TOKEN_ADDR: 100, ZERO_ADDRESS: 43}, left=[])
         assert transfer.call_args.kwargs["amount"] == 43
+        assert transfer.call_args.kwargs["rpc"] == "https://rpc.test"
 
     @pytest.mark.parametrize(("native", "sent"), [(11, False), (12, True)])
     def test_eoa_drain_skips_native_that_cannot_pay_its_gas(
