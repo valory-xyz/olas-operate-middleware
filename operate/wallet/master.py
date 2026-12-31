@@ -955,7 +955,8 @@ class EthereumMasterWallet(
 
         With ``from_safe=True`` all assets move in one batched Safe tx whose
         pre-filter may drop individual entries; the returned amounts are the
-        batch's executed transfers. With ``from_safe=False`` assets move in
+        batch's executed transfers, and a failed batch raises. With
+        ``from_safe=False`` assets move in
         per-asset EOA txs and the snapshot amount is recorded, which can
         overstate the native amount by the gas the drain itself burned.
         """
@@ -975,25 +976,14 @@ class EthereumMasterWallet(
             # the batch's executed transfers instead of assumed.
             if not balances:
                 return moved
-            try:
-                batch = self.transfer_batch(
-                    chain=chain,
-                    transfers=[
-                        Transfer(to=withdrawal_address, asset=asset, amount=balance)
-                        for asset, balance in balances.items()
-                    ],
-                    rpc=rpc,
-                )
-            except InsufficientFundsException:
-                # preserve the standardized error contract for callers
-                raise
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    "Failed to drain Master Safe on chain %s: %s",
-                    chain,
-                    str(exc),
-                )
-                return moved
+            batch = self.transfer_batch(
+                chain=chain,
+                transfers=[
+                    Transfer(to=withdrawal_address, asset=asset, amount=balance)
+                    for asset, balance in balances.items()
+                ],
+                rpc=rpc,
+            )
             for _, asset, amount in batch.sent:
                 moved[asset] = moved.get(asset, 0) + amount
             return moved

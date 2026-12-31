@@ -289,6 +289,18 @@ def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
     )
 
 
+def test_unsent_transfers_to_one_address_are_counted_one_by_one(
+    service: Service,
+) -> None:
+    """The error counts transfers, not addresses."""
+    funding = _Funding()
+    funding.dropped = {ZERO_ADDRESS, _TOKEN}
+    payment = {AGENT_ADDR: {ZERO_ADDRESS: BigInt(1), _TOKEN: BigInt(2)}}
+
+    with pytest.raises(ValueError, match="requested 2 .*, executed 0 on gnosis"):
+        funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
+
+
 def test_a_zero_amount_is_no_requested_transfer(service: Service) -> None:
     """It is skipped, so the error doesn't count it."""
     funding = _Funding()

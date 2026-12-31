@@ -2155,6 +2155,36 @@ class TestTransferBatchFromSafe:
         assert sent_txs[1]["data"] == bytes.fromhex("a9059cbb")
         assert mock_send.call_args.kwargs["multisend_address"] == MULTISEND_ADDR
 
+    def test_nothing_is_sent_when_a_transfer_cannot_be_checked(self) -> None:
+        """An RPC error in one simulation stops the batch instead of dropping the entry."""
+        mock_ledger = MagicMock()
+        mock_ledger.api.eth.call.side_effect = [
+            b"",
+            ContractLogicError("rate limit exceeded", data=None),
+        ]
+
+        with (
+            patch(
+                "operate.utils.gnosis.get_asset_balance", return_value=BigInt(10**18)
+            ),
+            patch("operate.utils.gnosis.send_safe_multisend_txs") as mock_send,
+            patch("operate.utils.gnosis.transfer") as mock_transfer,
+            pytest.raises(ContractLogicError, match="rate limit exceeded"),
+        ):
+            transfer_batch_from_safe(
+                ledger_api=mock_ledger,
+                crypto=MagicMock(),
+                safe="0xSafe",
+                multisend_address=MULTISEND_ADDR,
+                transfers=[
+                    Transfer("0xAlice", ZERO_ADDRESS, 100),
+                    Transfer("0xBob", ZERO_ADDRESS, 200),
+                ],
+            )
+
+        mock_send.assert_not_called()
+        mock_transfer.assert_not_called()
+
     def test_prefilter_drops_failing_simulation(self) -> None:
         """An entry whose simulation reverts is dropped; the rest are batched."""
         mock_ledger = MagicMock()

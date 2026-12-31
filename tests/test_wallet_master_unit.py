@@ -1516,8 +1516,17 @@ class TestExtendedJson:
 class TestEthereumDrainTransferException:
     """Tests for the exception handling in EthereumMasterWallet.drain."""
 
-    def test_drain_batch_exception_is_swallowed(self, tmp_path: Path) -> None:
-        """When the Safe batch raises, the exception is swallowed and nothing is moved."""
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("tx broadcast failed"),
+            InsufficientFundsException("gas spike", chain=Chain.GNOSIS.value),
+        ],
+    )
+    def test_drain_raises_the_error_of_the_batch(
+        self, tmp_path: Path, error: Exception
+    ) -> None:
+        """A Safe that isn't drained is no success for the caller."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1525,35 +1534,11 @@ class TestEthereumDrainTransferException:
         balance_side_effect = [100] + [0] * 20
         with (
             patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet,
-                "transfer_batch",
-                side_effect=RuntimeError("tx broadcast failed"),
-            ),
+            patch.object(wallet, "transfer_batch", side_effect=error),
+            pytest.raises(type(error)) as raised,
         ):
-            result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        # Nothing was moved because the batch raised
-        assert not result
-
-    def test_drain_reraises_insufficient_funds(self, tmp_path: Path) -> None:
-        """The batch's InsufficientFundsException is NOT swallowed."""
-        wallet = _make_wallet(
-            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
-        )
-        balance_side_effect = [100] + [0] * 20
-        with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet,
-                "transfer_batch",
-                side_effect=InsufficientFundsException(
-                    "gas spike", chain=Chain.GNOSIS.value
-                ),
-            ),
-        ):
-            with pytest.raises(InsufficientFundsException) as exc_info:
-                wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert exc_info.value.chain == Chain.GNOSIS.value
+            wallet.drain("0xWithdrawal", Chain.GNOSIS)
+        assert raised.value is error
 
     def test_drain_eoa_transfer_exception_is_swallowed(self, tmp_path: Path) -> None:
         """When an EOA transfer raises, the asset is excluded from moved."""
