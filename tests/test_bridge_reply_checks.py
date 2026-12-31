@@ -69,7 +69,7 @@ OTHER = "0x" + "9" * 40
 EOA = "0x" + "a" * 40
 SAFE = "0x" + "b" * 40
 BRIDGES = [name for name in QUOTES if name.startswith("bridge")]
-DEPOSITS = [name for name in BRIDGES if name != "bridge_swap_first"]
+DEPOSITS = [name for name in BRIDGES if "swap_first" not in name]
 SWAPS = [name for name in QUOTES if name.startswith("swap")]
 
 
@@ -566,6 +566,7 @@ def test_relay_refuses_lower_minimum(
         ("bridge_native", "not a deposit for the order"),
         ("bridge_token", "not a deposit for the order"),
         ("bridge_swap_first", "for another order"),
+        ("bridge_swap_first_olas", "for another order"),
         ("swap_with_order", "for another order"),
     ],
 )
@@ -964,6 +965,21 @@ def test_expired_bundle_sends_nothing_the_user_has_not_seen(
     assert request.max_from_amount == _spent("bridge_native")
 
 
+def test_failed_request_with_an_amount_shown_is_quoted_again(
+    manager: BridgeManager,
+) -> None:
+    """On execution, a failed request is quoted within the amount the user has seen."""
+    request = _relay_quote(manager, "bridge_native")
+    request.status = ProviderRequestStatus.QUOTE_FAILED
+    bundle = MagicMock(provider_requests=[request])
+
+    with _reply(_response("bridge_native")):
+        manager.quote_bundle(bundle, shown_to_user=False)
+
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+    assert request.max_from_amount == _spent("bridge_native")
+
+
 def test_next_provider_may_cost_more_if_the_user_sees_it(
     manager: BridgeManager,
 ) -> None:
@@ -1153,6 +1169,26 @@ def test_saved_quote_limits_without_an_rpc(manager: BridgeManager) -> None:
             patch(f"{PROVIDERS}.provider.get_default_ledger_api", side_effect=OSError),
         ):
             assert provider.shown_limit(request) == limit
+
+
+def test_saved_native_bridge_quote_limits_to_the_bridged_amount(
+    manager: BridgeManager,
+) -> None:
+    """A native bridge delivers what it takes, so that amount is the limit."""
+    params = {
+        "from": {"chain": "ethereum", "address": EOA, "token": OLAS[Chain.ETHEREUM]},
+        "to": {
+            "chain": "base",
+            "address": EOA,
+            "token": OLAS[Chain.BASE],
+            "amount": 700,
+        },
+    }
+    provider = manager._native_bridge_providers["native-ethereum-to-base"]
+    request = provider.create_request(params)
+    request.status = ProviderRequestStatus.QUOTE_DONE
+    request.quote_data = MagicMock(message=None)
+    assert provider.shown_limit(request) == 700
 
 
 def test_no_limit_without_a_usable_quote(manager: BridgeManager) -> None:

@@ -390,13 +390,12 @@ SERVICE_MANAGERS: t.Dict[Chain, str] = {
     Chain.ROBINHOOD: "0x63e66d7ad413C01A7b49C7FF4e3Bb765C4E4bd1b",
 }
 
-#: Deployment block of the service registry per chain, where searches of
-#: its logs start.  Pinned because the default RPCs of some chains are not archive nodes,
-#: so the deployment block cannot be found via historical ``eth_getCode``.
+#: Pinned because some default RPCs aren't archive nodes, so `eth_getCode` can't find them.
 SERVICE_REGISTRY_START_BLOCKS: t.Dict[Chain, int] = {
     Chain.GNOSIS: 27_871_084,
     Chain.POLYGON: 41_783_952,
     Chain.BASE: 10_827_380,
+    Chain.MODE: 14_444_011,
     Chain.OPTIMISM: 116_423_039,
     Chain.ROBINHOOD: 58_564_789,
 }
@@ -433,9 +432,6 @@ RELAY_CONTRACTS: t.Dict[Chain, RelayContracts] = {
     for chain in SERVICE_MANAGERS
 }
 
-#: Chains whose native coin Relay swaps before it bridges it.
-RELAY_SWAP_FIRST_CHAINS: t.FrozenSet[Chain] = frozenset({Chain.GNOSIS, Chain.POLYGON})
-
 
 # ERC20 token addresses
 OLAS: t.Dict[Chain, str] = {
@@ -448,6 +444,15 @@ OLAS: t.Dict[Chain, str] = {
     Chain.OPTIMISM: "0xFC2E6e6BCbd49ccf3A5f029c79984372DcBFE527",
     Chain.POLYGON: "0xFEF5d947472e72Efbb2E388c730B7428406F2F95",
     Chain.ROBINHOOD: "0x092963938deBD8013a2e545b3549f8A5ec0D2286",
+}
+
+#: Tokens that Relay swaps before it bridges them, in lower case.
+RELAY_SWAP_FIRST_TOKENS: t.Dict[Chain, t.FrozenSet[str]] = {
+    chain: frozenset(
+        {OLAS[chain].lower()}
+        | ({ZERO_ADDRESS} if chain in (Chain.GNOSIS, Chain.POLYGON) else set())
+    )
+    for chain in RELAY_CONTRACTS
 }
 
 USDC: t.Dict[Chain, str] = {

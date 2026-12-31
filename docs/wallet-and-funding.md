@@ -72,7 +72,7 @@ The address of a new Safe is worked out locally (`operate/utils/safe_address.py`
 
 - **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner. A saved Safe that still lacks its backup owner gets it before it is funded.
 - **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed; a retry checks that again. Another address stops the deploy.
-- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. `chain_data.initial_funding_pending` stays `true` until the initial funding went through, so a retry repeats a failed one.
+- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. A retry repeats an initial funding that didn't fully go through (see [`chain_data.initial_funding_pending`](api.md)).
 
 An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. Nothing is blocked.
 
@@ -222,9 +222,9 @@ every later quote for a request stays within its `max_from_amount`:
 - A run starts only once the deposit covers an amount the user has seen. If the
   last quote is higher, the run shows it and keeps waiting.
 
-Relay is paid at its deposit contract. Only native coins on
-`RELAY_SWAP_FIRST_CHAINS` may be bridged through its swap contract, and a swap's
-approval is Pearl's own if the reply has none.
+Relay is paid at its deposit contract. Only `RELAY_SWAP_FIRST_TOKENS` may be
+bridged through its swap contract, and a swap's approval is Pearl's own if the
+reply has none.
 
 Routing reuses the bridge providers through `BridgeManager.quote_requests`,
 which never touches the Transak/bridge flow's cached bundle. One run exists at

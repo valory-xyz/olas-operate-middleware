@@ -44,7 +44,7 @@ from operate.bridge.providers.provider import (
 from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
-from operate.ledger.profiles import RELAY_CONTRACTS, RELAY_SWAP_FIRST_CHAINS
+from operate.ledger.profiles import RELAY_CONTRACTS, RELAY_SWAP_FIRST_TOKENS
 from operate.operate_types import Chain
 from operate.utils import same_address
 
@@ -405,8 +405,9 @@ class RelayProvider(Provider):
         require(len(approvals) <= (0 if is_native else 1), "unexpected transaction")
 
         is_deposit = is_bridge and same_address(payment["to"], contracts.depository)
-        may_swap = not is_bridge or (
-            is_native and Chain(from_["chain"]) in RELAY_SWAP_FIRST_CHAINS
+        may_swap = (
+            not is_bridge
+            or from_["token"].lower() in RELAY_SWAP_FIRST_TOKENS[Chain(from_["chain"])]
         )
         require(
             is_deposit
@@ -639,10 +640,7 @@ class RelayProvider(Provider):
     def _missing_approval(
         self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
     ) -> t.Optional[t.Dict]:
-        """Approval of the stated input, which limits a swap whose reply has none.
-
-        Relay leaves the approval out while an earlier one covers the payment.
-        """
+        """Approval of the stated input, which limits a swap whose reply has none."""
         from_ = provider_request.params["from"]
         chain = Chain(from_["chain"])
         if from_["token"] == ZERO_ADDRESS or len(txs) != 1:
