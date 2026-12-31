@@ -44,11 +44,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     last_block: int,
     skip_unreadable: bool = False,
 ) -> t.Iterator[t.Any]:
-    """Logs of `contract`, newest first.
-
-    `skip_unreadable` leaves out any number of unreadable blocks, unless five come
-    in a row.
-    """
+    """Logs of `contract`, newest first; `skip_unreadable` leaves out unreadable blocks unless too many come in a row."""
     min_size = 1 if skip_unreadable else _MIN_BLOCKS
     end, size = last_block, _MAX_BLOCKS
     successes = attempts = skipped = requests = 0

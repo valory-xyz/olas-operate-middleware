@@ -222,7 +222,6 @@ every later quote for a request stays within its `max_from_amount`:
   again after the source leg, the deposited swap buffer is added.
 - A source leg that also sweeps the leftover may take the leftover on top; a
   retry without the sweep goes back to the amount before it.
-- When a run starts is in step 2 of the flow above.
 
 A Relay bridge is paid at Relay's deposit contract; only `RELAY_SWAP_FIRST_TOKENS`
 may be bridged through a swap contract instead. A Relay swap on one chain pays a

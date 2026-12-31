@@ -1376,11 +1376,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         return DestinationTargets(dict(targets), eoa_used)
 
     def fund_service_initial(self, service: Service, chain: Chain, retry: bool) -> None:
-        """Send what is still due of the initial funding on `chain`, and save what remains.
-
-        A `retry` leaves out what already arrived: an earlier run may have stopped
-        before it saved that.
-        """
+        """Send what is due of the initial funding on `chain`, and save what remains."""
         chain_data = service.chain_configs[chain.value].chain_data
         # A replaced agent key gets nothing.
         current = service.get_initial_funding_amounts()[chain.value]
@@ -1391,6 +1387,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         }
         amounts = ChainAmounts({chain.value: due})
         if retry:
+            # An earlier run may have stopped after a transfer, before it saved that.
             amounts = self._compute_shortfalls(
                 balances=service.get_balances(chain=chain),
                 thresholds=amounts,
@@ -1426,12 +1423,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
     def fund_chain_amounts(
         self, amounts: ChainAmounts, require_all: bool = False
     ) -> ChainAmounts:
-        """Fund chain amounts; returns those that weren't sent.
-
-        The Master Safe batch drops transfers it can't make (e.g. due to
-        insufficient balance). With ``require_all`` that raises ``ValueError``.
-        Amounts of zero or less are skipped and not returned.
-        """
+        """Fund chain amounts; returns those not sent, or raises if ``require_all``."""
         unsent = ChainAmounts()
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)

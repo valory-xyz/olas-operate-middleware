@@ -30,7 +30,6 @@ from web3 import Web3
 from operate.constants import ZERO_ADDRESS
 from operate.operate_types import Chain
 from operate.services.funding_manager import FundingManager
-from operate.services.manage import ServiceManager
 from operate.services.service import Service
 from operate.utils.gnosis import BatchResult, Transfer
 
@@ -76,7 +75,10 @@ class _Funding:
 
         with (
             patch("operate.services.service.get_asset_balance", side_effect=_balance),
-            patch("operate.services.service.make_chain_ledger_api"),
+            patch(
+                "operate.services.service.make_chain_ledger_api",
+                side_effect=lambda chain, rpc: {Chain.GNOSIS: MagicMock()}[chain],
+            ),
         ):
             self.manager.fund_service_initial(service, Chain.GNOSIS, retry=retry)
         return [(to, asset, amount) for _, to, asset, amount in self.sent]
@@ -89,16 +91,14 @@ def service_(tmp_path: Path) -> Service:
     config = json.loads((service.path / "config.json").read_text(encoding="utf-8"))
     gnosis = config["chain_configs"]["gnosis"]
     gnosis["chain_data"]["user_params"]["fund_requirements"] = {
-        ZERO_ADDRESS: {"agent": 100, "safe": 0},
+        ZERO_ADDRESS: {"agent": 100, "safe": 3},
         _TOKEN: {"agent": 0, "safe": 7},
     }
     base = json.loads(json.dumps(gnosis))
     base["ledger_config"]["chain"] = "base"
     _write_service_config(service.path, chain_configs={"gnosis": gnosis, "base": base})
     service = Service.load(service.path)
-    ServiceManager._set_wallet_to_fund(  # pylint: disable=protected-access
-        service, "gnosis", _WALLET
-    )
+    service.set_wallet_to_fund("gnosis", _WALLET)
     service.store()
     return service
 
@@ -108,8 +108,9 @@ def _due(service: Service) -> t.Any:
     return chain_data.initial_funding_due
 
 
-_NATIVE = (_AGENT, ZERO_ADDRESS, 100)
-_ERC20 = (_WALLET, _TOKEN, 7)
+_AGENT_NATIVE = (_AGENT, ZERO_ADDRESS, 100)
+_WALLET_NATIVE = (_WALLET, ZERO_ADDRESS, 3)
+_WALLET_TOKEN = (_WALLET, _TOKEN, 7)
 
 
 @pytest.mark.parametrize("retry", [False, True])
@@ -117,7 +118,9 @@ def test_only_the_deployed_chain_is_funded(service: Service, retry: bool) -> Non
     """The other chain has no Agent Wallet yet, and that doesn't stop this one."""
     funding = _Funding()
 
-    assert sorted(funding.fund(service, retry)) == sorted([_NATIVE, _ERC20])
+    assert sorted(funding.fund(service, retry)) == sorted(
+        [_AGENT_NATIVE, _WALLET_NATIVE, _WALLET_TOKEN]
+    )
 
     assert _due(service) is None
 
@@ -126,23 +129,23 @@ def test_an_asset_that_arrived_is_not_sent_again(service: Service) -> None:
     """Only the missing asset is sent later, even if the agent has spent the other one."""
     funding = _Funding()
     funding.dropped = {_TOKEN}
-    assert funding.fund(service, retry=False) == [_NATIVE]
+    assert funding.fund(service, retry=False) == [_WALLET_NATIVE, _AGENT_NATIVE]
     assert _due(service) == {_WALLET: {_TOKEN: 7}}
 
     funding.dropped = set()
     funding.balances = {}
     service = Service.load(service.path)
-    assert funding.fund(service, retry=True) == [_ERC20]
+    assert funding.fund(service, retry=True) == [_WALLET_TOKEN]
     assert _due(service) is None
 
 
 def test_a_retry_leaves_out_what_arrived_unnoticed(service: Service) -> None:
     """A run that stopped right after the transfer doesn't make the next one repeat it."""
     funding = _Funding()
-    funding.balances = {(_AGENT, ZERO_ADDRESS): 60}
+    funding.balances = {(_AGENT, ZERO_ADDRESS): 60, (_WALLET, ZERO_ADDRESS): 3}
     funding.dropped = {ZERO_ADDRESS}
 
-    assert funding.fund(service, retry=True) == [_ERC20]
+    assert funding.fund(service, retry=True) == [_WALLET_TOKEN]
     # Still the whole amount, as the balance is taken off again next time.
     assert _due(service) == {_AGENT: {ZERO_ADDRESS: 100}}
 
@@ -151,11 +154,19 @@ def test_a_retry_leaves_out_what_arrived_unnoticed(service: Service) -> None:
     assert _due(service) is None
 
 
+def test_the_first_funding_is_sent_in_full(service: Service) -> None:
+    """Coins that the agent's key already holds don't count towards it."""
+    funding = _Funding()
+    funding.balances = {(_AGENT, ZERO_ADDRESS): 60}
+
+    assert _AGENT_NATIVE in funding.fund(service, retry=False)
+
+
 def test_a_replaced_agent_key_is_not_funded(service: Service) -> None:
     """A key that the service no longer uses gets nothing."""
     service.agent_addresses = ["0x" + "b" * 40]
 
-    assert _Funding().fund(service, retry=True) == [_ERC20]
+    assert _Funding().fund(service, retry=True) == [_WALLET_NATIVE, _WALLET_TOKEN]
     assert _due(service) is None
 
 
@@ -167,6 +178,6 @@ def test_the_api_does_not_return_what_is_due(service: Service) -> None:
 
     service.store_confirmed()
     assert _due(service) == {
-        _WALLET: {ZERO_ADDRESS: 0, _TOKEN: 7},
+        _WALLET: {ZERO_ADDRESS: 3, _TOKEN: 7},
         _AGENT: {ZERO_ADDRESS: 100, _TOKEN: 0},
     }

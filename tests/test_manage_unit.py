@@ -78,6 +78,7 @@ from operate.services.service import (
     NON_EXISTENT_TOKEN,
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
+    Service,
 )
 
 _CHAIN = "gnosis"
@@ -823,6 +824,9 @@ def _make_manager_with_service(
     chain_config.chain_data.multisig = multisig
     chain_config.chain_data.initial_funding_due = None
     service.get_initial_funding_amounts.return_value = {_CHAIN: _DUE}
+    service.set_wallet_to_fund.side_effect = partial(
+        Service.set_wallet_to_fund, service
+    )
     chain_config.ledger_config = _make_ledger_config()
     service.chain_configs = {_CHAIN: chain_config}
     manager.wallet_manager.load.return_value.safes = {  # type: ignore

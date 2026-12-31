@@ -20,6 +20,7 @@
 """Unit tests for operate/funding_run/manager.py (providers, chain and bundler faked)."""
 
 import asyncio
+import copy
 import json
 import threading
 import time
@@ -2842,11 +2843,17 @@ def _overfunded(env: Env, extra: int, **kwargs: t.Any) -> FundingRun:
     return run
 
 
-def _last_limits(env: Env, run: FundingRun) -> t.Dict[str, t.Optional[BigInt]]:
-    """Limits of the last quote of the source requests, by the token they deliver."""
+def _output(params: t.Dict) -> t.Tuple[str, str]:
+    """Chain and token a request delivers, which no other source request of a run does."""
+    return params["to"]["chain"], params["to"]["token"]
+
+
+def _last_limits(env: Env, run: FundingRun) -> t.Dict[t.Any, t.Optional[BigInt]]:
+    """Limits of the last quote of the source requests, by what they deliver."""
     count = len(run.source_requests)
-    tokens = [params["to"]["token"] for params in env.bridge.quoted[-count:]]
-    return dict(zip(tokens, env.bridge.limits[-count:], strict=True))
+    outputs = [_output(params) for params in env.bridge.quoted[-count:]]
+    assert len(set(outputs)) == count
+    return dict(zip(outputs, env.bridge.limits[-count:], strict=True))
 
 
 class TestSweep:
@@ -3096,21 +3103,20 @@ class TestSweep:
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
         limits = {
-            r.params["to"]["token"]: BigInt(7 + i)
-            for i, r in enumerate(run.source_requests)
+            _output(r.params): BigInt(7 + i) for i, r in enumerate(run.source_requests)
         }
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
 
         def _shown(request: ProviderRequest) -> t.Optional[BigInt]:
             if request.max_from_amount is not None:
                 return request.max_from_amount
-            return limits[request.params["to"]["token"]]
+            return limits[_output(request.params)]
 
         with patch.object(env.bridge.provider, "shown_limit", side_effect=_shown):
             for _ in range(2):
                 for request in run.source_requests:
-                    token = request.params["to"]["token"]
-                    request.max_from_amount = limits[token] if has_limit else None
+                    limit = limits[_output(request.params)]
+                    request.max_from_amount = limit if has_limit else None
                 run.store()
                 env.manager.tick()
                 run = env.reload(run)
@@ -3122,15 +3128,20 @@ class TestSweep:
                 assert _last_limits(env, run) == limits
 
     @pytest.mark.usefixtures("_buffered")
+    @pytest.mark.parametrize("own_limit", [None, 5], ids=["swept", "lower"])
     @pytest.mark.parametrize(
         ("source_chain", "source_token"),
         [("base", BASE_USDC), ("polygon", POLYGON_USDC)],
         ids=["bridge", "same-chain"],
     )
     def test_retry_works_out_the_limit_of_a_run_swept_before_it_was_saved(
-        self, tmp_path: Path, source_chain: str, source_token: str
+        self,
+        tmp_path: Path,
+        source_chain: str,
+        source_token: str,
+        own_limit: t.Optional[int],
     ) -> None:
-        """A swept run without a saved limit gets what its quote left for the leg."""
+        """A swept leg gets what the quote left for it, or its own limit if that is lower."""
         env = Env(tmp_path)
         run = _overfunded(
             env, extra=1_000, source_chain=source_chain, source_token=source_token
@@ -3138,14 +3149,16 @@ class TestSweep:
         shown = {}
         for request in run.source_requests:
             amount = BigInt(request.params["to"]["amount"])
-            request.max_from_amount = shown[request.params["to"]["token"]] = amount
+            request.max_from_amount = shown[_output(request.params)] = amount
         run.store()
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
         env.manager.tick()
         run = env.reload(run)
         leg = _native_leg(run)
-        assert leg.params["from"]["amount"] > shown[NATIVE]
-        leg.max_from_amount = BigInt(leg.params["from"]["amount"])
+        assert leg.params["from"]["amount"] > shown[_output(leg.params)]
+        leg.max_from_amount = BigInt(own_limit or leg.params["from"]["amount"])
+        if own_limit is not None:
+            shown[_output(leg.params)] = BigInt(own_limit)
         run.unswept_max_from_amount = None
         run.store()
 
@@ -3211,6 +3224,27 @@ class TestSweep:
             - int(run.usdc_gas_cap or 0)
         )
         assert left == 500 + 40
+
+    def test_swap_of_another_token_is_not_kept(self, tmp_path: Path) -> None:
+        """What a swap takes of another token isn't part of the source token's balance."""
+        env = Env(tmp_path)
+        run = _overfunded(
+            env, extra=1_000, source_chain="polygon", source_token=POLYGON_USDC
+        )
+        leg = _native_leg(run)
+        kept = env.manager._kept_amount(run)  # pylint: disable=protected-access
+        swap = copy.deepcopy(run.swap_requests[0])
+        swap.params["from"]["token"] = POLYGON_PUSD
+        run.swap_requests.append(swap)
+        run.store()
+
+        env.manager.tick()
+
+        run = env.reload(run)
+        assert env.manager._kept_amount(run) == kept
+        assert _native_leg(run).params["from"]["amount"] == (
+            leg.params["to"]["amount"] + 1_000
+        )
 
     @pytest.mark.usefixtures("_buffered")
     def test_run_waits_while_the_last_quote_is_not_covered(

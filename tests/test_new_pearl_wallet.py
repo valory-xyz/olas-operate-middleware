@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import BackupOwnerNotLinkedError
+from operate.exceptions import BackupOwnerCheckFailedError, BackupOwnerNotLinkedError
 from operate.operate_types import Chain
 from operate.utils.gnosis import log_unexpected_owners
 from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
@@ -308,6 +308,24 @@ def test_saved_wallet_without_a_shared_backup_owner_is_left_as_it_is(
 
     assert result["status"] != CreateSafeStatus.SAFE_CREATION_FAILED
     assert chain.owners[EXPECTED] == [OWNER]
+
+
+def test_unreadable_other_wallet_is_not_a_failed_creation(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """Whether a backup owner is missing can't be told yet, and nothing is funded."""
+    wallet.create_safe(Chain.GNOSIS)
+    chain.owners[EXPECTED] = [OWNER]
+    wallet.safes[Chain.BASE] = "0x" + "5" * 40  # its owners read as none
+    wallet.canonical_backup_owner = None
+
+    with (
+        patch.object(wallet, "transfer") as transfer,
+        pytest.raises(BackupOwnerCheckFailedError),
+    ):
+        wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    transfer.assert_not_called()
 
 
 def test_missing_backup_owner_is_noticed_in_any_case(

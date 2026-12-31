@@ -1830,6 +1830,12 @@ class Service(LocalResource):
 
         return amounts
 
+    def set_wallet_to_fund(self, chain: str, wallet: str) -> None:
+        """Set a new Agent Wallet, with its whole initial funding due."""
+        chain_data = self.chain_configs[chain].chain_data
+        chain_data.multisig = wallet
+        chain_data.initial_funding_due = self.get_initial_funding_amounts()[chain]
+
     def get_balances(
         self,
         unify_wrapped_native_tokens: bool = True,

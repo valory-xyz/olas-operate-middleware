@@ -56,6 +56,7 @@ from operate.constants import (
 )
 from operate.exceptions import (
     BackupOwnerCheckFailedError,
+    BackupOwnerError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
     InsufficientFundsException,
@@ -1383,7 +1384,7 @@ class EthereumMasterWallet(
             Web3.to_checksum_address(self.address), self._safe_owners(without=chain)
         )
 
-    def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals
+    def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals,too-many-statements
         self,
         chain: Chain,
         backup_owner: t.Optional[str] = None,
@@ -1405,6 +1406,8 @@ class EthereumMasterWallet(
                 missing = self._missing_backup_owner(chain, ledger_api, backup_owner)
                 if missing is not None:
                     is_incomplete, backup_owner = True, missing
+        except BackupOwnerError:
+            raise
         except Exception as e:  # pylint: disable=broad-except
             return self._safe_creation_failed(chain, e)
         if is_incomplete:

@@ -628,7 +628,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 master_safe=safe,
             ):
                 # The run that created it stopped before the funding.
-                self._set_wallet_to_fund(service, chain, info["multisig"])
+                service.set_wallet_to_fund(chain, info["multisig"])
             chain_data.multisig = info["multisig"]
             chain_data.instances = info["instances"]
             current_agent_id = info["canonical_agents"][0]  # TODO Allow multiple agents
@@ -1339,7 +1339,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         chain_data.instances = info["instances"]
         chain_data.multisig = info["multisig"]
         if new_wallet is not None:
-            self._set_wallet_to_fund(service, chain, info["multisig"])
+            service.set_wallet_to_fund(chain, info["multisig"])
         service.store()
 
         if chain_data.initial_funding_due:
@@ -1926,13 +1926,6 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             master_safe=master_safe,
         )
         return True
-
-    @staticmethod
-    def _set_wallet_to_fund(service: Service, chain: str, wallet: str) -> None:
-        """Set a new Agent Wallet, with its whole initial funding due."""
-        chain_data = service.chain_configs[chain].chain_data
-        chain_data.multisig = wallet
-        chain_data.initial_funding_due = service.get_initial_funding_amounts()[chain]
 
     def _get_deploy_messages(
         self,

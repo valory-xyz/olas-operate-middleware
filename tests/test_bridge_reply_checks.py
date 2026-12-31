@@ -1047,6 +1047,24 @@ def test_saved_quote_without_a_known_amount_is_shown_before_it_is_sent(
     assert request.max_from_amount == _spent(name)
 
 
+def test_expired_bundle_skips_a_request_for_nothing(manager: BridgeManager) -> None:
+    """A zero amount has no limit, and still isn't a failure."""
+    params = copy.deepcopy(QUOTES["bridge_native"]["params"])
+    params["to"]["amount"] = 0
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    bundle_id = _requirements(manager, params)["id"]
+    bundle = manager.data.last_requested_bundle
+    assert bundle is not None
+    bundle.timestamp = 0
+
+    with _no_balances(manager):
+        manager.execute_bundle(bundle_id)
+
+    (request,) = bundle.provider_requests
+    assert request.status == ProviderRequestStatus.EXECUTION_DONE
+
+
 def test_refresh_quotes_a_failed_request_again(manager: BridgeManager) -> None:
     """A bridge service that works again is used once the user refreshes."""
     params = QUOTES["bridge_native"]["params"]
