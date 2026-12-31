@@ -66,6 +66,16 @@ This matters architecturally because the wallet model is designed to balance two
 - giving the service enough direct control to operate,
 - preserving higher-level control and recoverability when the protocol lifecycle requires it.
 
+## New Safes
+
+The address of a new Safe is worked out locally (`operate/utils/safe_address.py`) before it is created. Its number comes from the owner's address and an index that starts at 0; for a service safe, the chain and the service ID are included too.
+
+- **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner.
+- **Service safe:** if the address is taken, the next index is used, up to ten. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed. Another address stops the deploy.
+- A service safe that the registry reports but that isn't saved is accepted if it is at one of the ten addresses, or if its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`).
+
+An owner of an existing master safe other than the Master EOA and the backup owner is logged when the owners are read. Nothing is blocked.
+
 ## Why the hierarchy exists
 
 The hierarchy separates four concerns that should not be conflated:
@@ -198,6 +208,13 @@ end up; quoting, monitoring and execution are shared:
    The run stores the backup owner its Master Safe will get, and the Safe step
    checks it again before creating the Safe (see
    [`POST /api/funding_run`](api.md#post-apifunding_run)).
+
+Each bridge provider checks its quote against the request when the quote arrives
+and again before anything is signed (`_check_reply` in each provider). A quote refused on
+arrival counts as a failed quote, so the next provider is tried; one refused
+later fails the step with nothing sent. The reason is in the logs. The input of
+every later quote for a request stays within its `max_from_amount`, the most the
+user was shown.
 
 Routing reuses the bridge providers through `BridgeManager.quote_requests`,
 which never touches the Transak/bridge flow's cached bundle. One run exists at
