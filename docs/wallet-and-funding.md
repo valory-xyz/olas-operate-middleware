@@ -72,7 +72,7 @@ The address of a new Safe is worked out locally (`operate/utils/safe_address.py`
 
 - **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner. A saved Safe that still lacks its backup owner gets it before it is funded.
 - **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed; a retry checks that again. Another address stops the deploy.
-- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. What is still due of the initial funding is saved per address and asset until it was sent, also with `POST /api/v2/service/{service_config_id}/fund`, or the funds are withdrawn; a retry sends only that. What is due to an agent key that was replaced in the meantime is dropped with a warning in the log.
+- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. What is still due of the initial funding is saved per address and asset until it was sent or the funds are withdrawn. One `POST /api/v2/service/{service_config_id}/fund` payment that covers all of an amount settles it too. A retry sends only what the balance still lacks of it. What is due to an agent key that was replaced in the meantime is dropped with a warning in the log.
 
 An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. Nothing is blocked.
 
@@ -201,12 +201,13 @@ end up; quoting, monitoring and execution are shared:
    origin Master EOA with the run and arrives as destination native. The
    leftover is what was received above the larger of the raw quote and what
    the run needs now: its current source requests and, on a same-chain run,
-   the tokens it keeps for its targets and swaps, with the swap buffer. The exact-input quote is used only if it
-   still delivers what the quoted leg promised. Funds held before the run
-   only pay toward the raw quote and are never swept. Only the unused part of
-   the USDC gas allowance stays behind, or for a native source twice its
-   quoted gas, in case gas costs more at send time. A retry re-sweeps against
-   the current balance.
+   the tokens it keeps for its targets and swaps, with the swap buffer. The
+   exact-input quote is used only if it still delivers what the quoted leg
+   promised. Funds held before the run only pay toward the raw quote and are
+   never swept. What stays behind is the unused part of the USDC gas allowance
+   (for a native source twice its gas, in case gas costs more at send time)
+   and, on a same-chain run, of the swap buffer. A retry re-sweeps against the
+   current balance.
 
    The run stores the backup owner its Master Safe will get, and the Safe step
    checks it again before creating the Safe (see

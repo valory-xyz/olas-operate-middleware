@@ -213,6 +213,80 @@ def test_only_what_was_sent_of_a_payment_is_settled(service: Service) -> None:
     }
 
 
+@pytest.mark.parametrize("dropped", [False, True])
+def test_each_chain_of_a_payment_is_settled_on_its_own(
+    service: Service, dropped: bool
+) -> None:
+    """Only what was paid on a chain is settled there, even if the next chain fails."""
+    service.set_wallet_to_fund("base", _WALLET)
+    service.store()
+    funding = _Funding()
+    wallet = funding.manager.wallet_manager.load.return_value
+
+    def _send(chain: Chain, transfers: t.List[Transfer]) -> BatchResult:
+        sent = [] if dropped and chain == Chain.BASE else transfers
+        return BatchResult(tx_hash="0x1", sent=sent)
+
+    wallet.transfer_batch.side_effect = _send
+    payment = ChainAmounts(
+        {
+            "gnosis": {_WALLET: {_TOKEN: BigInt(7)}},
+            "base": {_AGENT: {ZERO_ADDRESS: BigInt(100)}},
+        }
+    )
+
+    if dropped:
+        with pytest.raises(ValueError, match="not sent on base"):
+            funding.manager.fund_service(service, payment)
+    else:
+        funding.manager.fund_service(service, payment)
+
+    saved = Service.load(service.path).chain_configs
+    assert saved["gnosis"].chain_data.initial_funding_due == {
+        _WALLET: {ZERO_ADDRESS: 3},
+        _AGENT: {ZERO_ADDRESS: 100},
+    }
+    on_base = {_WALLET: {ZERO_ADDRESS: 3, _TOKEN: 7}}
+    if dropped:
+        on_base[_AGENT] = {ZERO_ADDRESS: 100}
+    assert saved["base"].chain_data.initial_funding_due == on_base
+
+
+def test_a_chain_the_service_lacks_gets_nothing(service: Service) -> None:
+    """It is refused before anything is sent, on any chain."""
+    funding = _Funding()
+    payment = {_AGENT: {ZERO_ADDRESS: BigInt(1)}}
+
+    with pytest.raises(ValueError, match="is not configured on optimism"):
+        funding.manager.fund_service(
+            service, ChainAmounts({"gnosis": payment, "optimism": payment})
+        )
+
+    assert funding.sent == []
+
+
+@pytest.mark.parametrize("dropped", [set(), {ZERO_ADDRESS}])
+def test_a_payment_that_cannot_be_saved_is_not_reported_as_failed(
+    service: Service, dropped: t.Set[str]
+) -> None:
+    """The coins were sent; only what wasn't sent makes the payment fail."""
+    funding = _Funding()
+    funding.dropped = dropped
+    payment = {_WALLET: {ZERO_ADDRESS: BigInt(3), _TOKEN: BigInt(7)}}
+
+    with patch.object(Service, "store", side_effect=OSError("disk full")):
+        if dropped:
+            with pytest.raises(ValueError, match="not sent on gnosis"):
+                funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
+        else:
+            funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
+
+    funding.logger.exception.assert_called_once()
+    message = funding.logger.exception.call_args.args[0]
+    assert f"{service.service_config_id} on gnosis" in message
+    assert _TOKEN in message
+
+
 def test_a_payment_keeps_what_a_deployment_saved_meanwhile(service: Service) -> None:
     """The service is read again after the transfer, before it is saved."""
     funding = _Funding()

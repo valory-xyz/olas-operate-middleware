@@ -1368,7 +1368,7 @@ class EthereumMasterWallet(
     def _lacks_backup_owner(self, chain: Chain, ledger_api: LedgerApi) -> bool:
         """Whether the Master EOA is the only owner of the Safe on `chain`."""
         owners = self._owners_on(chain, ledger_api)
-        if not owners:  # get_owners returns [] when the read finds none
+        if not owners:
             raise RuntimeError(f"Read no owners for Safe {self.safes[chain]}.")
         return len(owners) == 1 and same_address(owners[0], self.address)
 

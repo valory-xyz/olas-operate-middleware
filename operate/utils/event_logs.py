@@ -45,11 +45,15 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     topics: t.Sequence[t.Optional[str]],
     first_block: int,
     last_block: int,
-    skip_unreadable: bool = False,
+    left_out: t.Optional[t.List[int]] = None,
 ) -> t.Iterator[t.Any]:
-    """Logs of `contract`, newest first; `skip_unreadable` leaves out unreadable blocks unless too many come in a row."""
+    """Logs of `contract`, newest first.
+
+    An unreadable block ends the search. With a list as `left_out`, it is added to
+    the list and left out instead, unless too many come in a row.
+    """
     searched = f"{contract} logs on {chain.value}"
-    min_size = 1 if skip_unreadable else _MIN_BLOCKS
+    min_size = _MIN_BLOCKS if left_out is None else 1
     end, size = last_block, _MAX_BLOCKS
     successes = attempts = skipped = requests = 0
     while end >= first_block:
@@ -78,11 +82,12 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
                 time.sleep(_WAIT_SECONDS)
                 continue
             skipped += 1
-            if not skip_unreadable or skipped == _MAX_UNREADABLE_IN_A_ROW:
+            if left_out is None or skipped == _MAX_UNREADABLE_IN_A_ROW:
                 raise RuntimeError(
                     f"Search of {searched} stopped at blocks {start}-{end}: {e}"
                 ) from e
             logger.warning(f"Left out {searched} in {start}-{end}: {type(e).__name__}")
+            left_out.append(start)
             logs = []
         else:
             successes += 1

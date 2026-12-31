@@ -2861,6 +2861,13 @@ def _last_limits(env: Env, run: FundingRun) -> t.Dict[t.Any, t.Optional[BigInt]]
     return dict(zip(outputs, env.bridge.limits[-count:], strict=True))
 
 
+def _unread_requirements(request: ProviderRequest) -> t.Dict:
+    """Like a provider whose gas read fails: zero amounts, and a failed quote."""
+    request.status = ProviderRequestStatus.QUOTE_FAILED
+    source = request.params["from"]
+    return {source["chain"]: {EOA: {NATIVE: 0, source["token"]: 0}}}
+
+
 class TestSweep:
     """Everything received beyond the raw quote reaches the destination as native."""
 
@@ -3048,6 +3055,59 @@ class TestSweep:
         margin = GAS * len(run.source_requests)  # the quoted gas, held back again
         assert swept.params["from"]["amount"] == value + 100 - margin
         assert swept.params["to"]["amount"] == value + 100 - margin
+
+    @pytest.mark.parametrize("source_token", [NATIVE, BASE_USDC])
+    def test_no_sweep_if_what_a_leg_needs_cannot_be_read(
+        self, tmp_path: Path, source_token: str
+    ) -> None:
+        """The quoted legs are still sent as they are."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000, source_token=source_token)
+        ids = [r.id for r in run.source_requests]
+
+        with patch.object(
+            env.bridge.provider, "requirements", side_effect=_unread_requirements
+        ):
+            env.manager.tick()
+
+        run = env.reload(run)
+        assert [r.id for r in run.source_requests] == ids
+        assert all(r.execution_data is not None for r in run.source_requests)
+        assert not any("amount" in p["from"] for p in env.bridge.quoted)
+        assert _logged(env, "leftover not swept: ")
+
+    @pytest.mark.usefixtures("_buffered")
+    def test_retry_of_an_old_native_run_follows_the_current_gas(
+        self, tmp_path: Path
+    ) -> None:
+        """The leg and its gas stay within the quote; unread gas only delays the retry."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000, source_token=NATIVE)
+        shown = _native_leg(run).params["to"]["amount"]
+        for request in run.source_requests:
+            request.max_from_amount = BigInt(request.params["to"]["amount"])
+        run.store()
+        env.bridge.fail_execute = True
+        env.manager.tick()
+        run = env.reload(run)
+        leg = _native_leg(run)
+        leg.max_from_amount = BigInt(leg.params["from"]["amount"])
+        run.unswept_max_from_amount = None
+        run.store()
+        saved = env.reload(run).json
+        provider = env.bridge.provider
+
+        with (
+            patch.object(provider, "requirements", side_effect=_unread_requirements),
+            pytest.raises(FundingRunConflictError, match="can't be retried now"),
+        ):
+            env.manager.retry(run.id)
+        assert env.reload(run).json == saved
+
+        with patch(f"{__name__}.GAS", GAS + 2):
+            env.manager.retry(run.id)
+        limits = _last_limits(env, env.reload(run))
+        assert limits[_output(leg.params)] == shown - 2 * len(run.source_requests)
 
     def test_same_chain_native_source_needs_no_sweep(self, tmp_path: Path) -> None:
         """The leftover already is destination native: the Safe step moves it."""
@@ -3310,6 +3370,18 @@ class TestSweep:
 
         env.manager.tick()
         assert env.reload(run).status == FundingRunStatus.PROCESSING
+
+    def test_run_without_a_last_quote_is_not_said_to_wait(self, tmp_path: Path) -> None:
+        """A failed last quote is logged as such."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+        env.balances[(Chain.BASE, BASE_USDC)] = _required(run)
+        env.bridge.fail_quote = True
+
+        env.manager.tick()
+
+        assert env.reload(run).status == FundingRunStatus.QUOTE_FAILED
+        assert not _logged(env, "keeps waiting")
 
     def test_sweep_that_would_deliver_less_is_not_used(self, tmp_path: Path) -> None:
         """The exact-input quote must deliver at least what the quoted leg promised."""

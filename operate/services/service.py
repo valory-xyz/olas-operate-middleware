@@ -1836,6 +1836,24 @@ class Service(LocalResource):
         chain_data.multisig = wallet
         chain_data.initial_funding_due = self.get_initial_funding_amounts()[chain]
 
+    def settle_initial_funding(
+        self, chain: str, sent: t.Dict[str, t.Dict[str, int]]
+    ) -> None:
+        """Drop what is due of the initial funding and was sent in full by one payment."""
+        chain_data = self.chain_configs[chain].chain_data
+        paid = {
+            (address, asset.lower()): amount
+            for address, assets in sent.items()
+            for asset, amount in assets.items()
+        }
+        due: t.Dict[str, t.Dict[str, BigInt]] = {}
+        for address, assets in (chain_data.initial_funding_due or {}).items():
+            for asset, amount in assets.items():
+                # A smaller payment changes nothing: a retry takes the balance off.
+                if paid.get((address, asset.lower()), 0) < amount:
+                    due.setdefault(address, {})[asset] = amount
+        chain_data.initial_funding_due = due or None
+
     def get_balances(
         self,
         unify_wrapped_native_tokens: bool = True,

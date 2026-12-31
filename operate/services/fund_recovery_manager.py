@@ -204,27 +204,27 @@ def _enumerate_services_minted_to_owned_safes(
     Pearl mints the service NFT to the Master Safe and moves it to the staking
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
-    A sweep that stops early keeps what it found and adds an entry to *errors*.
+    A sweep that misses blocks or owners keeps what it found and adds an entry to *errors*.
     """
     mints: t.Set[t.Tuple[str, int]] = set()
+    left_out: t.List[int] = []
+    is_complete = True
     try:
-        w3 = ledger_api.api
         for log in event_logs(
-            eth=w3.eth,
+            eth=ledger_api.api.eth,
             chain=chain,
             contract=Web3.to_checksum_address(service_registry_address),
             topics=[TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
             first_block=SERVICE_REGISTRY_START_BLOCKS[chain],
-            last_block=w3.eth.block_number,
-            skip_unreadable=True,
+            last_block=ledger_api.api.eth.block_number,
+            left_out=left_out,
         ):
             if len(log["topics"]) >= 4:
                 recipient = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
                 mints.add((recipient, int.from_bytes(log["topics"][3], "big")))
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(f"Service enumeration is incomplete on {chain.value}: {exc}")
-        if errors is not None:
-            errors.append(f"chain={chain.id} service search incomplete")
+        is_complete = False
 
     owned_by_eoa: t.Dict[str, bool] = {}
     service_ids: t.List[int] = []
@@ -232,10 +232,13 @@ def _enumerate_services_minted_to_owned_safes(
         if recipient not in owned_by_eoa:
             owned = _is_safe_owner(ledger_api, recipient, eoa_address)
             if owned is None:
+                is_complete = False
                 continue  # not cached, so the recipient's next mint retries
             owned_by_eoa[recipient] = owned
         if owned_by_eoa[recipient]:
             service_ids.append(token_id)
+    if errors is not None and (left_out or not is_complete):
+        errors.append(f"chain={chain.id} service search incomplete")
     return service_ids
 
 
@@ -318,8 +321,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     (handles both staked and non-staked cases) and
     ``StakingManager.service_info`` (staked branch).
 
-    Only safes where *eoa_address* is a confirmed owner are returned. An
-    incomplete search for services adds an entry to *errors*.
+    Only safes where *eoa_address* is a confirmed owner are returned.
     """
     safe_services: t.Dict[str, t.List[int]] = {}
 

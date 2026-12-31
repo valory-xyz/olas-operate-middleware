@@ -1465,33 +1465,35 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     unsent.setdefault(chain_str, {}).setdefault(to, {})[asset] = amount
         return unsent
 
-    @staticmethod
     def _settle_initial_funding(
+        self,
         service: Service,
         chain: str,
         amounts: t.Dict[str, t.Dict[str, int]],
         unsent: t.Dict[str, t.Dict[str, int]],
     ) -> None:
-        """Drop what is due of the initial funding and was now sent on request."""
+        """Save that a payment on request also covered what was due of the initial funding."""
         if not service.chain_configs[chain].chain_data.initial_funding_due:
             return
         sent = {
-            (address, asset.lower()): amount
+            address: {
+                asset: amount
+                for asset, amount in assets.items()
+                if asset not in unsent.get(address, {})
+            }
             for address, assets in amounts.items()
-            for asset, amount in assets.items()
-            if asset not in unsent.get(address, {})
         }
-        # Loaded again: a deployment may have changed the service during the transfer.
-        service = Service.load(service.path)
-        chain_data = service.chain_configs[chain].chain_data
-        due: t.Dict[str, t.Dict[str, BigInt]] = {}
-        for address, assets in (chain_data.initial_funding_due or {}).items():
-            for asset, amount in assets.items():
-                # A smaller payment changes nothing: a retry takes the balance off.
-                if sent.get((address, asset.lower()), 0) < amount:
-                    due.setdefault(address, {})[asset] = amount
-        chain_data.initial_funding_due = due or None
-        service.store()
+        try:
+            # Loaded again: a deployment may have changed the service during the transfer.
+            current = Service.load(service.path)
+            current.settle_initial_funding(chain, sent)
+            current.store()
+        except Exception:  # pylint: disable=broad-except
+            # The transfer went through, so the payment must not be reported as failed.
+            self.logger.exception(
+                f"[FUNDING MANAGER] Sent {sent} to {service.service_config_id} on {chain}, "
+                "but couldn't save that it is no longer due."
+            )
 
     def fund_service(self, service: Service, amounts: ChainAmounts) -> None:
         """Fund service-related wallets."""
@@ -1510,6 +1512,10 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
         try:
             for chain_str, addresses in amounts.items():
+                if chain_str not in service.chain_configs:
+                    raise ValueError(
+                        f"Failed to fund from Master Safe: Service {service_config_id} is not configured on {chain_str}."
+                    )
                 for address in addresses:
                     if not Web3.is_address(address):
                         raise ValueError(

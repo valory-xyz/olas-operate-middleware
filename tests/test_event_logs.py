@@ -93,18 +93,16 @@ def test_few_requests_fail_with_a_limited_range() -> None:
     assert sum(failed) < len(failed) / 4
 
 
-@pytest.mark.parametrize(
-    ("max_range", "skip_unreadable"), [(0, False), (10, False), (0, True)]
-)
+@pytest.mark.parametrize(("max_range", "left_out"), [(0, None), (10, None), (0, [])])
 def test_search_that_cannot_be_finished_reports_the_error_of_the_rpc(
-    max_range: int, skip_unreadable: bool
+    max_range: int, left_out: t.Optional[t.List[int]]
 ) -> None:
     """An RPC that gives no logs, or only of a few blocks, isn't asked forever."""
     rpc = _FakeRpc([3], max_range=max_range)
     with pytest.raises(
         RuntimeError, match="on polygon stopped at blocks .*range too large"
     ):
-        _search(rpc, skip_unreadable=skip_unreadable)
+        _search(rpc, left_out=left_out)
     assert len(rpc.requests) < 50
 
 
@@ -115,7 +113,9 @@ def test_unreadable_block_is_left_out_if_asked_for() -> None:
 
     with pytest.raises(RuntimeError, match="no such block"):
         _search(rpc, 1000)
-    assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
+    left_out: t.List[int] = []
+    assert _search(rpc, 1000, left_out=left_out) == [900, 1]
+    assert left_out == [500]
 
 
 def test_each_unreadable_block_gets_its_own_attempts() -> None:
@@ -123,7 +123,7 @@ def test_each_unreadable_block_gets_its_own_attempts() -> None:
     rpc = _FakeRpc([1, 900])
     rpc.unreadable = {100, 200, 300, 400, 500, 600, 700}
 
-    assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
+    assert _search(rpc, 1000, left_out=[]) == [900, 1]
     for block in rpc.unreadable:
         assert rpc.requests.count((block, block)) >= 5
 
@@ -138,9 +138,9 @@ def test_search_stops_at_the_fifth_unreadable_block_in_a_row(
 
     if found is None:
         with pytest.raises(RuntimeError, match="stopped at blocks 500-500"):
-            _search(rpc, 1000, skip_unreadable=True)
+            _search(rpc, 1000, left_out=[])
     else:
-        assert _search(rpc, 1000, skip_unreadable=True) == found
+        assert _search(rpc, 1000, left_out=[]) == found
 
 
 def test_long_search_logs_its_progress() -> None:

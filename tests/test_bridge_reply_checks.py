@@ -957,10 +957,10 @@ def _requirements(manager: BridgeManager, params: t.Dict, **kwargs: t.Any) -> t.
         return manager.bridge_refill_requirements([copy.deepcopy(params)], **kwargs)
 
 
-def _shown_bundle(
+def _expired_bundle(
     manager: BridgeManager, params: t.Dict, response: t.Optional[Reply] = None
 ) -> ProviderRequestBundle:
-    """An expired bundle whose first quote the user, who owns the `from` address, was shown."""
+    """A bundle of the wallet's owner that was requested once and has to be quoted again."""
     wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
     wallet.address = params["from"]["address"]
     with _reply(response or {}):
@@ -974,7 +974,7 @@ def _shown_bundle(
 def test_expired_bundle_stays_within_the_amount_shown(manager: BridgeManager) -> None:
     """A bundle quoted again on execution does not spend more than was shown."""
     params = QUOTES["bridge_native"]["params"]
-    bundle = _shown_bundle(manager, params, _response("bridge_native"))
+    bundle = _expired_bundle(manager, params, _response("bridge_native"))
 
     with (
         _reply(_response("bridge_native", _pay_more)),
@@ -993,7 +993,7 @@ def test_expired_bundle_sends_nothing_the_user_has_not_seen(
 ) -> None:
     """A request without an amount shown stays failed on execution."""
     params = QUOTES["bridge_native"]["params"]
-    bundle = _shown_bundle(
+    bundle = _expired_bundle(
         manager, params, _response("bridge_native", lambda r: r.pop("protocol"))
     )
 
@@ -1021,7 +1021,7 @@ def test_saved_quote_without_a_known_amount_is_shown_before_it_is_sent(
     params = QUOTES[name]["params"]
     wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
     wallet.safes[Chain(params["to"]["chain"])] = params["to"]["address"]
-    bundle = _shown_bundle(manager, params, _response(name))
+    bundle = _expired_bundle(manager, params, _response(name))
     (request,) = bundle.provider_requests
     assert request.quote_data is not None
     assert request.quote_data.provider_data is not None
@@ -1073,7 +1073,7 @@ def test_expired_bundle_skips_a_request_for_nothing(manager: BridgeManager) -> N
     """A zero amount has no limit, and still isn't a failure."""
     params = copy.deepcopy(QUOTES["bridge_native"]["params"])
     params["to"]["amount"] = 0
-    bundle = _shown_bundle(manager, params)
+    bundle = _expired_bundle(manager, params)
 
     with _no_balances(manager):
         manager.execute_bundle(bundle.id)
@@ -1085,7 +1085,7 @@ def test_expired_bundle_skips_a_request_for_nothing(manager: BridgeManager) -> N
 def test_refresh_quotes_a_failed_request_again(manager: BridgeManager) -> None:
     """A bridge service that works again is used once the user refreshes."""
     params = QUOTES["bridge_native"]["params"]
-    bundle = _shown_bundle(
+    bundle = _expired_bundle(
         manager, params, _response("bridge_native", lambda r: r.pop("protocol"))
     )
     (request,) = bundle.provider_requests

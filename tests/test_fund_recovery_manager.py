@@ -273,6 +273,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             return [_mint_log(self._OWNED_SAFE, 7)] if start <= mint <= end else []
 
         ledger.api.eth.get_logs.side_effect = _get_logs
+        errors: t.List[str] = []
         with (
             patch("operate.utils.event_logs.time.sleep"),
             patch(f"{_MODULE}.get_owners", side_effect=self._owners),
@@ -282,8 +283,39 @@ class TestEnumerateServicesMintedToOwnedSafes:
                 chain=Chain.POLYGON,
                 service_registry_address=_SERVICE_REGISTRY,
                 eoa_address=_TEST_EOA_ADDRESS,
+                errors=errors,
             )
         assert result == [7]
+        assert errors == ["chain=137 service search incomplete"]
+
+    @pytest.mark.parametrize(
+        ("failed_reads", "found", "errors"),
+        [
+            (0, [7, 8], []),
+            (1, [8], ["chain=137 service search incomplete"]),
+            (2, [], ["chain=137 service search incomplete"]),
+        ],
+    )
+    def test_a_recipient_whose_owners_stay_unread_is_reported_once(
+        self, failed_reads: int, found: t.List[int], errors: t.List[str]
+    ) -> None:
+        """A service left out as its Safe couldn't be read makes the search incomplete."""
+        ledger = self._ledger(
+            [_mint_log(self._OWNED_SAFE, 7), _mint_log(self._OWNED_SAFE, 8)]
+        )
+        reads: t.List[t.Any] = [ConnectionError("down")] * failed_reads
+        reads.append([_TEST_EOA_ADDRESS])
+        reported: t.List[str] = []
+        with patch(f"{_MODULE}.get_owners", side_effect=reads):
+            result = _enumerate_services_minted_to_owned_safes(
+                ledger_api=ledger,
+                chain=Chain.POLYGON,
+                service_registry_address=_SERVICE_REGISTRY,
+                eoa_address=_TEST_EOA_ADDRESS,
+                errors=reported,
+            )
+        assert result == found
+        assert reported == errors
 
     def test_mints_read_before_the_search_stops_are_kept(self) -> None:
         """An RPC without old blocks still gives the newer mints, and that is logged."""

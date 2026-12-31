@@ -905,7 +905,13 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             - self._kept_amount(run)
         )
         if run.source_token == NATIVE:
-            left -= self._native_gas(run)
+            # Today's gas, so the leg and its gas together stay within what was shown.
+            try:
+                left -= self._native_gas(run)
+            except _QuoteError as e:
+                raise FundingRunConflictError(
+                    f"Funding run {run.id} can't be retried now: {e}"
+                ) from e
         return BigInt(left if shown is None else min(left, shown))
 
     def _replace_requests(
@@ -998,6 +1004,14 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             balance -= self._received(run)
         reserve = int(DEFAULT_EOA_TOPUPS[destination][NATIVE])
         return gas * self._native_price(destination) + max(0, reserve - balance)
+
+    def _reread_source_amount(self, request: ProviderRequest, token: str) -> int:
+        """Source amount of a request that is in use, which a failed read leaves as it was."""
+        reread = copy.deepcopy(request)  # requirements() marks what it can't read
+        amount = self._source_amount(reread, token)
+        if reread.status == ProviderRequestStatus.QUOTE_FAILED:
+            raise _QuoteError(f"Couldn't read what {request.id} needs.")
+        return amount
 
     def _source_amount(self, request: ProviderRequest, token: str) -> int:
         requirements = self.bridge_manager.provider_for(request).requirements(request)
@@ -1609,20 +1623,28 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         # A leg that already carries from.amount was swept before a retry.
         if leg is None or "amount" in leg.params["from"]:
             return
-        # Funds held before the run only ever pay for the raw quote.
-        surplus = self._received(run) - max(
-            self._raw_required(run),
-            self._source_leg_required(run),  # may differ after a retry
-            int(run.prior_received or 0),
-        )
-        if token == NATIVE:
-            # Leaves the quoted gas once more, in case gas costs more at send time.
-            surplus -= self._native_gas(run)
+        leg_input = self.bridge_manager.provider_for(leg).saved_amount(leg)
+        if leg_input is None:
+            self.logger.warning(f"[FUNDING RUN] {run.id} not swept: no saved quote")
+            return
+        try:
+            # Funds held before the run only ever pay for the raw quote.
+            surplus = self._received(run) - max(
+                self._raw_required(run),
+                self._source_leg_required(run),  # may differ after a retry
+                int(run.prior_received or 0),
+            )
+            if token == NATIVE:
+                # Leaves the gas once more, in case it costs more at send time.
+                surplus -= self._native_gas(run)
+        except _QuoteError as e:
+            self.logger.warning(f"[FUNDING RUN] {run.id} leftover not swept: {e}")
+            return
         if surplus <= 0:
             return
         params = copy.deepcopy(leg.params)
         promised = int(leg.params["to"]["amount"])
-        params["from"]["amount"] = self._leg_input(leg, token) + surplus
+        params["from"]["amount"] = leg_input + surplus
         params["to"]["min_amount"] = promised
         if token == NATIVE:
             # A 1:1 native bridge sends to.amount; Relay ignores it on exact input.
@@ -1649,7 +1671,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         return (
             int(run.usdc_gas_cap or 0)
             + self._kept_amount(run, with_swap_buffer=True)
-            + sum(self._source_amount(r, run.source_token) for r in run.source_requests)
+            + sum(
+                self._reread_source_amount(r, run.source_token)
+                for r in run.source_requests
+            )
         )
 
     def _kept_amount(self, run: FundingRun, with_swap_buffer: bool = False) -> int:
@@ -1673,15 +1698,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         gas = 0
         for request in run.source_requests:
             saved = self.bridge_manager.provider_for(request).saved_amount(request)
-            gas += max(0, self._source_amount(request, NATIVE) - int(saved or 0))
+            gas += self._reread_source_amount(request, NATIVE) - int(saved or 0)
         return gas
-
-    def _leg_input(self, request: ProviderRequest, token: str) -> int:
-        """Source-token amount a request spends, without the gas it pays."""
-        if token != NATIVE:
-            return self._source_amount(request, token)
-        txs = self.bridge_manager.provider_for(request).get_txs(request)
-        return sum(int(tx.get("value", 0)) for _, tx in txs)
 
     def _send_user_op(self, run: FundingRun, requests: t.List[ProviderRequest]) -> None:
         source = Chain(run.source_chain)

@@ -2788,6 +2788,10 @@ class TestCreateSafeAndTransferExcess:
         with (
             patch.object(wallet, "ledger_api", return_value=ledger_api),
             patch("operate.wallet.master.get_assets_balances", side_effect=_balances),
+            patch(
+                "operate.wallet.master.get_owners",
+                return_value=[EOA_ADDR, BACKUP_ADDR],
+            ),
             patch.object(
                 wallet,
                 "transfer",
