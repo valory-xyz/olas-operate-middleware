@@ -3076,6 +3076,21 @@ class TestSweep:
         assert not any("amount" in p["from"] for p in env.bridge.quoted)
         assert _logged(env, "leftover not swept: ")
 
+    def test_no_sweep_if_the_leg_has_no_saved_amount(self, tmp_path: Path) -> None:
+        """What the leg would spend is unknown, so it is sent as quoted."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000)
+        leg = _native_leg(run)
+
+        with patch.object(env.bridge.provider, "saved_amount", return_value=None):
+            env.manager.tick()
+
+        run = env.reload(run)
+        assert _native_leg(run).id == leg.id
+        assert _native_leg(run).execution_data is not None
+        assert "amount" not in _native_leg(run).params["from"]
+        assert _logged(env, f"{run.id} not swept: no saved quote")
+
     @pytest.mark.usefixtures("_buffered")
     def test_retry_of_an_old_native_run_follows_the_current_gas(
         self, tmp_path: Path
