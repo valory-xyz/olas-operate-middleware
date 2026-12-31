@@ -2872,10 +2872,13 @@ class TestSweep:
         assert run.step(STEP_NATIVE).request_ids == [swept.id]
         env.wallet.create_safe_and_transfer_excess.assert_called_once()
 
-    def test_leftover_sweep_is_checked(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("source_token", [BASE_USDC, NATIVE])
+    def test_leftover_sweep_is_checked(self, tmp_path: Path, source_token: str) -> None:
         """The swept leg spends what was received and delivers what was promised."""
         env = Env(tmp_path)
-        run = _overfunded(env, extra=1_000)
+        run = _overfunded(
+            env, extra=1_000, source_token=source_token, amounts={POLYGON_OLAS: 40}
+        )
         promised = _native_leg(run).params["to"]["amount"]
 
         env.manager.tick()
@@ -3077,6 +3080,86 @@ class TestSweep:
         env.manager.tick()
 
         assert _native_leg(env.reload(run)).params["from"]["amount"] == unswept + 600
+
+    def test_retry_keeps_the_limit_from_before_the_sweep(self, tmp_path: Path) -> None:
+        """The leftover doesn't raise what the retried leg may cost."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000)
+        for request in run.source_requests:
+            request.max_from_amount = BigInt(7)
+        run.store()
+        env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
+
+        for _ in range(2):
+            env.manager.tick()
+            run = env.reload(run)
+            assert run.status == FundingRunStatus.FAILED
+            _native_leg(run).max_from_amount = BigInt(10**18)
+            run.store()
+            env.manager.retry(run.id)
+            assert env.bridge.limits[-len(run.source_requests) :] == [7] * len(
+                run.source_requests
+            )
+            run = env.reload(run)
+            for request in run.source_requests:
+                request.max_from_amount = BigInt(7)
+            run.store()
+
+    def test_retry_reads_the_limit_of_a_run_saved_before(self, tmp_path: Path) -> None:
+        """A request saved without a limit is limited by its saved quote."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+
+        with patch.object(env.bridge.provider, "shown_limit", return_value=BigInt(9)):
+            env.manager._reset_requests(  # pylint: disable=protected-access
+                run, run.source_requests
+            )
+
+        assert set(env.bridge.limits[-len(run.source_requests) :]) == {9}
+
+    def test_sweep_leaves_room_for_a_retried_leg_that_costs_more(
+        self, tmp_path: Path
+    ) -> None:
+        """The leftover is what the current requests don't need."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000)
+        carrier = next(
+            r for r in run.source_requests if r.params["to"]["token"] == POLYGON_USDC
+        )
+        carrier.params["to"]["amount"] += 300
+        run.store()
+        leg = _native_leg(run)
+
+        env.manager.tick()
+
+        assert _native_leg(env.reload(run)).params["from"]["amount"] == (
+            leg.params["to"]["amount"] + 700
+        )
+
+    @pytest.mark.usefixtures("_buffered")
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_run_waits_until_a_higher_amount_was_shown(
+        self, tmp_path: Path, stale: bool
+    ) -> None:
+        """More was received than asked for, but the last quote is above the amount shown."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+        shown = _required(run)
+        env.balances[(Chain.BASE, BASE_USDC)] = 10 * shown
+        run.net_targets[POLYGON_OLAS] = BigInt(run.net_targets[POLYGON_OLAS] + shown)
+        if stale:
+            run.quoted_at = 0
+        run.store()
+
+        env.manager.tick()
+
+        run = env.reload(run)
+        assert run.status == FundingRunStatus.AWAITING_DEPOSIT
+        assert _required(run) > shown
+        assert not env.sender.prepare_batch.called
+
+        env.manager.tick()
+        assert env.reload(run).status == FundingRunStatus.PROCESSING
 
     def test_sweep_that_would_deliver_less_is_not_used(self, tmp_path: Path) -> None:
         """The exact-input quote must deliver at least what the quoted leg promised."""
