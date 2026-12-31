@@ -155,6 +155,7 @@ class Provider(ABC):
         - _quote
         - _update_execution_status
         - _get_txs
+        - _saved_amount
         - _get_explorer_link
 
     Those that use an outside reply also extend _check_reply.
@@ -377,14 +378,13 @@ class Provider(ABC):
             or self._is_zero(provider_request)
         ):
             return None
-        try:
-            txs = self._get_txs(provider_request)
-        except RuntimeError as e:
-            self.logger.warning(
-                f"[PROVIDER] No saved quote to limit {provider_request.id}: {e}"
-            )
-            return None
-        return BigInt(self._from_amount(provider_request, txs))
+        saved = self._saved_amount(provider_request)
+        return None if saved is None else BigInt(saved)
+
+    @abstractmethod
+    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends, read without an RPC; None if it has none."""
+        raise NotImplementedError()
 
     @staticmethod
     def _is_zero(provider_request: ProviderRequest) -> bool:

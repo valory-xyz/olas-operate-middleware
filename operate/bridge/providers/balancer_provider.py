@@ -193,6 +193,13 @@ class BalancerProvider(Provider):
         )
         provider_request.status = ProviderRequestStatus.QUOTE_DONE
 
+    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends."""
+        quote_data = provider_request.quote_data
+        if quote_data is None or not quote_data.provider_data:
+            return None
+        return int(quote_data.provider_data["max_amount_in"])
+
     def _check_reply(
         self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
     ) -> None:

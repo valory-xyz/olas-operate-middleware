@@ -172,6 +172,10 @@ class _ConcreteProvider(Provider):
     def _quote(self, provider_request: ProviderRequest) -> None:
         """Stub quote."""
 
+    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the saved quote."""
+        return None
+
     def _get_txs(  # type: ignore[override]
         self,
         provider_request: ProviderRequest,

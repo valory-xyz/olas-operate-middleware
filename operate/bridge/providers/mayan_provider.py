@@ -478,6 +478,13 @@ class MayanProvider(Provider):
             f"Mayan rejected route: {body.get('msg') or code} (code={code})"
         )
 
+    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends."""
+        quote_data = provider_request.quote_data
+        if quote_data is None or not quote_data.provider_data:
+            return None
+        return int(quote_data.provider_data.get("amount_in_final") or 0) or None
+
     def _check_reply(
         self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
     ) -> None:
@@ -489,19 +496,20 @@ class MayanProvider(Provider):
         decimals = get_asset_decimals(Chain(to["chain"]), to["token"])
         require(
             same_address(response["toToken"]["contract"], to["token"]),
-            "it delivers another token",
+            f"it delivers another token: {response['toToken']['contract']}",
         )
         require(
             int(response["toToken"]["decimals"]) == decimals,
-            f"the token has {decimals} decimals",
+            f"the token has {decimals} decimals, not {response['toToken']['decimals']}",
         )
         require(
             int(response["minAmountOutBaseUnits"]) >= to["amount"],
-            "it delivers less than requested",
+            f"it delivers less than requested: {response['minAmountOutBaseUnits']}",
         )
         # The user is shown an amount of the `from` token, with no fee on top.
-        require(float(response.get("bridgeFee") or 0) == 0, "it adds a bridge fee")
-        require(float(response.get("referrerBps") or 0) == 0, "it adds a referrer fee")
+        for fee, name in (("bridgeFee", "bridge fee"), ("referrerBps", "referrer fee")):
+            charged = float(response.get(fee) or 0)
+            require(charged == 0, f"it adds a {name}: {charged}")
 
     def _get_txs(  # pylint: disable=too-many-locals,too-many-statements
         self, provider_request: ProviderRequest, *args: t.Any, **kwargs: t.Any

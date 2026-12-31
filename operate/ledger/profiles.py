@@ -422,6 +422,9 @@ RELAY_CONTRACTS: t.Dict[Chain, RelayContracts] = {
     for chain in SERVICE_MANAGERS
 }
 
+#: Chains whose native coin Relay swaps before it bridges it.
+RELAY_SWAP_FIRST_CHAINS: t.FrozenSet[Chain] = frozenset({Chain.GNOSIS, Chain.POLYGON})
+
 
 # ERC20 token addresses
 OLAS: t.Dict[Chain, str] = {

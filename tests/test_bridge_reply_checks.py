@@ -49,7 +49,7 @@ from operate.bridge.providers.provider import (
 from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
-from operate.ledger.profiles import OLAS, RELAY_CONTRACTS, SERVICE_MANAGERS
+from operate.ledger.profiles import OLAS, RELAY_CONTRACTS, SERVICE_MANAGERS, USDC
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 
@@ -61,12 +61,20 @@ PROVIDERS = "operate.bridge.providers"
 QUOTES: t.Dict[str, t.Dict[str, Reply]] = json.loads(
     (Path(__file__).parent / "relay_quotes.json").read_text(encoding="utf-8")
 )
+#: Mayan's replies, recorded and cut in the same way.
+MAYAN_QUOTES: t.Dict[str, t.Dict[str, Reply]] = json.loads(
+    (Path(__file__).parent / "mayan_quotes.json").read_text(encoding="utf-8")
+)
 OTHER = "0x" + "9" * 40
 EOA = "0x" + "a" * 40
 SAFE = "0x" + "b" * 40
 BRIDGES = [name for name in QUOTES if name.startswith("bridge")]
 DEPOSITS = [name for name in BRIDGES if name != "bridge_swap_first"]
 SWAPS = [name for name in QUOTES if name.startswith("swap")]
+
+
+def _decimals(chain: Chain, token: str) -> int:
+    return 6 if token == USDC[chain] else 18
 
 
 @pytest.fixture(autouse=True)
@@ -78,11 +86,15 @@ def _rpcs() -> t.Iterator[None]:
     contract.functions.queryBatchSwap.return_value.call.return_value = [4_000, -100]
     ledger_api = MagicMock()
     ledger_api.api.to_checksum_address = Web3.to_checksum_address
-    ledger_api.api.eth.contract.return_value = contract
+    ledger_api.api.eth.contract.side_effect = lambda address, abi: (
+        contract
+        if address == BALANCER_VAULT
+        else Web3().eth.contract(address=address, abi=abi)
+    )
     ledger_api.api.eth.get_transaction_count.return_value = 0
     with (
         patch(f"{PROVIDERS}.provider.get_default_ledger_api", return_value=ledger_api),
-        patch(f"{PROVIDERS}.mayan_provider.get_asset_decimals", return_value=18),
+        patch(f"{PROVIDERS}.mayan_provider.get_asset_decimals", _decimals),
         patch(f"{PROVIDERS}.mayan_provider.update_tx_with_gas_pricing"),
         patch(f"{PROVIDERS}.mayan_provider.update_tx_with_gas_estimate"),
         patch(f"{PROVIDERS}.relay_provider.update_tx_with_gas_pricing"),
@@ -186,6 +198,24 @@ def _with_order(change: t.Callable[[t.Dict[str, t.Any]], t.Any]) -> Edit:
     return _edit
 
 
+def _pay(target: str, approve: bool = False) -> Edit:
+    """Pay `target`, and approve it too if asked."""
+
+    def _edit(response: Reply) -> None:
+        _payment(response)["to"] = target
+        if approve:
+            approval = response["steps"][0]["items"][0]["data"]
+            approval["data"] = (
+                approval["data"][:34] + target[2:] + approval["data"][74:]
+            )
+
+    return _edit
+
+
+#: Relay's v3.2 router and v3 approval proxy.
+_ROUTER = Web3.to_checksum_address("0x0729e2a4716d9f7dd17858d5d504426d228697f7")
+_OTHER_PROXY = Web3.to_checksum_address("0xccc88a9d1b4ed6b0eaba998850414b24f1c315be")
+
 # Relay
 
 
@@ -227,6 +257,36 @@ def test_relay_accepts_reply_without_approval(
     assert request.max_from_amount == _spent(name)
 
 
+def test_relay_swap_without_approval_gets_one(manager: BridgeManager) -> None:
+    """Pearl approves exactly the stated input, so the swap can't take more."""
+    request = _relay_quote(manager, "swap_token", lambda r: r["steps"].pop(0))
+
+    (_, approval), (_, payment) = _relay(manager).get_txs(request)
+
+    recorded = QUOTES["swap_token"]["response"]["steps"][0]["items"][0]["data"]
+    assert approval["to"] == QUOTES["swap_token"]["params"]["from"]["token"]
+    assert approval["data"] == recorded["data"].lower()
+    assert approval["from"] == payment["from"]
+    assert approval["value"] == 0
+    assert approval["gas"] > 21_000
+    assert approval["nonce"] == payment["nonce"]
+
+
+@pytest.mark.parametrize("stated", [None, "0"])
+def test_relay_refuses_a_swap_without_a_stated_input(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture, stated: t.Optional[str]
+) -> None:
+    """Without an approval and a stated input, nothing limits the swap."""
+
+    def _edit(response: Reply) -> None:
+        response["steps"].pop(0)
+        response["details"]["currencyIn"]["amount"] = stated
+
+    _assert_refused(
+        _relay_quote(manager, "swap_token", _edit), caplog, "spends is unknown"
+    )
+
+
 @pytest.mark.parametrize(
     ("name", "edit", "reason"),
     [
@@ -251,8 +311,26 @@ def test_relay_accepts_reply_without_approval(
                 data="0x095ea7b3"
                 + encode(["address", "uint256"], [OTHER, _spent("bridge_token")]).hex()
             ),
-            "not a known approval",
+            "not an approval of 329022 to",
         ),
+        (
+            "swap_token",
+            _pay(_ROUTER),
+            f"not an approval of 1645135 to {_ROUTER}",
+        ),
+        (
+            "swap_token",
+            _pay(_ROUTER, approve=True),
+            f"{_ROUTER} can't take the token",
+        ),
+        (
+            "swap_token",
+            _pay(_OTHER_PROXY),
+            f"not an approval of 1645135 to {_OTHER_PROXY}",
+        ),
+        ("bridge_native", _pay(_ROUTER), "unknown target"),
+        ("bridge_token", _pay(_ROUTER), "unknown target"),
+        ("bridge_token", _pay(_OTHER_PROXY, approve=True), "unknown target"),
         (
             "bridge_token",
             lambda r: r["steps"][0]["items"][0]["data"].update(to=OTHER),
@@ -285,6 +363,14 @@ def test_relay_refuses_user_safe_as_target(
     _assert_refused(request, caplog, "unknown target")
 
 
+def test_relay_approves_only_contracts_that_take_tokens() -> None:
+    """The routers are paid, but take no approved tokens."""
+    for contracts in RELAY_CONTRACTS.values():
+        assert _ROUTER.lower() in contracts.swap_contracts
+        assert _ROUTER.lower() not in contracts.spenders
+        assert len(contracts.swap_contracts & contracts.spenders) == 2
+
+
 def _add_step(position: int) -> Edit:
     return lambda r: r["steps"].insert(position, copy.deepcopy(r["steps"][position]))
 
@@ -301,7 +387,7 @@ def _add_step(position: int) -> Edit:
                 data="0xa9059cbb"
                 + encode(["address", "uint256"], [OTHER, _spent("bridge_token")]).hex()
             ),
-            "not a known approval",
+            "not an approval of",
         ),
         (
             "bridge_token",
@@ -416,6 +502,37 @@ def _refund_on_source_to(recipient: str) -> Edit:
     )
 
 
+def test_relay_refuses_refund_to_recipient_on_a_third_chain(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The recipient's address isn't known to be the user's on another chain."""
+    request = _relay_quote(
+        manager,
+        "bridge_token",
+        _with_order(lambda o: o["inputs"][0]["refunds"][0].update(chainId="mode")),
+    )
+
+    _assert_refused(request, caplog, "refunds another address")
+
+
+def test_relay_accepts_refund_to_recipient_on_its_own_chain(
+    manager: BridgeManager,
+) -> None:
+    """A same-chain swap may refund the Safe that it delivers to."""
+    params = copy.deepcopy(QUOTES["swap_with_order"]["params"])
+    params["to"]["address"] = SAFE
+
+    def _change(order: t.Dict[str, t.Any]) -> None:
+        order["output"]["payments"][0]["recipient"] = SAFE
+        order["inputs"][0]["refunds"][0]["recipient"] = SAFE
+
+    request = _relay(manager).create_request(params)
+    with _reply(_response("swap_with_order", _with_order(_change))):
+        _relay(manager).quote(request)
+
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+
+
 def test_relay_refuses_refund_to_recipient_on_source_chain(
     manager: BridgeManager, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -509,6 +626,7 @@ def test_relay_refuses_unreadable_order(
             lambda r: r["details"]["currencyOut"].update(minimumAmount="1"),
             "delivers less than requested",
         ),
+        (lambda r: r["details"]["currencyOut"].pop("minimumAmount"), "unreadable"),
         (lambda r: r.update(details={"timeEstimate": 1}), "unreadable"),
     ],
 )
@@ -535,63 +653,37 @@ def test_relay_lists_every_supported_chain() -> None:
 # Mayan
 
 
-def _mayan_response(**changes: t.Any) -> Reply:
-    response = {
-        "type": "SWIFT",
-        "effectiveAmountIn": 1_000.0,
-        "effectiveAmountIn64": "1000",
-        "expectedAmountOut": 1_100.0,
-        "minAmountOutBaseUnits": "1050",
-        "etaSeconds": 60,
-        "bridgeFee": 0,
-        "gasDrop": 0,
-        "cancelRelayerFee64": "100",
-        "submitRelayerFee64": "50",
-        "deadline64": "9999999999",
-        "referrerBps": 0,
-        "swiftAuctionMode": 1,
-        "swiftMayanContract": "0x" + "1" * 40,
-        "swiftInputContract": ZERO_ADDRESS,
-        "toToken": {"contract": ZERO_ADDRESS, "decimals": 18},
-        "fromToken": {"contract": ZERO_ADDRESS},
-    }
-    response.update(changes)
-    return response
+def _mayan_response(name: str = "bridge_native", **changes: t.Any) -> Reply:
+    return {**copy.deepcopy(MAYAN_QUOTES[name]["response"]), **changes}
 
 
-def _route(from_chain: str = "ethereum", to_chain: str = "polygon") -> t.Dict:
-    return {
-        "from": {"chain": from_chain, "address": EOA, "token": ZERO_ADDRESS},
-        "to": {
-            "chain": to_chain,
-            "address": SAFE,
-            "token": ZERO_ADDRESS,
-            "amount": 1_000,
-        },
-    }
-
-
-def _mayan_reply(manager: BridgeManager, **changes: t.Any) -> t.Any:
+def _mayan_reply(
+    manager: BridgeManager, name: str = "bridge_native", **changes: t.Any
+) -> t.Any:
     mayan = manager._providers[MAYAN_PROVIDER_ID]  # pylint: disable=protected-access
     return patch.object(
-        mayan, "_call_quote_api", return_value=_mayan_response(**changes)
+        mayan, "_call_quote_api", return_value=_mayan_response(name, **changes)
     )
 
 
 def _mayan_quote(
-    manager: BridgeManager, limit: t.Optional[int] = None, **changes: t.Any
+    manager: BridgeManager,
+    limit: t.Optional[int] = None,
+    name: str = "bridge_native",
+    **changes: t.Any,
 ) -> ProviderRequest:
     mayan = manager._providers[MAYAN_PROVIDER_ID]  # pylint: disable=protected-access
-    request = mayan.create_request(_route())
+    request = mayan.create_request(MAYAN_QUOTES[name]["params"])
     request.max_from_amount = None if limit is None else BigInt(limit)
-    with _mayan_reply(manager, **changes):
+    with _mayan_reply(manager, name, **changes):
         mayan.quote(request)
     return request
 
 
-def test_mayan_accepts_matching_reply(manager: BridgeManager) -> None:
+@pytest.mark.parametrize("name", list(MAYAN_QUOTES))
+def test_mayan_accepts_matching_reply(manager: BridgeManager, name: str) -> None:
     """A matching reply is accepted, and its input is the limit."""
-    request = _mayan_quote(manager)
+    request = _mayan_quote(manager, name=name)
 
     assert request.status == ProviderRequestStatus.QUOTE_DONE
     assert request.quote_data is not None
@@ -602,86 +694,84 @@ def test_mayan_accepts_matching_reply(manager: BridgeManager) -> None:
 
 
 @pytest.mark.parametrize(
-    "to_token",
-    [{"contract": OTHER, "decimals": 18}, {"contract": ZERO_ADDRESS, "decimals": 6}],
+    ("to_token", "reason"),
+    [
+        ({"contract": OTHER, "decimals": 18}, "delivers another token"),
+        ({"contract": ZERO_ADDRESS, "decimals": 6}, "has 18 decimals, not 6"),
+    ],
 )
 def test_mayan_refuses_other_output_token(
-    manager: BridgeManager, caplog: pytest.LogCaptureFixture, to_token: t.Dict
+    manager: BridgeManager,
+    caplog: pytest.LogCaptureFixture,
+    to_token: t.Dict,
+    reason: str,
 ) -> None:
     """The reply names the requested token, with its decimals."""
-    _assert_refused(_mayan_quote(manager, toToken=to_token), caplog, "Refused")
+    _assert_refused(_mayan_quote(manager, toToken=to_token), caplog, reason)
 
 
 def test_mayan_accepts_the_requested_amount_as_minimum(manager: BridgeManager) -> None:
     """A reply that delivers exactly the requested amount is accepted."""
-    request = _mayan_quote(manager, minAmountOutBaseUnits="1000")
+    amount = MAYAN_QUOTES["bridge_native"]["params"]["to"]["amount"]
+    request = _mayan_quote(manager, minAmountOutBaseUnits=str(amount))
 
     assert request.status == ProviderRequestStatus.QUOTE_DONE
 
 
 def _mayan_order(
-    manager: BridgeManager, params: t.Dict, **changes: t.Any
+    manager: BridgeManager, name: str, amount: int
 ) -> t.Tuple[t.Dict[str, t.Any], t.Dict[str, t.Any]]:
     """Arguments of the payment, and of the call to Mayan's own contract inside it."""
     mayan = t.cast(
         MayanProvider,
         manager._providers[MAYAN_PROVIDER_ID],  # pylint: disable=protected-access
     )
+    params = copy.deepcopy(MAYAN_QUOTES[name]["params"])
+    params["to"]["amount"] = amount
     request = mayan.create_request(params)
-    with _mayan_reply(manager, **changes):
+    with _mayan_reply(manager, name):
         mayan.quote(request)
     assert request.status == ProviderRequestStatus.QUOTE_DONE
     # pylint: disable=protected-access
     _, payment = mayan._forwarder_contract.decode_function_input(
         mayan.get_txs(request)[-1][1]["data"]
     )
-    inner = (
-        mayan._mono_chain_contract
-        if changes.get("type") == "MONO_CHAIN"
-        else mayan._swift_contract
-    )
+    inner = mayan._mono_chain_contract if name == "swap" else mayan._swift_contract
     _, order = inner.decode_function_input(payment["protocolData"])
     return payment, order
 
 
+@pytest.mark.parametrize(
+    ("name", "amount", "minimum"),
+    [
+        # Mayan counts at most 8 decimals; the rest is rounded up.
+        ("bridge_native", 5 * 10**12 + 1, 501),
+        ("bridge_token", 1_000_000, 1_000_000),
+    ],
+)
 def test_mayan_order_carries_the_requested_token_and_minimum(
-    manager: BridgeManager,
+    manager: BridgeManager, name: str, amount: int, minimum: int
 ) -> None:
-    """A bridge order asks for the request's token and amount, rounded up to 8 decimals."""
-    params = _route()
-    params["to"].update(token=OTHER, amount=5 * 10**12 + 1)
+    """A bridge order asks for the request's token and amount."""
+    token = MAYAN_QUOTES[name]["params"]["to"]["token"]
 
-    _, order = _mayan_order(
-        manager,
-        params,
-        toToken={"contract": OTHER, "decimals": 18},
-        minAmountOutBaseUnits=str(9 * 10**12),
-    )
+    _, order = _mayan_order(manager, name, amount)
 
     values = list(order["params"].values())
-    assert bytes.fromhex(OTHER[2:]).rjust(32, b"\0") in values
-    assert 501 in values
+    assert bytes.fromhex(token[2:]).rjust(32, b"\0") in values
+    assert minimum in values
 
 
 def test_mayan_swap_carries_the_requested_token_and_minimum(
     manager: BridgeManager,
 ) -> None:
     """A same-chain swap delivers the request's token and at least its amount."""
-    params = _route("polygon", "polygon")
-    params["to"].update(token=OTHER)
+    token = MAYAN_QUOTES["swap"]["params"]["to"]["token"]
 
-    payment, order = _mayan_order(
-        manager,
-        params,
-        type="MONO_CHAIN",
-        toToken={"contract": OTHER, "decimals": 18},
-        monoChainMayanContract="0x" + "1" * 40,
-        evmSwapRouterAddress="0x" + "2" * 40,
-        evmSwapRouterCalldata="0xdead",
-    )
+    payment, order = _mayan_order(manager, "swap", 1_000)
 
-    assert [v for k, v in payment.items() if "iddle" in k] == [OTHER, 1_000]
-    assert OTHER in order.values()
+    assert [v for k, v in payment.items() if "iddle" in k] == [token, 1_000]
+    assert token in order.values()
     assert 1_000 in order.values()
 
 
@@ -726,8 +816,11 @@ def test_mayan_refuses_fee_above_quote(
 def _balancer_quote(
     manager: BridgeManager, limit: t.Optional[int] = None
 ) -> ProviderRequest:
-    params = _route("gnosis", "gnosis")
-    params["to"].update(token=OLAS[Chain.GNOSIS], amount=100)
+    chain, token = Chain.GNOSIS, OLAS[Chain.GNOSIS]
+    params = {
+        "from": {"chain": chain.value, "address": EOA, "token": ZERO_ADDRESS},
+        "to": {"chain": chain.value, "address": SAFE, "token": token, "amount": 100},
+    }
     balancer = manager._providers[  # pylint: disable=protected-access
         BALANCER_PROVIDER_ID
     ]
@@ -842,11 +935,40 @@ def test_expired_bundle_stays_within_the_amount_shown(manager: BridgeManager) ->
     settler.assert_not_called()
 
 
+def test_expired_bundle_sends_nothing_the_user_has_not_seen(
+    manager: BridgeManager,
+) -> None:
+    """A request without an amount shown stays failed on execution."""
+    params = QUOTES["bridge_native"]["params"]
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    with _reply(_response("bridge_native", lambda r: r.pop("protocol"))):
+        bundle_id = _requirements(manager, params)["id"]
+    bundle = manager.data.last_requested_bundle
+    assert bundle is not None
+    bundle.timestamp = 0
+
+    with (
+        _reply(_response("bridge_native")),
+        _no_balances(manager),
+        patch(f"{PROVIDERS}.provider.TxSettler") as settler,
+    ):
+        manager.execute_bundle(bundle_id)
+        (request,) = bundle.provider_requests
+        assert request.status == ProviderRequestStatus.EXECUTION_FAILED
+        settler.assert_not_called()
+
+        _requirements(manager, params)
+    assert manager.data.last_requested_bundle is not None
+    (request,) = manager.data.last_requested_bundle.provider_requests
+    assert request.max_from_amount == _spent("bridge_native")
+
+
 def test_next_provider_may_cost_more_if_the_user_sees_it(
     manager: BridgeManager,
 ) -> None:
     """A refreshed quote of the next bridge service is shown, whatever it costs."""
-    params = _route()
+    params = MAYAN_QUOTES["bridge_native"]["params"]
     wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
     wallet.address = EOA
     refused = _response("bridge_native", lambda r: _payment(r).update(to=OTHER))
@@ -871,18 +993,18 @@ def test_next_provider_may_cost_more_if_the_user_sees_it(
 
 def test_refused_quote_uses_next_provider(manager: BridgeManager) -> None:
     """Mayan takes over a route whose Relay quote was refused, within the limit."""
-    params = _route()
+    params = MAYAN_QUOTES["bridge_native"]["params"]
     response = _response("bridge_native", lambda r: _payment(r).update(to=OTHER))
 
     with _reply(response), _mayan_reply(manager):
-        request = _quote_params(manager, params, limit=10**6)
+        request = _quote_params(manager, params, limit=10**16)
 
     assert request.provider_id == MAYAN_PROVIDER_ID
     assert request.status == ProviderRequestStatus.QUOTE_DONE
-    assert request.max_from_amount == 10**6
+    assert request.max_from_amount == 10**16
 
     with _reply(response), _mayan_reply(manager):
-        request = _quote_params(manager, params, limit=900)
+        request = _quote_params(manager, params, limit=10**15)
     assert request.status == ProviderRequestStatus.QUOTE_FAILED
 
 
@@ -979,14 +1101,71 @@ def test_exact_input_delivers_what_was_promised(
     assert (request.status == ProviderRequestStatus.QUOTE_DONE) is accepted
 
 
+@pytest.mark.parametrize("minimum", [0, -1])
+def test_exact_input_needs_a_positive_minimum(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture, minimum: int
+) -> None:
+    """A request can't ask for nothing."""
+    params = copy.deepcopy(QUOTES["bridge_native"]["params"])
+    params["to"]["min_amount"] = minimum
+    params["from"]["amount"] = _spent("bridge_native")
+    request = _relay(manager).create_request(params)
+
+    with _reply(_response("bridge_native")):
+        _relay(manager).quote(request)
+
+    _assert_refused(request, caplog, f"minimum is {minimum}")
+
+
+def test_minimum_needs_an_exact_input(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without an exact input, the requested amount is the minimum."""
+    params = copy.deepcopy(QUOTES["bridge_native"]["params"])
+    params["to"]["min_amount"] = 1
+    params["to"]["amount"] += 1
+    request = _relay(manager).create_request(params)
+
+    with _reply(_response("bridge_native")):
+        _relay(manager).quote(request)
+
+    _assert_refused(request, caplog, "delivers less than requested")
+
+
+def _saved_quotes(manager: BridgeManager) -> t.List[ProviderRequest]:
+    """An accepted quote of each kind."""
+    return [
+        *(_relay_quote(manager, name) for name in QUOTES),
+        _relay_quote(manager, "bridge_token", lambda r: r["steps"].pop(0)),
+        _relay_quote(manager, "swap_token", lambda r: r["steps"].pop(0)),
+        *(_mayan_quote(manager, name=name) for name in MAYAN_QUOTES),
+        _balancer_quote(manager),
+    ]
+
+
+def test_saved_quote_limits_without_an_rpc(manager: BridgeManager) -> None:
+    """The limit of a saved quote doesn't depend on an RPC."""
+    for request in _saved_quotes(manager):
+        limit, request.max_from_amount = request.max_from_amount, None
+        provider = manager.provider_for(request)
+        with (
+            patch.object(provider, "_get_txs", side_effect=RuntimeError("rpc down")),
+            patch(f"{PROVIDERS}.provider.get_default_ledger_api", side_effect=OSError),
+        ):
+            assert provider.shown_limit(request) == limit
+
+
 def test_no_limit_without_a_usable_quote(manager: BridgeManager) -> None:
     """A request that was never quoted, or whose quote is unusable, has no limit."""
+    for request in _saved_quotes(manager):
+        request.max_from_amount = None
+        assert request.quote_data is not None
+        request.quote_data.provider_data = None
+        assert manager.provider_for(request).shown_limit(request) is None
+
     relay = _relay(manager)
     request = _relay_quote(manager, "bridge_native")
     request.max_from_amount = None
-
-    with patch.object(relay, "_get_txs", side_effect=RuntimeError("no fee data")):
-        assert relay.shown_limit(request) is None
     request.status = ProviderRequestStatus.QUOTE_FAILED
     assert relay.shown_limit(request) is None
     request.quote_data = None

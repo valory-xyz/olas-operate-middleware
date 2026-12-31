@@ -29,6 +29,7 @@ from urllib.parse import urlencode
 
 import requests
 from eth_abi import encode
+from web3 import Web3
 
 from operate.bridge.providers.provider import (
     DEFAULT_MAX_QUOTE_RETRIES,
@@ -44,7 +45,7 @@ from operate.bridge.providers.provider import (
 from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
-from operate.ledger.profiles import RELAY_CONTRACTS, RelayContracts
+from operate.ledger.profiles import RELAY_CONTRACTS, RELAY_SWAP_FIRST_CHAINS
 from operate.operate_types import Chain
 
 GAS_ESTIMATE_FALLBACK_ADDRESS = "0x000000000000000000000000000000000000dEaD"
@@ -171,6 +172,10 @@ def _chain_name(chain: Chain) -> str:
 
 def _calldata(selector: str, types: t.List[str], values: t.List[t.Any]) -> str:
     return selector + encode(types, values).hex()
+
+
+def _approval_data(spender: str, amount: int) -> str:
+    return _calldata(ERC20_APPROVE_SELECTOR, ["address", "uint256"], [spender, amount])
 
 
 class RelayProvider(Provider):
@@ -352,7 +357,7 @@ class RelayProvider(Provider):
     def _response(provider_request: ProviderRequest) -> t.Dict:
         """The reply stored with the quote."""
         quote_data = t.cast(QuoteData, provider_request.quote_data)
-        return t.cast(t.Dict, quote_data.provider_data)["response"] or {}
+        return t.cast(t.Dict, quote_data.provider_data).get("response") or {}
 
     @staticmethod
     def _order(response: t.Dict) -> t.Optional[t.Dict]:
@@ -367,17 +372,23 @@ class RelayProvider(Provider):
         spent = super()._from_amount(provider_request, txs)
         if spent or not txs or provider_request.params["from"]["token"] == ZERO_ADDRESS:
             return spent
-        # Relay leaves out the approval while an earlier one covers the payment.
-        response = self._response(provider_request)
-        order = self._order(response)
+        # Relay leaves out the approval while an earlier one covers the deposit.
+        order = self._order(self._response(provider_request))
         chain = Chain(provider_request.params["from"]["chain"])
         _, payment = txs[-1]
         if order is not None and same_address(
             payment["to"], RELAY_CONTRACTS[chain].depository
         ):
             return int(order["inputs"][0]["payment"]["amount"])
-        details = response.get("details") or {}
-        return int((details.get("currencyIn") or {}).get("amount", 0))
+        return 0
+
+    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends."""
+        quote_data = provider_request.quote_data
+        if quote_data is None or not (quote_data.provider_data or {}).get("response"):
+            return None
+        txs = self._reply_txs(provider_request)
+        return self._from_amount(provider_request, txs) or None
 
     def _check_reply(
         self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
@@ -392,14 +403,23 @@ class RelayProvider(Provider):
 
         *approvals, payment = self._sent_by_user(from_, txs)
         require(len(approvals) <= (0 if is_native else 1), "unexpected transaction")
-        for approval in approvals:
-            self._check_approval(approval, from_["token"], amount, contracts)
 
-        # A bridge of a token that Relay can't take as it is swaps it first.
         is_deposit = is_bridge and same_address(payment["to"], contracts.depository)
+        may_swap = not is_bridge or (
+            is_native and Chain(from_["chain"]) in RELAY_SWAP_FIRST_CHAINS
+        )
         require(
-            is_deposit or payment["to"].lower() in contracts.swap_contracts,
+            is_deposit
+            or (may_swap and payment["to"].lower() in contracts.swap_contracts),
             f"unknown target {payment['to']}",
+        )
+        for approval in approvals:
+            self._check_approval(approval, from_["token"], amount, payment["to"])
+        # Only an approval, or a deposit's own data, limits what a payment takes.
+        require(amount > 0, "the amount it spends is unknown")
+        require(
+            is_native or is_deposit or payment["to"].lower() in contracts.spenders,
+            f"{payment['to']} can't take the token",
         )
         require(
             payment["value"] == (amount if is_native else 0),
@@ -432,7 +452,10 @@ class RelayProvider(Provider):
                 int(tx["chainId"]) == Chain(from_["chain"]).id,
                 f"it is for chain {tx['chainId']}",
             )
-            require(same_address(tx["from"], from_["address"]), "it has another sender")
+            require(
+                same_address(tx["from"], from_["address"]),
+                f"it has another sender: {tx['from']}",
+            )
         return [tx for _, tx in txs]
 
     @staticmethod
@@ -443,9 +466,12 @@ class RelayProvider(Provider):
         order_input = order["inputs"][0]["payment"]
         require(
             same_address(order_input["currency"], from_["token"]),
-            "the order takes another token",
+            f"the order takes another token: {order_input['currency']}",
         )
-        require(int(order_input["amount"]) == amount, "the order takes another amount")
+        require(
+            int(order_input["amount"]) == amount,
+            f"the order takes another amount: {order_input['amount']}, not {amount}",
+        )
         order_id = bytes.fromhex(relay_order_id(order)[2:])
         if from_["token"] == ZERO_ADDRESS:
             deposit = _calldata(
@@ -466,61 +492,71 @@ class RelayProvider(Provider):
 
     @staticmethod
     def _check_approval(
-        approval: t.Dict, token: str, amount: int, contracts: RelayContracts
+        approval: t.Dict, token: str, amount: int, spender: str
     ) -> None:
-        """Refuse anything but an approval of `amount` of the token to a known spender."""
-        allowed = {
-            _calldata(ERC20_APPROVE_SELECTOR, ["address", "uint256"], [spender, amount])
-            for spender in contracts.spenders
-        }
-        require(same_address(approval["to"], token), "it approves another token")
-        require(approval["value"] == 0, "the approval sends native")
-        require(approval["data"].lower() in allowed, "it is not a known approval")
+        """Refuse anything but an approval of `amount` of the token to `spender`."""
+        require(
+            same_address(approval["to"], token),
+            f"it approves another token: {approval['to']}",
+        )
+        require(
+            approval["value"] == 0, f"the approval sends native: {approval['value']}"
+        )
+        require(
+            approval["data"].lower() == _approval_data(spender, amount),
+            f"it is not an approval of {amount} to {spender}",
+        )
 
     @staticmethod
     def _min_amount(provider_request: ProviderRequest) -> int:
         """Least amount of the `to` token that must arrive."""
         to = provider_request.params["to"]
-        return int(to.get("min_amount", to["amount"]))
+        if provider_request.params["from"].get("amount") is None:
+            return int(to["amount"])
+        min_amount = int(to.get("min_amount", to["amount"]))
+        require(min_amount > 0, f"the request's minimum is {min_amount}")
+        return min_amount
 
     def _check_order(self, provider_request: ProviderRequest, order: t.Dict) -> None:
         """Refuse an order whose chains, output or refunds differ from the request."""
         from_ = provider_request.params["from"]
         to = provider_request.params["to"]
         from_chain = _chain_name(Chain(from_["chain"]))
+        to_chain = _chain_name(Chain(to["chain"]))
 
         (order_input,) = order["inputs"]
         require(
             order_input["payment"]["chainId"] == from_chain,
-            "the order takes from another chain",
+            f"the order takes from another chain: {order_input['payment']['chainId']}",
         )
         require(bool(order_input["refunds"]), "the order has no refund address")
         for refund in order_input["refunds"]:
             wallets = {from_["address"].lower()}
-            if refund["chainId"] != from_chain:
+            if refund["chainId"] == to_chain:
                 wallets.add(to["address"].lower())
             require(
                 refund["recipient"].lower() in wallets,
-                "the order refunds another address",
+                f"the order refunds another address: {refund['recipient']} "
+                f"on {refund['chainId']}",
             )
 
         output = order["output"]
         (delivery,) = output["payments"]
         require(
-            output["chainId"] == _chain_name(Chain(to["chain"])),
-            "the order delivers to another chain",
+            output["chainId"] == to_chain,
+            f"the order delivers to another chain: {output['chainId']}",
         )
         require(
             same_address(delivery["recipient"], to["address"]),
-            "the order delivers to another address",
+            f"the order delivers to another address: {delivery['recipient']}",
         )
         require(
             same_address(delivery["currency"], to["token"]),
-            "the order delivers another token",
+            f"the order delivers another token: {delivery['currency']}",
         )
         require(
             int(delivery["minimumAmount"]) >= self._min_amount(provider_request),
-            "the order delivers less than requested",
+            f"the order delivers less than requested: {delivery['minimumAmount']}",
         )
 
     def _check_swap_details(
@@ -534,19 +570,22 @@ class RelayProvider(Provider):
             require(
                 same_address(currency["address"], wanted["token"])
                 and int(currency["chainId"]) == Chain(wanted["chain"]).id,
-                f"the {side} is another token",
+                f"the {side} is another token: {currency['address']} "
+                f"on chain {currency['chainId']}",
             )
         require(
             same_address(details["recipient"], to["address"]),
-            "the swap delivers to another address",
+            f"the swap delivers to another address: {details['recipient']}",
         )
         require(
             int(details["currencyIn"]["amount"]) == amount,
-            "the swap takes another amount",
+            f"the swap takes another amount: {details['currencyIn']['amount']}",
         )
         require(
-            self.min_output(provider_request) >= self._min_amount(provider_request),
-            "the swap delivers less than requested",
+            int(details["currencyOut"]["minimumAmount"])
+            >= self._min_amount(provider_request),
+            "the swap delivers less than requested: "
+            f"{details['currencyOut']['minimumAmount']}",
         )
 
     def _get_txs(
@@ -569,31 +608,61 @@ class RelayProvider(Provider):
                 f"Cannot get transaction builders {provider_request.id}: provider data not present."
             )
 
-        txs: t.List[t.Tuple[str, t.Dict]] = []
-
-        response = provider_data.get("response")
-        if not response:
-            return txs
-
-        steps = response.get("steps", [])
+        txs = self._reply_txs(provider_request)
         from_ledger_api = self._from_ledger_api(provider_request)
+        for _, tx in txs:
+            tx["nonce"] = from_ledger_api.api.eth.get_transaction_count(tx["from"])
+            update_tx_with_gas_pricing(tx, from_ledger_api)
+            update_tx_with_gas_estimate(
+                tx, from_ledger_api, BRIDGE_GAS_ESTIMATE_MULTIPLIER
+            )
+        return txs
 
-        for step in steps:
+    def _reply_txs(
+        self, provider_request: ProviderRequest
+    ) -> t.List[t.Tuple[str, t.Dict]]:
+        """Transactions of the stored reply, without what an RPC adds."""
+        txs: t.List[t.Tuple[str, t.Dict]] = []
+        for step in self._response(provider_request).get("steps", []):
             for i, item in enumerate(step["items"]):
                 tx = item["data"].copy()
-                tx["to"] = from_ledger_api.api.to_checksum_address(tx["to"])
+                tx["to"] = Web3.to_checksum_address(tx["to"])
                 tx["value"] = int(tx.get("value", 0))
                 tx["gas"] = int(tx.get("gas", 1))
                 tx["maxFeePerGas"] = int(tx.get("maxFeePerGas", 0))
                 tx["maxPriorityFeePerGas"] = int(tx.get("maxPriorityFeePerGas", 0))
-                tx["nonce"] = from_ledger_api.api.eth.get_transaction_count(tx["from"])
-                update_tx_with_gas_pricing(tx, from_ledger_api)
-                update_tx_with_gas_estimate(
-                    tx, from_ledger_api, BRIDGE_GAS_ESTIMATE_MULTIPLIER
-                )
                 txs.append((f"{step['id']}-{i}", tx))
 
-        return txs
+        approval = self._missing_approval(provider_request, txs)
+        return txs if approval is None else [("approve-0", approval), *txs]
+
+    def _missing_approval(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> t.Optional[t.Dict]:
+        """Approval of the stated input, which limits a swap whose reply has none.
+
+        Relay leaves the approval out while an earlier one covers the payment.
+        """
+        from_ = provider_request.params["from"]
+        chain = Chain(from_["chain"])
+        if from_["token"] == ZERO_ADDRESS or len(txs) != 1:
+            return None
+        ((_, payment),) = txs
+        contracts = RELAY_CONTRACTS[chain]
+        if payment["to"].lower() not in contracts.swap_contracts & contracts.spenders:
+            return None
+        details = self._response(provider_request).get("details") or {}
+        amount = int((details.get("currencyIn") or {}).get("amount") or 0)
+        return {
+            "from": from_["address"],
+            "to": from_["token"],
+            "data": _approval_data(payment["to"], amount),
+            "value": 0,
+            "chainId": chain.id,
+            "gas": RELAY_DEFAULT_GAS[chain]["approve"],
+            "maxFeePerGas": payment["maxFeePerGas"],
+            "maxPriorityFeePerGas": payment["maxPriorityFeePerGas"],
+        }
 
     def _update_execution_status(  # pylint: disable=too-many-locals,too-many-statements
         self, provider_request: ProviderRequest
