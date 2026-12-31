@@ -49,7 +49,12 @@ from operate import redaction
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import ProviderRequest
 from operate.cli import OperateApp, create_app
-from operate.constants import AGENT_PERSISTENT_STORAGE_DIR, OPERATE, ZERO_ADDRESS
+from operate.constants import (
+    AGENT_PERSISTENT_STORAGE_DIR,
+    NO_STAKING_PROGRAM_ID,
+    OPERATE,
+    ZERO_ADDRESS,
+)
 from operate.data import DATA_DIR
 from operate.data.contracts.staking_token.contract import StakingTokenContract
 from operate.keys import KeysManager
@@ -768,6 +773,77 @@ def create_wallets(
         assert wallet.mnemonic_path.exists()
         mnemonics[ledger_type] = mnemonic
     return mnemonics
+
+
+# Connect's package hash, NFT and agent id as Pearl's template pins them.
+CONNECT_HASH = "bafybeid2cbheg4esc4bz4w57l3ruxtdmxdfacormrt3sdx5rgjshyeyms4"
+CONNECT_NFT = "bafybeidldvcrd7exlqwutoa5fj7nh6mjrkh7w6tuuwofwdifavvezj6g2e"
+CONNECT_AGENT_ID = 116
+
+
+def _connect_like_template(chain: Chain) -> ServiceTemplate:
+    """A no-staking, Connect-like service on one chain, needing native + USDC."""
+    return ServiceTemplate(
+        {
+            "name": f"Connect {chain.value}",
+            "hash": CONNECT_HASH,
+            "image": "",
+            "description": "Connect-like no-staking service",
+            "service_version": "v0.1.22",
+            "agent_release": {
+                "is_aea": False,
+                "repository": {
+                    "owner": "valory-xyz",
+                    "name": "connect",
+                    "version": "v0.1.22",
+                },
+            },
+            "home_chain": chain.value,
+            "configurations": {
+                chain.value: ConfigurationTemplate(
+                    {
+                        "staking_program_id": NO_STAKING_PROGRAM_ID,
+                        "nft": CONNECT_NFT,
+                        "rpc": get_default_rpc(chain),
+                        "agent_id": CONNECT_AGENT_ID,
+                        "cost_of_bond": 1,
+                        "fund_requirements": {
+                            ZERO_ADDRESS: FundRequirementsTemplate(
+                                {"agent": int(1e15), "safe": int(1e15)}
+                            ),
+                            USDC[chain]: FundRequirementsTemplate(
+                                {"agent": 0, "safe": int(5e6)}
+                            ),
+                        },
+                        "fallback_chain_params": None,
+                    }
+                ),
+            },
+            "env_variables": {},
+        }
+    )
+
+
+def deploy_connect_like_service(operate: OperateApp, chain: Chain) -> Service:
+    """Create the wallet and its Safe on the chain's fork, then deploy a Connect-like service."""
+    wallet_manager = operate.wallet_manager
+    create_wallets(wallet_manager=wallet_manager)
+    wallet = wallet_manager.load(ledger_type=LedgerType.ETHEREUM)
+    backup_owner = operate.keys_manager.create()
+
+    # The first fork lookup skips the test when the chain's *_RPC is unset.
+    fork_add_balance(chain, wallet.address)
+    wallet.create_safe(chain=chain, backup_owner=backup_owner)
+    master_safe = wallet.safes[chain]
+    fork_add_balance(chain, master_safe)
+    fork_add_balance(chain, master_safe, token=USDC[chain], amount=int(1000e6))
+
+    service_manager = operate.service_manager()
+    service = service_manager.create(service_template=_connect_like_template(chain))
+    service_manager.deploy_service_onchain_from_safe(
+        service_config_id=service.service_config_id
+    )
+    return service_manager.load(service_config_id=service.service_config_id)
 
 
 @pytest.fixture

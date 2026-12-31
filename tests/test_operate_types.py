@@ -21,12 +21,20 @@
 
 import copy
 import json
+import typing as t
 from pathlib import Path
 
 import pytest
 
-from operate.constants import NO_STAKING_PROGRAM_ID
-from operate.operate_types import ChainAmounts, OnChainUserParams, PearlStore, Version
+from operate.constants import NO_STAKING_PROGRAM_ID, ZERO_ADDRESS
+from operate.ledger.profiles import USDC
+from operate.operate_types import (
+    Chain,
+    ChainAmounts,
+    OnChainUserParams,
+    PearlStore,
+    Version,
+)
 from operate.serialization import BigInt
 
 
@@ -206,6 +214,52 @@ def test_on_chain_user_params_use_staking_real_program() -> None:
         fund_requirements={},
     )
     assert params.use_staking is True
+
+
+USDC_ADDRESS = USDC[Chain.ETHEREUM]
+WRONG_CAPITALS = "0x" + USDC_ADDRESS[2:].swapcase()
+
+
+def _loaded_requirements(
+    fund_requirements: t.Dict[str, t.Dict[str, int]],
+) -> t.Dict[str, t.Tuple[int, int]]:
+    """The (agent, safe) amounts per token after `OnChainUserParams.from_json`."""
+    params = OnChainUserParams.from_json(
+        {
+            "staking_program_id": NO_STAKING_PROGRAM_ID,
+            "nft": "bafybei_test",
+            "agent_id": 14,
+            "cost_of_bond": 1000,
+            "fund_requirements": fund_requirements,
+        }
+    )
+    return {
+        token: (int(req.agent), int(req.safe))
+        for token, req in params.fund_requirements.items()
+    }
+
+
+@pytest.mark.parametrize("saved", [USDC_ADDRESS, WRONG_CAPITALS, USDC_ADDRESS.lower()])
+def test_on_chain_user_params_loads_tokens_in_checksum_spelling(saved: str) -> None:
+    """Any spelling of a token loads as its checksum one, amounts unchanged."""
+    loaded = _loaded_requirements(
+        {ZERO_ADDRESS: {"agent": 1, "safe": 2}, saved: {"agent": 3, "safe": 4}}
+    )
+    assert loaded == {ZERO_ADDRESS: (1, 2), USDC_ADDRESS: (3, 4)}
+
+
+def test_on_chain_user_params_two_spellings_keep_the_later_entry() -> None:
+    """One token saved under two spellings loads once, with the later amounts."""
+    loaded = _loaded_requirements(
+        {USDC_ADDRESS: {"agent": 1, "safe": 2}, WRONG_CAPITALS: {"agent": 3, "safe": 4}}
+    )
+    assert loaded == {USDC_ADDRESS: (3, 4)}
+
+
+@pytest.mark.parametrize("invalid", ["not-an-address", "0x1234", ""])
+def test_on_chain_user_params_keeps_invalid_token_as_saved(invalid: str) -> None:
+    """An entry that isn't an address does not stop the load and is kept as it is."""
+    assert _loaded_requirements({invalid: {"agent": 1, "safe": 2}}) == {invalid: (1, 2)}
 
 
 def test_chain_amounts_json_round_trip() -> None:

@@ -263,6 +263,13 @@ class OnChainFundRequirements(LocalResource):
 OnChainTokenRequirements = t.Dict[str, OnChainFundRequirements]
 
 
+def to_checksum_if_address(value: str) -> str:
+    """Checksum spelling of an address in any letter case; any other value unchanged."""
+    # Lower-cased first: `is_address` rejects mixed case with a wrong checksum.
+    lowered = value.lower()
+    return Web3.to_checksum_address(lowered) if Web3.is_address(lowered) else value
+
+
 @dataclass
 class OnChainUserParams(LocalResource):
     """On-chain user params."""
@@ -283,8 +290,13 @@ class OnChainUserParams(LocalResource):
 
     @classmethod
     def from_json(cls, obj: t.Dict) -> "OnChainUserParams":
-        """Load a service"""
-        return super().from_json(obj)  # type: ignore
+        """Load the user params, with token addresses in checksum spelling."""
+        params = t.cast(OnChainUserParams, super().from_json(obj))
+        params.fund_requirements = {
+            to_checksum_if_address(token): requirements
+            for token, requirements in params.fund_requirements.items()
+        }
+        return params
 
 
 @dataclass
