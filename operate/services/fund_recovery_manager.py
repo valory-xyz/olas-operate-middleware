@@ -38,7 +38,6 @@ from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
 from autonomy.chain.service import get_service_info
 from web3 import Web3
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     KEYS_DIR,
@@ -77,6 +76,7 @@ from operate.services.protocol import StakingManager
 from operate.services.service import NON_EXISTENT_MULTISIG
 from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import (
+    NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
     get_owners,
     read_pearl_wallet_owners,
@@ -186,8 +186,9 @@ def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional
         if not ledger_api.api.eth.get_code(safe):
             return False
         owners = get_owners(ledger_api=ledger_api, safe=safe)
-    except (ContractLogicError, BadFunctionCallOutput):
-        return False  # a contract without owners is no Safe
+    except NO_SUCH_FUNCTION_ERRORS as exc:
+        logger.info(f"Mint recipient {safe} is no Safe: {type(exc).__name__}")
+        return False
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(f"Could not read the owners of mint recipient {safe}: {exc}")
         return None
@@ -387,28 +388,21 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             master_safe_cs = Web3.to_checksum_address(master_safe)
 
             # Verify that the recovery EOA is actually an owner of this safe.
-            try:
-                owners = read_pearl_wallet_owners(
+            owners = (
+                read_pearl_wallet_owners(
                     ledger_api, chain, master_safe_cs, [eoa_address], None
                 )
-                if eoa_address.lower() not in [o.lower() for o in owners]:
-                    logger.warning(
-                        "Resolved MasterSafe %s for service %s does not have EOA %s "
-                        "as owner; skipping.",
-                        master_safe_cs,
-                        svc_id,
-                        eoa_address,
-                    )
-                    continue
-            except Exception as exc:  # pylint: disable=broad-except
+                if ledger_api.api.eth.get_code(master_safe_cs)
+                else []  # an EOA, so no Safe
+            )
+            if eoa_address.lower() not in [o.lower() for o in owners]:
                 logger.warning(
-                    "Failed to verify ownership of safe %s for service %s: %s; skipping.",
+                    "Resolved MasterSafe %s for service %s does not have EOA %s "
+                    "as owner; skipping.",
                     master_safe_cs,
                     svc_id,
-                    exc,
+                    eoa_address,
                 )
-                if errors is not None:
-                    errors.append(f"chain={chain.id} service={svc_id} lookup failed")
                 continue
 
             safe_services.setdefault(master_safe_cs, []).append(svc_id)

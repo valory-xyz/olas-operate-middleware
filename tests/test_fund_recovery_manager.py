@@ -724,6 +724,29 @@ class TestGetMasterSafesFromContracts:
         assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
         assert logged.call_args.args[2] == [other_owner]
 
+    def test_a_service_held_by_an_eoa_is_no_failed_lookup(self) -> None:
+        """An owner without code isn't asked for its owners, and leaves no error."""
+        errors: t.List[str] = []
+        ledger_api = MagicMock()
+        ledger_api.api.eth.get_code.return_value = b""
+        registry = MagicMock()
+        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
+        with (
+            patch(
+                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
+            ),
+            patch(
+                f"{_MODULE}.StakingManager",
+                return_value=self._mock_staking_manager(program_id=None),
+            ),
+            patch(f"{_MODULE}.get_default_rpc"),
+            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
+            patch("operate.utils.gnosis.get_owners") as get_owners,
+        ):
+            assert self._call(ledger_api=ledger_api, errors=errors) == {}
+        get_owners.assert_not_called()
+        assert errors == []
+
     @pytest.mark.parametrize("others", [["0x" + "9" * 40], ["0x" + "8" * 40] * 2])
     def test_only_unexpected_owners_are_logged(self, others: t.List[str]) -> None:
         """One owner next to the recovery EOA is taken to be the backup wallet."""

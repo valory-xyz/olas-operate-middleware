@@ -47,11 +47,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     last_block: int,
     left_out: t.Optional[t.List[int]] = None,
 ) -> t.Iterator[t.Any]:
-    """Logs of `contract`, newest first.
-
-    An unreadable block ends the search; with a list as `left_out`, it goes there
-    instead, unless too many come in a row.
-    """
+    """Logs of `contract`, newest first; `left_out` collects unreadable blocks, which end the search without it."""
     searched = f"{contract} logs on {chain.value}"
     min_size = _MIN_BLOCKS if left_out is None else 1
     end, size = last_block, _MAX_BLOCKS

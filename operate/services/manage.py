@@ -37,7 +37,6 @@ from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
 from autonomy.chain.metadata import IPFS_URI_PREFIX
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     AGENT_LOG_DIR,
@@ -119,6 +118,7 @@ from operate.services.service import (
     remove_key_copies,
 )
 from operate.utils.gnosis import (
+    NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
     simulate_safe_sub_tx,
     transfer_erc20_from_safe,
@@ -182,8 +182,6 @@ def _sum_erc20_transfers_from(
             total += int.from_bytes(bytes(log["data"]), "big")
     return total
 
-
-_NO_SUCH_FUNCTION = (ContractLogicError, BadFunctionCallOutput)
 
 _EnableFailure = t.Union[RecoveryModuleNotEnabledError, InsufficientFundsException]
 _ENABLE_ERRORS = t.get_args(_EnableFailure)
@@ -542,7 +540,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 return MechChoice(marketplace=None, mech=mech, service_id=0)
             reason = f"unknown mech {mech}"
             return self._default_mech(chain, staking_contract, activity_checker, reason)
-        except _NO_SUCH_FUNCTION as e:
+        except NO_SUCH_FUNCTION_ERRORS as e:
             self.logger.debug(f"No direct mech: {type(e).__name__}")
 
         marketplace = None
@@ -562,14 +560,14 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 .call()
             )
             return marketplace_mech(marketplace)
-        except (*_NO_SUCH_FUNCTION, KeyError) as e:
+        except (*NO_SUCH_FUNCTION_ERRORS, KeyError) as e:
             reason = f"{type(e).__name__} for {marketplace=}"
             return self._default_mech(chain, staking_contract, activity_checker, reason)
 
     def _default_mech(
         self, chain: str, staking_contract: str, activity_checker: str, reason: str
     ) -> MechChoice:
-        """The mech used if a staking contract names none that Pearl knows."""
+        """Log why no known mech was found, and return `DIRECT_MECH`."""
         self.logger.warning(
             f"No known mech for the staking contract {staking_contract} on {chain} "
             f"({activity_checker=}), using the default one: {reason}"
@@ -941,10 +939,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             == OnChainState.NON_EXISTENT
         ):
             if user_params.use_staking and not sftxb.staking_slots_available(
-                staking_contract=get_staking_contract(
-                    chain=ledger_config.chain,
-                    staking_program_id=user_params.staking_program_id,
-                ),
+                staking_contract=target_staking_contract,
             ):
                 raise ValueError("No staking slots available")
 
@@ -1030,12 +1025,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
 
             # Pre-flight: staking slot/reward availability
             include_staking = False
-            target_staking_contract: t.Optional[str] = None
             if user_params.use_staking:
-                target_staking_contract = get_staking_contract(
-                    chain=ledger_config.chain,
-                    staking_program_id=user_params.staking_program_id,
-                )
                 if not sftxb.staking_slots_available(
                     staking_contract=target_staking_contract,
                 ):

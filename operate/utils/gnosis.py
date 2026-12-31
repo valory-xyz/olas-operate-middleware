@@ -31,7 +31,7 @@ from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.tx import TxSettler
 from autonomy.data.contracts.gnosis_safe.contract import PROXY_FACTORY_CONTRACT
 from web3 import Web3
-from web3.exceptions import ContractLogicError
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     ON_CHAIN_INTERACT_RETRIES,
@@ -55,6 +55,8 @@ from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
 SENTINEL_OWNERS = "0x0000000000000000000000000000000000000001"
+#: Answers of a contract, or an address without code, that lacks the called function.
+NO_SUCH_FUNCTION_ERRORS = (ContractLogicError, BadFunctionCallOutput)
 
 # Bounded gas-limit fallback for an EOA ERC20 transfer when eth_estimateGas
 # cannot produce an estimate (e.g. some RPC providers / forks where the

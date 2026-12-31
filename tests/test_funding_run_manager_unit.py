@@ -3137,6 +3137,37 @@ class TestSweep:
         limits = _last_limits(env, env.reload(run))
         assert limits[_output(leg.params)] == shown - 2 * len(run.source_requests)
 
+    @pytest.mark.parametrize(
+        ("source_token", "extra", "saved_limit"),
+        [(BASE_USDC, 1_000, None), (NATIVE, 0, None), (NATIVE, 1_000, BigInt(9))],
+        ids=["usdc", "never-swept", "limit-saved"],
+    )
+    def test_retry_with_a_failed_quote_is_stored(
+        self,
+        tmp_path: Path,
+        source_token: str,
+        extra: int,
+        saved_limit: t.Optional[BigInt],
+    ) -> None:
+        """A run whose limit doesn't depend on today's gas keeps it, so it moves on."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=extra, source_token=source_token)
+        env.bridge.fail_execute = True
+        env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
+        env.manager.tick()
+        run = env.reload(run)
+        assert ("amount" in _native_leg(run).params["from"]) is (extra > 0)
+        run.unswept_max_from_amount = saved_limit
+        run.store()
+        ids = {request.id for request in run.source_requests}
+        env.bridge.fail_quote = True
+
+        env.manager.retry(run.id)
+
+        run = env.reload(run)
+        assert run.status == FundingRunStatus.PROCESSING
+        assert ids.isdisjoint(request.id for request in run.source_requests)
+
     def test_same_chain_native_source_needs_no_sweep(self, tmp_path: Path) -> None:
         """The leftover already is destination native: the Safe step moves it."""
         env = Env(tmp_path)
@@ -3294,13 +3325,14 @@ class TestSweep:
             leg.params["to"]["amount"] + swept
         )
 
-    @pytest.mark.parametrize("swap_buffer", [0, 5])
+    @pytest.mark.parametrize(("limit", "swap_input"), [(None, 45), (45, 45), (50, 50)])
     @pytest.mark.parametrize("change", [0, 300])
     def test_sweep_leaves_what_a_same_chain_run_keeps(
-        self, tmp_path: Path, change: int, swap_buffer: int
+        self, tmp_path: Path, change: int, limit: t.Optional[int], swap_input: int
     ) -> None:
         """The requested USDC and the input of the swaps stay, even if the leg costs more."""
         env = Env(tmp_path)
+        env.bridge.fee = 5
         run = _overfunded(
             env,
             extra=1_000,
@@ -3311,7 +3343,7 @@ class TestSweep:
         leg = _native_leg(run)
         leg.params["to"]["amount"] += change
         (swap,) = run.swap_requests
-        swap.max_from_amount = BigInt(40 + swap_buffer)
+        swap.max_from_amount = None if limit is None else BigInt(limit)
         run.store()
         requirements = env.bridge.provider.requirements
 
@@ -3330,7 +3362,7 @@ class TestSweep:
             - _native_leg(run).params["from"]["amount"]
             - int(run.usdc_gas_cap or 0)
         )
-        assert left == 500 + 40 + swap_buffer
+        assert left == 500 + swap_input
 
     def test_swap_of_another_token_is_not_kept(self, tmp_path: Path) -> None:
         """What a swap takes of another token isn't part of the source token's balance."""

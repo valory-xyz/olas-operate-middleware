@@ -84,7 +84,9 @@ class _Funding:
             patch(f"{_MODULE}.get_asset_balance", side_effect=_balance),
             patch(
                 f"{_MODULE}.make_chain_ledger_api",
-                side_effect=lambda chain, rpc: {Chain.GNOSIS: MagicMock()}[chain],
+                side_effect=lambda chain, rpc: {
+                    (Chain.GNOSIS, "https://rpc.gnosis.io"): MagicMock()
+                }[chain, rpc],
             ),
         ):
             self.manager.fund_service_initial(service, Chain.GNOSIS, retry=retry)
@@ -284,6 +286,28 @@ def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
     ]
     unsent = {chain: {_AGENT: {_TOKEN: "2"}} for chain in ("gnosis", "base")}
     assert str(error.value) == f"Failed to fund from Master Safe: not sent: {unsent}."
+
+
+def test_what_was_not_sent_is_logged_before_the_next_chain_fails(
+    service: Service,
+) -> None:
+    """The error of the next chain is raised as it is, and the log has the rest."""
+    funding = _Funding()
+    wallet = funding.manager.wallet_manager.load.return_value
+    wallet.transfer_batch.side_effect = [
+        BatchResult(tx_hash=None, sent=[]),
+        ConnectionError("rpc down"),
+    ]
+    payment = {_AGENT: {_TOKEN: BigInt(2)}}
+
+    with pytest.raises(ConnectionError, match="rpc down"):
+        funding.manager.fund_service(
+            service, ChainAmounts({"gnosis": payment, "base": payment})
+        )
+
+    message = funding.logger.error.call_args_list[0].args[0]
+    assert service.service_config_id in message
+    assert str({"gnosis": {_AGENT: {_TOKEN: "2"}}}) in message
 
 
 @pytest.mark.parametrize("dropped", [set(), {ZERO_ADDRESS}])

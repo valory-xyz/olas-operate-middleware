@@ -1547,11 +1547,18 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             unsent = ChainAmounts()
             with self.master_eoa_lock:
                 for chain_str, addresses in amounts.items():
-                    unsent.update(
-                        self.fund_chain_amounts(ChainAmounts({chain_str: addresses}))
+                    not_sent = self.fund_chain_amounts(
+                        ChainAmounts({chain_str: addresses})
                     )
+                    if not_sent:
+                        # Logged now, as the next chain may raise its own error.
+                        self.logger.error(
+                            f"Funding of {service.service_config_id} is incomplete: "
+                            f"not sent: {not_sent.json}."
+                        )
+                    unsent.update(not_sent)
                     self._settle_initial_funding(
-                        service, chain_str, addresses, unsent.get(chain_str, {})
+                        service, chain_str, addresses, not_sent.get(chain_str, {})
                     )
             if unsent:
                 raise ValueError(

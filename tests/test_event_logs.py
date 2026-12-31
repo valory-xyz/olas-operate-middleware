@@ -88,12 +88,20 @@ def test_range_grows_again_after_an_outage(sleep: MagicMock) -> None:
 def test_range_grows_only_after_successes_in_a_row() -> None:
     """A failure starts the count of successes again."""
     rpc = _FakeRpc([], max_range=30_000)
+    get_logs = rpc.get_logs
 
-    _search(rpc, 1_000_000)
+    def _fail_seventh(request: t.Dict[str, t.Any]) -> t.List[int]:
+        if len(rpc.requests) == 6:
+            rpc.failures = [ConnectionError("rpc down")]
+        return get_logs(request)
+
+    with patch.object(rpc, "get_logs", side_effect=_fail_seventh):
+        _search(rpc, 1_000_000)
 
     sizes = [end - start + 1 for start, end in rpc.requests]
-    # 100_000 and 50_000 fail; each larger range is tried after five that work.
-    assert sizes[:14] == [100_000, 50_000, *[25_000] * 5, 50_000, *[25_000] * 5, 50_000]
+    # The last request of 25_000 fails after four that work.
+    assert sizes[:7] == [100_000, 50_000, *[25_000] * 5]
+    assert sizes[7:13] == [*[12_500] * 5, 25_000]
 
 
 def test_few_requests_fail_with_a_limited_range() -> None:

@@ -511,7 +511,7 @@ def test_every_read_logs_unexpected_owners(
 def test_inferring_the_backup_owner_logs_unexpected_owners(
     chain: FakeChain, others: t.List[str]
 ) -> None:
-    """A wallet with two other owners has no clear backup wallet, and that is logged."""
+    """One other owner is the backup wallet; with two, none is inferred and that is logged."""
     chain.owners[EXPECTED] = [OWNER, *others]
 
     with (
