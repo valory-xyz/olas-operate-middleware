@@ -21,6 +21,7 @@
 import json
 import logging
 import typing as t
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
@@ -743,6 +744,26 @@ _STAKING_PARAMS: t.Dict[str, t.Any] = {
 _RECOVERY_MODULE = "0x7ec0000000000000000000000000000000000003"
 
 
+@contextmanager
+def _patch_wallet_and_staking(
+    staking_contract: t.Optional[str], owners: t.Sequence[str]
+) -> t.Iterator[None]:
+    """Set the target staking contract, the next new Agent Wallet and its owners."""
+    with (
+        patch(
+            "operate.services.manage.get_staking_contract",
+            return_value=staking_contract,
+        ),
+        patch("operate.services.manage.get_asset_balance", return_value=10**30),
+        patch(
+            "operate.services.manage.new_agent_wallet",
+            return_value=NewAgentWallet(salt=1, address=_NEW_SAFE),
+        ),
+        patch("operate.services.agent_wallet.get_owners", return_value=list(owners)),
+    ):
+        yield
+
+
 def _patch_recovery_module_address() -> t.Any:
     """Point the recovery module of the test chain at ``_RECOVERY_MODULE``."""
     return patch(
@@ -1267,18 +1288,7 @@ class TestDeployRecoveryModuleGate:
                 "operate.services.manage.registry_contracts.service_registry.process_receipt",
                 return_value={"events": [{"args": {"serviceId": minted_token}}]},
             ),
-            patch(
-                "operate.services.manage.get_staking_contract",
-                return_value=staking_contract,
-            ),
-            patch("operate.services.manage.get_asset_balance", return_value=10**30),
-            patch(
-                "operate.services.manage.new_agent_wallet",
-                return_value=NewAgentWallet(salt=1, address=_NEW_SAFE),
-            ),
-            patch(
-                "operate.services.agent_wallet.get_owners", return_value=list(owners)
-            ),
+            _patch_wallet_and_staking(staking_contract, owners),
             patch.dict("os.environ", {}),
         ):
             try:
