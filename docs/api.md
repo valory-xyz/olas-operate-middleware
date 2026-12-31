@@ -1064,7 +1064,7 @@ Create or ensure a Gnosis Safe exists for the specified chain and fund it if nee
 
 The endpoint automatically skips Safe creation if one already exists for the chain. It will only perform transfers if additional funds are required (or if excess assets should be swept when `transfer_excess_assets` is enabled).
 
-**Backup owner of a new Safe.** Checked only when the chain has no Master Safe yet; an existing Safe ignores `backup_owner`. Addresses are compared checksummed.
+**Backup owner of a new Safe.** Checked when the chain has no Master Safe yet, or one that only the Master EOA owns, which then gets its backup owner. Such a Safe stays as it is if none is linked or sent and the other Safes don't share one. Any other existing Safe ignores `backup_owner`. Addresses are compared checksummed.
 
 | Linked backup owner (`canonical_backup_owner`) | `backup_owner` sent | Result |
 |---|---|---|
@@ -2450,7 +2450,7 @@ Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VAR
 }
 ```
 
-For a chain the service already has, an entry in the template's `configurations` updates that chain's `user_params` and, when it carries `rpc`, its `ledger_config.rpc`. Its on-chain data (instances, token, multisig, initial_funding_pending) is kept. `chain_data.initial_funding_pending` is `true` while a new Agent Safe still has to get its initial funding, else `null`.
+For a chain the service already has, an entry in the template's `configurations` updates that chain's `user_params` and, when it carries `rpc`, its `ledger_config.rpc`. Its on-chain data (instances, token, multisig) is kept.
 
 **Response (Success - 200):**
 

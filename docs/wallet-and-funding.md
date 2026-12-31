@@ -72,7 +72,7 @@ The address of a new Safe is worked out locally (`operate/utils/safe_address.py`
 
 - **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner. A saved Safe that still lacks its backup owner gets it before it is funded.
 - **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed; a retry checks that again. Another address stops the deploy.
-- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. A retry repeats an initial funding that didn't fully go through (see [`chain_data.initial_funding_pending`](api.md)).
+- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. What is still due of the initial funding is saved per address and asset until it was sent, or the funds are withdrawn; a retry sends only that.
 
 An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. Nothing is blocked.
 
@@ -189,16 +189,19 @@ end up; quoting, monitoring and execution are shared:
    The rest of the source-token balance held before the run counts toward
    the quote but is not a deposit (`prior_received`). Once a deposit arrives,
    a waiting run can no longer be cancelled or replaced. Once the deposit
-   covers the quote without its buffer, the run re-quotes once more and
-   freezes, unless the deposit no longer covers that fresh quote without its
-   buffer.
+   covers the quote without its buffer, the run re-quotes once more. It freezes
+   and starts if the deposit covers that new quote without its buffer, and the
+   new quote without its buffer is at most the amount last shown. Otherwise it
+   shows the new quote and keeps waiting.
 3. **Source leg**, **swaps** and **Safe create + transfer** (everything above
    the Master EOA reserve moves to the Master Safe), then, for USDC sources,
    **delegation clearing**. Before the source leg is sent, the request that
    delivers destination native is re-quoted as exact-input (Relay
-   `EXACT_INPUT`) over its input plus whatever the deposit leaves beyond the
-   raw quote, so that leftover leaves the origin Master EOA with the run and
-   arrives as destination native. The exact-input quote is used only if it
+   `EXACT_INPUT`) over its input plus the leftover, which then leaves the
+   origin Master EOA with the run and arrives as destination native. The
+   leftover is what was received above the larger of the raw quote and what
+   the run needs now: its current source requests and, on a same-chain run,
+   the tokens it keeps for its targets and swaps. The exact-input quote is used only if it
    still delivers what the quoted leg promised. Funds held before the run
    only pay toward the raw quote and are never swept. Only the unused part of
    the USDC gas allowance stays behind, or for a native source twice its
@@ -219,12 +222,12 @@ every later quote for a request stays within its `max_from_amount`:
   again after the source leg, the deposited swap buffer is added.
 - A source leg that also sweeps the leftover may take the leftover on top; a
   retry without the sweep goes back to the amount before it.
-- A run starts only once the deposit covers an amount the user has seen. If the
-  last quote is higher, the run shows it and keeps waiting.
+- When a run starts is in step 2 of the flow above.
 
-Relay is paid at its deposit contract. Only `RELAY_SWAP_FIRST_TOKENS` may be
-bridged through its swap contract, and a swap's approval is Pearl's own if the
-reply has none.
+A Relay bridge is paid at Relay's deposit contract; only `RELAY_SWAP_FIRST_TOKENS`
+may be bridged through a swap contract instead. A Relay swap on one chain pays a
+swap contract, whatever the token, and its approval is Pearl's own if the reply
+has none.
 
 Routing reuses the bridge providers through `BridgeManager.quote_requests`,
 which never touches the Transak/bridge flow's cached bundle. One run exists at
