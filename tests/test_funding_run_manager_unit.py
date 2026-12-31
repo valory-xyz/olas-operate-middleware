@@ -2842,6 +2842,13 @@ def _overfunded(env: Env, extra: int, **kwargs: t.Any) -> FundingRun:
     return run
 
 
+def _last_limits(env: Env, run: FundingRun) -> t.Dict[str, t.Optional[BigInt]]:
+    """Limits of the last quote of the source requests, by the token they deliver."""
+    count = len(run.source_requests)
+    tokens = [params["to"]["token"] for params in env.bridge.quoted[-count:]]
+    return dict(zip(tokens, env.bridge.limits[-count:], strict=True))
+
+
 class TestSweep:
     """Everything received beyond the raw quote reaches the destination as native."""
 
@@ -3081,29 +3088,70 @@ class TestSweep:
 
         assert _native_leg(env.reload(run)).params["from"]["amount"] == unswept + 600
 
-    def test_retry_keeps_the_limit_from_before_the_sweep(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("has_limit", [True, False], ids=["saved", "from-quote"])
+    def test_retry_keeps_the_limit_from_before_the_sweep(
+        self, tmp_path: Path, has_limit: bool
+    ) -> None:
         """The leftover doesn't raise what the retried leg may cost."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
-        for request in run.source_requests:
-            request.max_from_amount = BigInt(7)
-        run.store()
+        limits = {
+            r.params["to"]["token"]: BigInt(7 + i)
+            for i, r in enumerate(run.source_requests)
+        }
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
 
-        for _ in range(2):
-            env.manager.tick()
-            run = env.reload(run)
-            assert run.status == FundingRunStatus.FAILED
-            _native_leg(run).max_from_amount = BigInt(10**18)
-            run.store()
-            env.manager.retry(run.id)
-            assert env.bridge.limits[-len(run.source_requests) :] == [7] * len(
-                run.source_requests
-            )
-            run = env.reload(run)
-            for request in run.source_requests:
-                request.max_from_amount = BigInt(7)
-            run.store()
+        def _shown(request: ProviderRequest) -> t.Optional[BigInt]:
+            if request.max_from_amount is not None:
+                return request.max_from_amount
+            return limits[request.params["to"]["token"]]
+
+        with patch.object(env.bridge.provider, "shown_limit", side_effect=_shown):
+            for _ in range(2):
+                for request in run.source_requests:
+                    token = request.params["to"]["token"]
+                    request.max_from_amount = limits[token] if has_limit else None
+                run.store()
+                env.manager.tick()
+                run = env.reload(run)
+                assert run.status == FundingRunStatus.FAILED
+                _native_leg(run).max_from_amount = BigInt(10**18)
+                run.store()
+                env.manager.retry(run.id)
+                run = env.reload(run)
+                assert _last_limits(env, run) == limits
+
+    @pytest.mark.usefixtures("_buffered")
+    @pytest.mark.parametrize(
+        ("source_chain", "source_token"),
+        [("base", BASE_USDC), ("polygon", POLYGON_USDC)],
+        ids=["bridge", "same-chain"],
+    )
+    def test_retry_works_out_the_limit_of_a_run_swept_before_it_was_saved(
+        self, tmp_path: Path, source_chain: str, source_token: str
+    ) -> None:
+        """A swept run without a saved limit gets what its quote left for the leg."""
+        env = Env(tmp_path)
+        run = _overfunded(
+            env, extra=1_000, source_chain=source_chain, source_token=source_token
+        )
+        shown = {}
+        for request in run.source_requests:
+            amount = BigInt(request.params["to"]["amount"])
+            request.max_from_amount = shown[request.params["to"]["token"]] = amount
+        run.store()
+        env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
+        env.manager.tick()
+        run = env.reload(run)
+        leg = _native_leg(run)
+        assert leg.params["from"]["amount"] > shown[NATIVE]
+        leg.max_from_amount = BigInt(leg.params["from"]["amount"])
+        run.unswept_max_from_amount = None
+        run.store()
+
+        env.manager.retry(run.id)
+
+        assert _last_limits(env, env.reload(run)) == shown
 
     def test_retry_reads_the_limit_of_a_run_saved_before(self, tmp_path: Path) -> None:
         """A request saved without a limit is limited by its saved quote."""
@@ -3117,24 +3165,70 @@ class TestSweep:
 
         assert set(env.bridge.limits[-len(run.source_requests) :]) == {9}
 
+    @pytest.mark.parametrize(("change", "swept"), [(300, 700), (-9, 1_000)])
     def test_sweep_leaves_room_for_a_retried_leg_that_costs_more(
-        self, tmp_path: Path
+        self, tmp_path: Path, change: int, swept: int
     ) -> None:
-        """The leftover is what the current requests don't need."""
+        """The leftover is what neither the quote nor the current requests need."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
         carrier = next(
             r for r in run.source_requests if r.params["to"]["token"] == POLYGON_USDC
         )
-        carrier.params["to"]["amount"] += 300
+        carrier.params["to"]["amount"] += change
         run.store()
         leg = _native_leg(run)
 
         env.manager.tick()
 
         assert _native_leg(env.reload(run)).params["from"]["amount"] == (
-            leg.params["to"]["amount"] + 700
+            leg.params["to"]["amount"] + swept
         )
+
+    @pytest.mark.parametrize("change", [0, 300])
+    def test_sweep_leaves_what_a_same_chain_run_keeps(
+        self, tmp_path: Path, change: int
+    ) -> None:
+        """The requested USDC and the input of the swaps stay, even if the leg costs more."""
+        env = Env(tmp_path)
+        run = _overfunded(
+            env,
+            extra=1_000,
+            source_chain="polygon",
+            source_token=POLYGON_USDC,
+            amounts={POLYGON_USDC: 500, POLYGON_OLAS: 40},
+        )
+        leg = _native_leg(run)
+        leg.params["to"]["amount"] += change
+        run.store()
+
+        env.manager.tick()
+
+        run = env.reload(run)
+        left = (
+            env.balances[(Chain.POLYGON, POLYGON_USDC)]
+            - _native_leg(run).params["from"]["amount"]
+            - int(run.usdc_gas_cap or 0)
+        )
+        assert left == 500 + 40
+
+    @pytest.mark.usefixtures("_buffered")
+    def test_run_waits_while_the_last_quote_is_not_covered(
+        self, tmp_path: Path
+    ) -> None:
+        """A quote within the amount shown can still be above what was received."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+        raw = _required(run) - int(run.buffer_amount or 0)
+        env.balances[(Chain.BASE, BASE_USDC)] = raw
+        run.net_targets[POLYGON_OLAS] = BigInt(run.net_targets[POLYGON_OLAS] + 1)
+        run.store()
+
+        for _ in range(2):
+            env.manager.tick()
+            run = env.reload(run)
+            assert run.status == FundingRunStatus.AWAITING_DEPOSIT
+        assert not _logged(env, "keeps waiting")
 
     @pytest.mark.usefixtures("_buffered")
     @pytest.mark.parametrize("stale", [False, True])
@@ -3157,6 +3251,8 @@ class TestSweep:
         assert run.status == FundingRunStatus.AWAITING_DEPOSIT
         assert _required(run) > shown
         assert not env.sender.prepare_batch.called
+        raw = _required(run) - int(run.buffer_amount or 0)
+        assert _logged(env, f"{run.id} keeps waiting: the last quote is {raw}, ")
 
         env.manager.tick()
         assert env.reload(run).status == FundingRunStatus.PROCESSING

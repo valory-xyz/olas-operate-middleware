@@ -887,12 +887,24 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         self, run: FundingRun, request: ProviderRequest
     ) -> t.Optional[BigInt]:
         """Most the user was shown for the request, before the sweep added the leftover."""
-        if (
-            "amount" in request.params["from"]
-            and run.unswept_max_from_amount is not None
-        ):
+        shown = self.bridge_manager.provider_for(request).shown_limit(request)
+        if "amount" not in request.params["from"] or run.unswept_to_amount is None:
+            return shown
+        if run.unswept_max_from_amount is not None:
             return run.unswept_max_from_amount
-        return self.bridge_manager.provider_for(request).shown_limit(request)
+        # Swept before that field existed: what the quote left for this request.
+        others = sum(
+            int(self.bridge_manager.provider_for(r).shown_limit(r) or 0)
+            for r in run.source_requests
+            if r.id != request.id
+        )
+        left = (
+            self._raw_required(run)
+            - others
+            - int(run.usdc_gas_cap or 0)
+            - self._kept_amount(run)
+        )
+        return BigInt(left if shown is None else min(left, shown))
 
     def _replace_requests(
         self, run: FundingRun, mapping: t.Dict[str, ProviderRequest]
@@ -1357,12 +1369,13 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             if not run.exact:
                 # The buffer absorbs a rise; the raw quote decides.
                 self._quote(run)
-            # A quote above the amount shown is stored, so it is shown first.
-            if (
-                self._deposit_covered(run)
-                and shown is not None
-                and self._raw_required(run) <= int(shown)
-            ):
+            if shown is None or self._raw_required(run) > int(shown):
+                # The quote is stored, so it is shown first.
+                self.logger.info(
+                    f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
+                    f"{self._raw_required(run)}, above the {shown} shown."
+                )
+            elif self._deposit_covered(run):
                 receive = run.step(STEP_RECEIVE)
                 receive.status = FundingStepStatus.DONE
                 receive.started_at = receive.started_at or run.created_at
@@ -1628,9 +1641,22 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         )
 
     def _source_leg_required(self, run: FundingRun) -> int:
-        """Source-token amount that the current source requests need."""
-        return int(run.usdc_gas_cap or 0) + sum(
-            self._source_amount(r, run.source_token) for r in run.source_requests
+        """Source-token amount that the current source requests and what is kept need."""
+        return (
+            int(run.usdc_gas_cap or 0)
+            + self._kept_amount(run)
+            + sum(self._source_amount(r, run.source_token) for r in run.source_requests)
+        )
+
+    def _kept_amount(self, run: FundingRun) -> int:
+        """Source-token amount a same-chain run needs as it is, for its targets and swaps."""
+        if run.source_chain != run.destination_chain:
+            return 0
+        token = run.source_token
+        return int(run.net_targets.get(token, 0)) + sum(
+            self._source_amount(r, token)
+            for r in run.swap_requests
+            if r.params["from"]["token"] == token
         )
 
     def _leg_input(self, request: ProviderRequest, token: str) -> int:
