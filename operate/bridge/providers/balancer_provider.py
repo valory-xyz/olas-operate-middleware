@@ -177,7 +177,6 @@ class BalancerProvider(Provider):
 
         max_amount_in = amount_in * (10_000 + SLIPPAGE_BPS) // 10_000
         if provider_request.max_from_amount is not None:
-            # The slippage may use up what was shown, but not exceed it.
             max_amount_in = min(max_amount_in, int(provider_request.max_from_amount))
 
         provider_request.quote_data = QuoteData(

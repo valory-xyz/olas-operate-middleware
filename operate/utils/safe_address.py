@@ -36,7 +36,7 @@ from operate.ledger.profiles import CONTRACTS
 from operate.operate_types import Chain
 
 # `proxyCreationCode()` of the Safe v1.3.0 factory, the same on every supported chain.
-_PROXY_CREATION_CODE = bytes.fromhex(
+PROXY_CREATION_CODE = bytes.fromhex(
     "608060405234801561001057600080fd5b506040516101e63803806101e68339818101604052"
     "602081101561003357600080fd5b8101908080519060200190929190505050600073ffffffff"
     "ffffffffffffffffffffffffffffffff168173ffffffffffffffffffffffffffffffffffffff"
@@ -52,9 +52,17 @@ _PROXY_CREATION_CODE = bytes.fromhex(
     "6c69642073696e676c65746f6e20616464726573732070726f7669646564"
 )
 
-_SETUP_SELECTOR = Web3.keccak(
-    text="setup(address[],uint256,address,bytes,address,address,uint256,address)"
-)[:4]
+_SETUP_TYPES = (
+    "address[]",
+    "uint256",
+    "address",
+    "bytes",
+    "address",
+    "address",
+    "uint256",
+    "address",
+)
+_SETUP_SELECTOR = Web3.keccak(text=f"setup({','.join(_SETUP_TYPES)})")[:4]
 _ENABLE_MODULE_SELECTOR = Web3.keccak(text="enableModule()")[:4]
 
 
@@ -88,16 +96,7 @@ def agent_wallet_payload(salt: int) -> str:
 def _safe_address(owner: str, salt: int, module: str, module_data: bytes) -> str:
     """CREATE2 address of a Safe with one owner, as the factory computes it."""
     setup = _SETUP_SELECTOR + encode(
-        [
-            "address[]",
-            "uint256",
-            "address",
-            "bytes",
-            "address",
-            "address",
-            "uint256",
-            "address",
-        ],
+        _SETUP_TYPES,
         [
             [owner],
             1,
@@ -110,7 +109,7 @@ def _safe_address(owner: str, salt: int, module: str, module_data: bytes) -> str
         ],
     )
     create2_salt = Web3.keccak(Web3.keccak(setup) + salt.to_bytes(32, "big"))
-    init_code = _PROXY_CREATION_CODE + encode(["address"], [SAFE_CONTRACT])
+    init_code = PROXY_CREATION_CODE + encode(["address"], [SAFE_CONTRACT])
     digest = Web3.keccak(
         b"\xff"
         + bytes.fromhex(PROXY_FACTORY_CONTRACT[2:])

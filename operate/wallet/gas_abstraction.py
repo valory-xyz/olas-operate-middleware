@@ -385,6 +385,9 @@ class GasAbstractedSender:
         try:
             reported = bytes(call.call(**kwargs))
         except Exception as e:  # pylint: disable=broad-except
+            self.logger.error(
+                f"[GAS ABSTRACTION] No UserOperation hash on {chain.value}: {e!r}"
+            )
             raise GasAbstractionError(
                 f"No UserOperation hash from the EntryPoint: {e}"
             ) from e

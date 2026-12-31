@@ -34,13 +34,13 @@ from operate.services.service_env import (
     declared_env_names,
 )
 
+from tests.service_files import make_service
 from tests.test_manage_unit import _make_manager
 from tests.test_service_package_download import (
     PACKAGES_DIR,
     TRADER_PEARL_CID,
     serve_fixture_then_fail,
 )
-from tests.test_service_unit2 import _make_service
 
 TRADER_PEARL = PACKAGES_DIR / "trader_pearl"
 # The forbidden names, plus names under each forbidden prefix, some not upper case.
@@ -288,7 +288,7 @@ class TestServiceEnvCheck:
         self, tmp_path: Path
     ) -> None:
         """A hash-changing update with an undeclared variable changes neither the stored service nor its package."""
-        service = _make_service(tmp_path, package_path="old_package")
+        service = make_service(tmp_path, package_path="old_package")
         old_package = service.path / "old_package"
         shutil.copytree(TRADER_PEARL, old_package)
         stored = Service.load(service.path).json
@@ -317,7 +317,7 @@ class TestServiceEnvCheck:
 
     def test_hash_change_checks_the_new_package(self, tmp_path: Path) -> None:
         """A hash-changing update checks names against the package it moves to, not the stored one."""
-        service = _make_service(tmp_path, package_path="old_package")
+        service = make_service(tmp_path, package_path="old_package")
         old_package = service.path / "old_package"
         shutil.copytree(TRADER_PEARL, old_package)
         (old_package / "service.yaml").write_text(
@@ -357,7 +357,7 @@ class TestServiceEnvCheck:
         self, tmp_path: Path, ipfs: t.Any, sent_hash: bool
     ) -> None:
         """An update keeping the hash checks names from the stored package before any download."""
-        service = _make_service(
+        service = make_service(
             tmp_path, package_path="trader_pearl", hash=TRADER_PEARL_CID
         )
         shutil.copytree(TRADER_PEARL, service.path / "trader_pearl")
@@ -379,7 +379,7 @@ class TestServiceEnvCheck:
         self, tmp_path: Path, ipfs: t.Any
     ) -> None:
         """An update keeping the hash, whose stored service.yaml is unreadable, applies the rule to the fresh download that replaces it."""
-        service = _make_service(
+        service = make_service(
             tmp_path, package_path="trader_pearl", hash=TRADER_PEARL_CID
         )
         shutil.copytree(TRADER_PEARL, service.path / "trader_pearl")
@@ -408,7 +408,7 @@ class TestServiceEnvCheck:
                 service_template=_template(MECH_REQUEST_PRICE=_var("1")),  # type: ignore[arg-type]
                 storage=tmp_path,
             )
-        service = _make_service(
+        service = make_service(
             tmp_path, package_path="trader_pearl", hash=TRADER_PEARL_CID
         )
         shutil.copytree(TRADER_PEARL, service.path / "trader_pearl")

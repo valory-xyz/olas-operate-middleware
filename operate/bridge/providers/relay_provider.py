@@ -762,6 +762,12 @@ class RelayProvider(Provider):
             return None
         return steps[-1].get("requestId")
 
+    def _quote_source(self, provider_request: ProviderRequest) -> str:
+        """Relay and its `requestId`, if the reply has one."""
+        source = super()._quote_source(provider_request)
+        request_id = self._get_request_id(provider_request)
+        return f"{source} (requestId {request_id})" if request_id else source
+
     def _get_explorer_link(self, provider_request: ProviderRequest) -> t.Optional[str]:
         """Get the explorer link for a transaction."""
         if not provider_request.execution_data:

@@ -50,7 +50,7 @@ def marketplace_mech(marketplace: str) -> MechChoice:
     return MechChoice(marketplace=marketplace, mech=mech, service_id=service_id)
 
 
-#: The mech used where a staking contract names no marketplace.
+#: The mech used where a staking contract names no marketplace, or none that Pearl knows.
 DIRECT_MECH = MechChoice(
     marketplace=None, mech="0x77af31De935740567Cf4fF1986D04B2c964A786a", service_id=0
 )
@@ -261,8 +261,8 @@ def get_staking_terms(
 
 def is_known_mech(mech: str) -> bool:
     """Whether Pearl uses this mech, directly or through a marketplace."""
-    known = {DIRECT_MECH.mech, *(mech_ for mech_, _ in DEFAULT_PRIORITY_MECH.values())}
-    return mech.lower() in {mech_.lower() for mech_ in known}
+    known = (DIRECT_MECH.mech, *(mech_ for mech_, _ in DEFAULT_PRIORITY_MECH.values()))
+    return any(same_address(mech, mech_) for mech_ in known)
 
 
 def _comparable(value: t.Any) -> t.Any:

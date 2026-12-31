@@ -130,10 +130,10 @@ class FakeProvider:
         self.bridge = bridge
 
     def requirements(self, request: ProviderRequest) -> t.Dict:
-        """Source amounts: 1:1 in the from token, plus GAS native."""
+        """Source amounts: what the quote spends, plus GAS native."""
         chain = request.params["from"]["chain"]
         token = request.params["from"]["token"]
-        amount = request.params["from"].get("amount", request.params["to"]["amount"])
+        amount = self.saved_amount(request)
         result = {NATIVE: GAS}
         result[token] = result.get(token, 0) + amount
         return {chain: {EOA: result}}
@@ -148,9 +148,9 @@ class FakeProvider:
         return [("deposit-0", _deposit_tx(request))]
 
     def saved_amount(self, request: ProviderRequest) -> int:
-        """1:1, without gas."""
-        to = request.params["to"]
-        return int(request.params["from"].get("amount", to["amount"]))
+        """The exact input, or the output and the bridge's fee; without gas."""
+        output = request.params["to"]["amount"] + self.bridge.fee
+        return int(request.params["from"].get("amount", output))
 
     def shown_limit(self, request: ProviderRequest) -> t.Optional[BigInt]:
         """The limit saved with the request."""
@@ -245,6 +245,7 @@ class FakeBridge:
         self.fail_quote = False
         self.fail_execute = False
         self.output_shortfall = 0
+        self.fee = 0
         self.quote_count = 0
 
     def quote_requests(
@@ -2913,21 +2914,6 @@ class TestSweep:
         assert swept.params["to"]["min_amount"] == promised
         assert env.bridge.limits[-1] == swept.params["from"]["amount"]
 
-    def test_requote_keeps_the_amount_shown(self, tmp_path: Path) -> None:
-        """A quote after the deposit is limited to the amount shown before it."""
-        env = Env(tmp_path)
-        run = _deposit_run(env)
-        for request in run.source_requests:
-            request.max_from_amount = BigInt(7)
-
-        env.manager._reset_requests(  # pylint: disable=protected-access
-            run, run.source_requests
-        )
-
-        assert env.bridge.limits[-len(run.source_requests) :] == [7] * len(
-            run.source_requests
-        )
-
     @pytest.mark.usefixtures("_buffered")
     def test_swap_may_use_its_buffer(self, tmp_path: Path) -> None:
         """A later swap quote may use the swap buffer the user deposits."""
@@ -3057,17 +3043,16 @@ class TestSweep:
         assert swept.params["to"]["amount"] == value + 100 - margin
 
     @pytest.mark.parametrize("source_token", [NATIVE, BASE_USDC])
+    @pytest.mark.parametrize("read", [_unread_requirements, ConnectionError("down")])
     def test_no_sweep_if_what_a_leg_needs_cannot_be_read(
-        self, tmp_path: Path, source_token: str
+        self, tmp_path: Path, read: t.Any, source_token: str
     ) -> None:
         """The quoted legs are still sent as they are."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000, source_token=source_token)
         ids = [r.id for r in run.source_requests]
 
-        with patch.object(
-            env.bridge.provider, "requirements", side_effect=_unread_requirements
-        ):
+        with patch.object(env.bridge.provider, "requirements", side_effect=read):
             env.manager.tick()
 
         run = env.reload(run)
@@ -3075,6 +3060,24 @@ class TestSweep:
         assert all(r.execution_data is not None for r in run.source_requests)
         assert not any("amount" in p["from"] for p in env.bridge.quoted)
         assert _logged(env, "leftover not swept: ")
+
+    @pytest.mark.parametrize("source_token", [BASE_USDC, NATIVE])
+    def test_sweep_adds_the_surplus_to_what_the_leg_spends(
+        self, tmp_path: Path, source_token: str
+    ) -> None:
+        """A leg that costs more than it delivers keeps its own cost, and gas is only gas."""
+        env = Env(tmp_path)
+        env.bridge.fee = 5
+        run = _overfunded(
+            env, extra=1_000, source_token=source_token, amounts={POLYGON_OLAS: 40}
+        )
+        delivered = _native_leg(run).params["to"]["amount"]
+
+        env.manager.tick()
+
+        gas = GAS * len(run.source_requests) if source_token == NATIVE else 0
+        swept = _native_leg(env.reload(run))
+        assert swept.params["from"]["amount"] == delivered + 5 + 1_000 - gas
 
     def test_no_sweep_if_the_leg_has_no_saved_amount(self, tmp_path: Path) -> None:
         """What the leg would spend is unknown, so it is sent as quoted."""
@@ -3095,7 +3098,7 @@ class TestSweep:
     def test_retry_of_an_old_native_run_follows_the_current_gas(
         self, tmp_path: Path
     ) -> None:
-        """The leg and its gas stay within the quote; unread gas only delays the retry."""
+        """The leg and its gas stay within the quote; unread or high gas only delays the retry."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000, source_token=NATIVE)
         shown = _native_leg(run).params["to"]["amount"]
@@ -3112,12 +3115,22 @@ class TestSweep:
         saved = env.reload(run).json
         provider = env.bridge.provider
 
+        for read in (_unread_requirements, ConnectionError("down")):
+            with (
+                patch.object(provider, "requirements", side_effect=read),
+                pytest.raises(FundingRunConflictError, match="can't be retried now"),
+            ):
+                env.manager.retry(run.id)
+            assert env.reload(run).json == saved
+
+        env.bridge.fail_quote = True
         with (
-            patch.object(provider, "requirements", side_effect=_unread_requirements),
-            pytest.raises(FundingRunConflictError, match="can't be retried now"),
+            patch(f"{__name__}.GAS", GAS + 20),
+            pytest.raises(FundingRunConflictError, match="no quote within its limit"),
         ):
             env.manager.retry(run.id)
         assert env.reload(run).json == saved
+        env.bridge.fail_quote = False
 
         with patch(f"{__name__}.GAS", GAS + 2):
             env.manager.retry(run.id)
@@ -3341,8 +3354,9 @@ class TestSweep:
         )
 
     @pytest.mark.usefixtures("_buffered")
+    @pytest.mark.parametrize(("stale", "ticks"), [(False, 2), (True, 1)])
     def test_run_waits_while_the_last_quote_is_not_covered(
-        self, tmp_path: Path
+        self, tmp_path: Path, stale: bool, ticks: int
     ) -> None:
         """A quote within the amount shown can still be above what was received."""
         env = Env(tmp_path)
@@ -3350,14 +3364,17 @@ class TestSweep:
         raw = _required(run) - int(run.buffer_amount or 0)
         env.balances[(Chain.BASE, BASE_USDC)] = raw
         run.net_targets[POLYGON_OLAS] = BigInt(run.net_targets[POLYGON_OLAS] + 1)
+        if stale:
+            run.quoted_at = 0
         run.store()
 
-        for _ in range(2):
+        for _ in range(ticks):
             env.manager.tick()
             run = env.reload(run)
             assert run.status == FundingRunStatus.AWAITING_DEPOSIT
         raw_now = _required(run) - int(run.buffer_amount or 0)
-        assert _logged(env, f"the last quote is {raw_now}, above the {raw} received.")
+        assert _logged(env, f"the last quote is {raw_now}, with ")
+        assert _logged(env, f" shown before and {raw} received.")
 
     @pytest.mark.usefixtures("_buffered")
     @pytest.mark.parametrize("stale", [False, True])

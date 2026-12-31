@@ -44,8 +44,7 @@ from operate.serialization import BigInt
 from operate.services.manage import ServiceManager
 from operate.utils.gnosis import (
     get_asset_balance,
-    get_owners,
-    log_unexpected_owners,
+    read_pearl_wallet_owners,
 )
 from operate.wallet.master import MasterWallet, MasterWalletManager
 
@@ -87,15 +86,13 @@ def _read_owners(
     chain: Chain, safe: str, wallet: MasterWallet, *new_addresses: str
 ) -> t.List[str]:
     """Owners of a Pearl Wallet; other than its keys and backup owner, they are logged."""
-    owners = get_owners(ledger_api=get_default_ledger_api(chain), safe=safe)
-    log_unexpected_owners(
+    return read_pearl_wallet_owners(
+        get_default_ledger_api(chain),
         chain,
         safe,
-        owners,
         [wallet.address, *new_addresses],
         wallet.canonical_backup_owner,
     )
-    return owners
 
 
 class WalletRecoveryManager:

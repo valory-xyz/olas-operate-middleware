@@ -676,8 +676,10 @@ class TestGetMechConfigs:
         requester.get_instance.return_value.functions.mechMarketplace.return_value.call.side_effect = [
             marketplace
         ]
+        sftxb = MagicMock()
+        sftxb.get_staking_params.return_value = {"activity_checker": "0xchecker"}
         with (
-            patch.object(manager, "get_eth_safe_tx_builder"),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
             patch(
                 "operate.services.manage.MechActivityContract.from_dir",
                 return_value=activity,
@@ -726,8 +728,15 @@ class TestGetMechConfigs:
     ) -> None:
         """A mech or marketplace Pearl doesn't know is replaced by the default mech."""
         result = self._custom_contract_mech(tmp_path, agent_mech, marketplace)
-        if isinstance(agent_mech, Exception):
-            assert "contract 0x5a4e000000000000000000000000000000000004" in caplog.text
+        (warning,) = [
+            record.getMessage()
+            for record in caplog.records
+            if "No known mech" in record.getMessage()
+        ]
+        assert "contract 0x5a4e000000000000000000000000000000000004 on gnosis" in (
+            warning
+        )
+        assert "activity_checker='0xchecker'" in warning
 
         assert not result.use_mech_marketplace
         assert result.mech_marketplace_address == ZERO_ADDRESS
@@ -754,8 +763,7 @@ _OLAS_TOKEN = "0x01a5000000000000000000000000000000000001"  # nosec
 _MASTER_SAFE = "0xd5afe00000000000000000000000000000000002"
 _AGENT = "0xaaaa"
 _NEW_SAFE = "0x5afe000000000000000000000000000000000002"
-#: The initial funding of the mocked service.
-_DUE = {_AGENT: {ZERO_ADDRESS: 5}}
+_INITIAL_FUNDING = {_AGENT: {ZERO_ADDRESS: 5}}
 _STAKING_CONTRACT = STAKING[Chain.GNOSIS]["omenstrat_viii"]
 _STAKE = 50 * 10**18
 _STAKING_PARAMS: t.Dict[str, t.Any] = {
@@ -778,18 +786,20 @@ def _patch_wallet_and_staking(
     staking_contract: t.Optional[str], owners: t.Sequence[str]
 ) -> t.Iterator[None]:
     """Set the target staking contract, the next new Agent Wallet and its owners."""
+
+    def _new_wallet(
+        chain: Chain, agent: str, service_id: int, **_: t.Any
+    ) -> NewAgentWallet:
+        assert (chain, agent) == (Chain.GNOSIS, _AGENT)
+        return NewAgentWallet(salt=service_id, address=_NEW_SAFE)
+
     with (
         patch(
             "operate.services.manage.get_staking_contract",
             return_value=staking_contract,
         ),
         patch("operate.services.manage.get_asset_balance", return_value=10**30),
-        patch(
-            "operate.services.manage.new_agent_wallet",
-            side_effect=lambda service_id, **_: NewAgentWallet(
-                salt=service_id, address=_NEW_SAFE
-            ),
-        ),
+        patch("operate.services.manage.new_agent_wallet", side_effect=_new_wallet),
         patch("operate.services.agent_wallet.get_owners", return_value=list(owners)),
     ):
         yield
@@ -829,7 +839,7 @@ def _make_manager_with_service(
     chain_config.chain_data.token = token
     chain_config.chain_data.multisig = multisig
     chain_config.chain_data.initial_funding_due = None
-    service.get_initial_funding_amounts.return_value = {_CHAIN: _DUE}
+    service.get_initial_funding_amounts.return_value = {_CHAIN: _INITIAL_FUNDING}
     service.set_wallet_to_fund.side_effect = partial(
         Service.set_wallet_to_fund, service
     )
@@ -1691,7 +1701,7 @@ class TestDeployRecoveryModuleGate:
             assert run["raised"] is None
             assert run["chain_data"].multisig == _NEW_SAFE
             fund.assert_called_once_with(run["service"], Chain.GNOSIS, retry=False)
-            assert run["stored"][-1] == (_NEW_SAFE, _DUE)
+            assert run["stored"][-1] == (_NEW_SAFE, _INITIAL_FUNDING)
         else:
             assert isinstance(run["raised"], ReplyRefusedError)
             assert run["chain_data"].multisig == ZERO_ADDRESS
@@ -1744,6 +1754,8 @@ class TestDeployRecoveryModuleGate:
 
         assert isinstance(run["raised"], ReplyRefusedError)
         assert check.call_args.kwargs["reported"] == _SERVICE_SAFE
+        assert check.call_args.kwargs["service_id"] == 7
+        assert check.call_args.kwargs["chain"] == Chain.GNOSIS
         assert check.call_args.kwargs["agent"] == _AGENT
         assert check.call_args.kwargs["master_safe"] == _MASTER_SAFE
         assert run["chain_data"].multisig == saved
@@ -1781,8 +1793,8 @@ class TestDeployRecoveryModuleGate:
         assert run["reached_teardown"]
         chain_data = run["build_prefix"].call_args.kwargs["chain_data"]
         assert chain_data.multisig == _SERVICE_SAFE
-        assert chain_data.initial_funding_due == _DUE
-        assert run["stored"][0] == (_SERVICE_SAFE, _DUE)
+        assert chain_data.initial_funding_due == _INITIAL_FUNDING
+        assert run["stored"][0] == (_SERVICE_SAFE, _INITIAL_FUNDING)
 
     def test_another_agent_wallet_after_the_deployment_is_refused(
         self, tmp_path: Path
@@ -1816,7 +1828,7 @@ class TestDeployRecoveryModuleGate:
         )
 
         assert first["raised"] is error
-        assert first["stored"][-1] == (_NEW_SAFE, _DUE)
+        assert first["stored"][-1] == (_NEW_SAFE, _INITIAL_FUNDING)
 
         retry = self._run_deployed_update(
             tmp_path,
@@ -1824,7 +1836,7 @@ class TestDeployRecoveryModuleGate:
             None,
             is_update=False,
             multisig=_NEW_SAFE,
-            funding_due=_DUE,
+            funding_due=_INITIAL_FUNDING,
         )
 
         assert retry["raised"] is None
@@ -2020,10 +2032,9 @@ class TestDeployRecoveryModuleGate:
                 ("PRIORITY_MECH_SERVICE_ID", 99),
             )
         }
-        with patch(f"{__name__}._make_mock_service", wraps=_make_mock_service) as make:
-            service = _make_mock_service()
-            service.env_variables = env_variables if chosen_by_user else {}
-            make.side_effect = lambda **_: service
+        service = _make_mock_service()
+        service.env_variables = env_variables if chosen_by_user else {}
+        with patch(f"{__name__}._make_mock_service", return_value=service):
             run = self._run_staked_deploy(
                 tmp_path, OnChainState.PRE_REGISTRATION, _STAKING_PARAMS
             )
@@ -3219,7 +3230,12 @@ class TestDrain:
         service = _make_mock_service()
         service.chain_configs = {_CHAIN: MagicMock(), "base": MagicMock()}
         for config in service.chain_configs.values():
-            config.chain_data.initial_funding_due = _DUE
+            config.chain_data.initial_funding_due = _INITIAL_FUNDING
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        stored: t.List[t.Any] = []
+        service.store.side_effect = lambda: stored.append(
+            chain_data.initial_funding_due
+        )
         if failing is not None:
             getattr(manager.funding_manager, failing).side_effect = RuntimeError("no")
 
@@ -3229,12 +3245,9 @@ class TestDrain:
         ):
             manager.drain("sc-1", _CHAIN, "0xWithdrawal")
 
-        due = {
-            chain: config.chain_data.initial_funding_due
-            for chain, config in service.chain_configs.items()
-        }
-        assert due == {_CHAIN: _DUE if failing else None, "base": _DUE}
-        assert service.store.called is (failing is None)
+        assert stored == ([] if failing else [None])
+        on_base = service.chain_configs["base"].chain_data
+        assert on_base.initial_funding_due == _INITIAL_FUNDING
 
     def test_drain_acquires_withdrawal_lock(self, tmp_path: Path) -> None:
         """drain() holds the per-(service, chain) withdrawal lock while draining.

@@ -37,7 +37,7 @@ from operate.ledger.profiles import (
 )
 from operate.ledger.staking_terms import DIRECT_MECH, STAKING_TERMS, marketplace_mech
 from operate.operate_types import Chain
-from operate.utils.safe_address import _PROXY_CREATION_CODE
+from operate.utils.safe_address import PROXY_CREATION_CODE
 
 _MULTICALL = Web3.to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
 _MULTICALL_ABI = [
@@ -190,7 +190,7 @@ def test_tables_match_chain(chain: Chain) -> None:
     manager = _read(w3, [registry], {"manager": "address"})[registry]["manager"]
     assert manager == SERVICE_MANAGERS[chain]
     code = _read(w3, [PROXY_FACTORY_CONTRACT], {"proxyCreationCode": "bytes"})
-    assert code[PROXY_FACTORY_CONTRACT]["proxyCreationCode"] == _PROXY_CREATION_CODE
+    assert code[PROXY_FACTORY_CONTRACT]["proxyCreationCode"] == PROXY_CREATION_CODE
     assert w3.eth.get_code(Web3.to_checksum_address(SAFE_CONTRACT))
 
     assert _staking_mismatches(w3, chain) == []

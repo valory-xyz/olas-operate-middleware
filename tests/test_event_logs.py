@@ -20,7 +20,7 @@
 """Tests for operate.utils.event_logs."""
 
 import typing as t
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -82,7 +82,18 @@ def test_range_grows_again_after_an_outage(sleep: MagicMock) -> None:
     assert _search(rpc) == [3]
 
     assert len(rpc.requests) < 200
-    assert sleep.call_count == 4
+    assert sleep.call_args_list == [call(1)] * 4
+
+
+def test_range_grows_only_after_successes_in_a_row() -> None:
+    """A failure starts the count of successes again."""
+    rpc = _FakeRpc([], max_range=30_000)
+
+    _search(rpc, 1_000_000)
+
+    sizes = [end - start + 1 for start, end in rpc.requests]
+    # 100_000 and 50_000 fail; each larger range is tried after five that work.
+    assert sizes[:14] == [100_000, 50_000, *[25_000] * 5, 50_000, *[25_000] * 5, 50_000]
 
 
 def test_few_requests_fail_with_a_limited_range() -> None:

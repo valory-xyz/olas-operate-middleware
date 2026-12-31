@@ -24,7 +24,6 @@ import multiprocessing
 import os
 import shutil
 import sys
-import time
 import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -61,72 +60,14 @@ from operate.services.service import (
     remove_service_network,
 )
 
+from tests.service_files import AGENT_ADDR, HASH, make_service
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-_AGENT_ADDR = "0x" + "a" * 40
 KEY_SECRET = "per-start-key-secret"  # nosec B105
 _MULTISIG_ADDR = "0x" + "b" * 40
-_HASH = "bafybeidicxsruh3r4a2xarawzan6ocwyvpn3ofv42po5kxf7x6ck7kn22u"
-
-
-def _write_service_config(service_dir: Path, **overrides: t.Any) -> None:
-    """Write a minimal v9 service config.json to service_dir."""
-    cfg: t.Dict[str, t.Any] = {
-        "version": 9,
-        "service_config_id": "sc-00000000-0000-0000-0000-000000000000",
-        "hash": _HASH,
-        "hash_history": {str(int(time.time())): _HASH},
-        "agent_addresses": [_AGENT_ADDR],
-        "home_chain": "gnosis",
-        "chain_configs": {
-            "gnosis": {
-                "ledger_config": {"rpc": "https://rpc.gnosis.io", "chain": "gnosis"},
-                "chain_data": {
-                    "instances": [_AGENT_ADDR],
-                    "token": -1,
-                    "multisig": None,
-                    "staked": False,
-                    "on_chain_state": 1,
-                    "user_params": {
-                        "staking_program_id": "no_staking",
-                        "nft": "bafybeinft",
-                        "agent_id": 25,
-                        "cost_of_bond": 10000000000000000,
-                        "fund_requirements": {
-                            ZERO_ADDRESS: {
-                                "agent": 100000000000000000,
-                                "safe": 5000000000000000000,
-                            }
-                        },
-                    },
-                },
-            }
-        },
-        "description": "Test service",
-        "env_variables": {},
-        "package_path": "trader_pearl",
-        "name": "Test",
-        "agent_release": {
-            "is_aea": True,
-            "repository": {
-                "owner": "valory-xyz",
-                "name": "trader",
-                "version": "v0.0.1",
-            },
-        },
-    }
-    cfg.update(overrides)
-    (service_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-
-
-def _make_service(tmp_path: Path, **overrides: t.Any) -> Service:
-    """Create a Service on disk and load it."""
-    service_dir = tmp_path / "sc-test"
-    service_dir.mkdir(parents=True)
-    _write_service_config(service_dir, **overrides)
-    return Service.load(path=service_dir)
 
 
 def _write_agent_run_log(service_path: Path, content: str) -> None:
@@ -1023,10 +964,10 @@ class TestDeploymentBuild:
         depl = Deployment.new(path=tmp_path)
         mock_service = self._make_mock_service()
         mock_service.agent_release = {"is_aea": is_aea}
-        mock_service.agent_addresses = [_AGENT_ADDR]
+        mock_service.agent_addresses = [AGENT_ADDR]
         mock_service.env_variables_as_environment.return_value = {"TEMPLATE": "1"}
         mock_km = MagicMock()
-        mock_km.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
+        mock_km.get_encrypted_with.return_value = {"address": AGENT_ADDR}
 
         with (
             patch("operate.services.service.Service.load", return_value=mock_service),
@@ -1047,12 +988,12 @@ class TestDeploymentBuild:
         mock_clear.assert_called_once_with(force=True)
         mock_child.assert_called_once_with(
             env={**os.environ, "TEMPLATE": "1"},
-            keys=[{"address": _AGENT_ADDR}],
+            keys=[{"address": AGENT_ADDR}],
             chain=None,
             with_tm=is_aea,
         )
         mock_service.consume_env_variables.assert_not_called()
-        mock_km.get_encrypted_with.assert_called_once_with(_AGENT_ADDR, KEY_SECRET)
+        mock_km.get_encrypted_with.assert_called_once_with(AGENT_ADDR, KEY_SECRET)
 
     def test_build_host_keeps_existing_build_without_force(
         self, tmp_path: Path
@@ -1273,7 +1214,7 @@ class TestHostBuildChildProcess:
             yield
 
     def _build(self, tmp_path: Path, fake: t.Callable) -> t.Tuple[Deployment, Path]:
-        service = _make_service(
+        service = make_service(
             tmp_path,
             env_variables={
                 "TEMPLATE_VAR": {
@@ -1286,7 +1227,7 @@ class TestHostBuildChildProcess:
         )
         depl = Deployment.new(path=service.path)
         keys_manager = MagicMock()
-        keys_manager.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
+        keys_manager.get_encrypted_with.return_value = {"address": AGENT_ADDR}
         with (
             patch.object(Deployment, "_build_host", fake),
             patch(
@@ -1314,7 +1255,7 @@ class TestHostBuildChildProcess:
         assert json.loads((path / "seen.json").read_text(encoding="utf-8")) == {
             "TEMPLATE_VAR": "from-template",
             "PARENT_VAR": "parent",
-            "keys": [{"address": _AGENT_ADDR}],
+            "keys": [{"address": AGENT_ADDR}],
         }
         assert depl.status == DeploymentStatus.BUILT
 
@@ -1382,14 +1323,14 @@ class TestHostBuildChildProcess:
 
 def test_host_build_error_reaches_caller_under_spawn(tmp_path: Path) -> None:
     """Under `spawn` (macOS, Windows), the real build's error reaches the caller and the environment is unchanged."""
-    service = _make_service(tmp_path)
+    service = make_service(tmp_path)
     # The child gets none of this test's patches: give it the package so it needs no download.
     shutil.copytree(
         Path(__file__).parent / "packages" / "trader_pearl",
         service.path / service.package_path,
     )
     keys_manager = MagicMock()
-    keys_manager.get_encrypted_with.return_value = {"address": _AGENT_ADDR}
+    keys_manager.get_encrypted_with.return_value = {"address": AGENT_ADDR}
     environment = dict(os.environ)
 
     with (
@@ -1467,7 +1408,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         self, tmp_path: Path, version: str, use_docker: bool, use_kubernetes: bool
     ) -> None:
         """Every deployment path sees the template's release tag, unparsed."""
-        service = _make_service(
+        service = make_service(
             tmp_path, agent_release={"is_aea": True, "repository": {"version": version}}
         )
 
@@ -1496,7 +1437,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         use_kubernetes: bool,
     ) -> None:
         """No release tag on the service: the daemon's own value is dropped, and nothing, not even empty, is set."""
-        service = _make_service(tmp_path, agent_release=agent_release)
+        service = make_service(tmp_path, agent_release=agent_release)
 
         with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "stale"}):
             seen = _build_and_capture_env(
@@ -1512,7 +1453,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         self, tmp_path: Path, use_docker: bool, use_kubernetes: bool
     ) -> None:
         """A user or template variable of the same name loses to agent_release."""
-        service = _make_service(
+        service = make_service(
             tmp_path,
             agent_release=_RELEASE,
             env_variables={
@@ -1531,7 +1472,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         self, tmp_path: Path, use_docker: bool, use_kubernetes: bool
     ) -> None:
         """The daemon's own value is unchanged after any build."""
-        service = _make_service(tmp_path, agent_release=_RELEASE)
+        service = make_service(tmp_path, agent_release=_RELEASE)
 
         with patch.dict(os.environ, {AGENT_RELEASE_ENV_VAR: "prior"}):
             seen = _build_and_capture_env(
@@ -1548,7 +1489,7 @@ class TestDeploymentBuildAgentReleaseEnv:
         self, tmp_path: Path
     ) -> None:
         """A docker or k8s build that raises does not leak its tag into the next service's build."""
-        service = _make_service(tmp_path, agent_release=_RELEASE)
+        service = make_service(tmp_path, agent_release=_RELEASE)
         depl = Deployment.new(path=service.path)
 
         with (
@@ -1575,7 +1516,7 @@ class TestEnvVariablesAsEnvironmentRelease:
 
     def test_tag_follows_the_service_variables(self, tmp_path: Path) -> None:
         """The tag is added after the service's own entries, which stay as they are."""
-        service = _make_service(
+        service = make_service(
             tmp_path,
             agent_release=_RELEASE,
             env_variables={"OTHER": {"value": "x", "provision_type": "fixed"}},
@@ -1590,13 +1531,13 @@ class TestEnvVariablesAsEnvironmentRelease:
 
     def test_no_tag_without_a_version(self, tmp_path: Path) -> None:
         """A service with no release version gets no entry, not even an empty one."""
-        service = _make_service(tmp_path, agent_release={"is_aea": True})
+        service = make_service(tmp_path, agent_release={"is_aea": True})
 
         assert service.env_variables_as_environment() == {}
 
     def test_own_variable_is_dropped_without_a_version(self, tmp_path: Path) -> None:
         """Without a release version, a same-named service variable is not passed on either."""
-        service = _make_service(
+        service = make_service(
             tmp_path,
             agent_release={"is_aea": True},
             env_variables={
@@ -1689,7 +1630,7 @@ class TestServiceHelperProperty:
 
     def test_helper_created_on_first_access(self, tmp_path: Path) -> None:
         """Service.helper creates ServiceHelper on first access."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         mock_helper = MagicMock()
 
         with (
@@ -1702,7 +1643,7 @@ class TestServiceHelperProperty:
 
     def test_helper_cached_after_first_access(self, tmp_path: Path) -> None:
         """Service.helper returns the same instance on repeated access."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         mock_helper = MagicMock()
 
         with (
@@ -1724,7 +1665,7 @@ class TestServiceDeploymentProperty:
 
     def test_deployment_creates_new_if_missing(self, tmp_path: Path) -> None:
         """Deployment property calls Deployment.new() when deployment.json missing."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         # Ensure no deployment.json
         depl_json = service.path / DEPLOYMENT_JSON
         if depl_json.exists():
@@ -1736,7 +1677,7 @@ class TestServiceDeploymentProperty:
 
     def test_deployment_loads_existing(self, tmp_path: Path) -> None:
         """Deployment property loads existing deployment.json."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         # Create a deployment first
         Deployment.new(path=service.path)
 
@@ -1745,7 +1686,7 @@ class TestServiceDeploymentProperty:
 
     def test_deployment_handles_json_decode_error(self, tmp_path: Path) -> None:
         """Deployment property falls back to Deployment.new() on JSONDecodeError."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         depl_json = service.path / DEPLOYMENT_JSON
         depl_json.write_text("not valid json", encoding="utf-8")
 
@@ -1763,7 +1704,7 @@ class TestServiceEnsurePackageExists:
 
     def test_no_download_when_package_exists(self, tmp_path: Path) -> None:
         """_ensure_package_exists() does not call IPFSTool when package dir exists."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         # Create the package directory with service.yaml
         pkg_dir = service.path / service.package_path
         pkg_dir.mkdir(parents=True)
@@ -1776,7 +1717,7 @@ class TestServiceEnsurePackageExists:
 
     def test_downloads_when_package_missing(self, tmp_path: Path) -> None:
         """_ensure_package_exists() downloads the verified package when it is missing."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         with (
             patch(
@@ -1787,7 +1728,7 @@ class TestServiceEnsurePackageExists:
         ):
             service._ensure_package_exists()
 
-        mock_download.assert_called_once_with(hash_id=_HASH, target_dir=service.path)
+        mock_download.assert_called_once_with(hash_id=HASH, target_dir=service.path)
         assert service.package_path == Path("downloaded_pkg")
         mock_store.assert_called_once()
 
@@ -1844,7 +1785,7 @@ class TestRemoveLatestHealthcheck:
 
     def test_removes_healthcheck_file_when_exists(self, tmp_path: Path) -> None:
         """remove_latest_healthcheck() deletes HEALTHCHECK_JSON when it exists."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         hc_path = service.path / HEALTHCHECK_JSON
         hc_path.write_text("{}", encoding="utf-8")
 
@@ -1854,7 +1795,7 @@ class TestRemoveLatestHealthcheck:
 
     def test_no_error_when_healthcheck_missing(self, tmp_path: Path) -> None:
         """remove_latest_healthcheck() does nothing when file doesn't exist."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         # File doesn't exist
         service.remove_latest_healthcheck()  # should not raise
 
@@ -1862,7 +1803,7 @@ class TestRemoveLatestHealthcheck:
         self, tmp_path: Path, capsys: pytest.CaptureFixture
     ) -> None:
         """remove_latest_healthcheck() prints an exception message on unlink failure."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         hc_path = service.path / HEALTHCHECK_JSON
         hc_path.write_text("{}", encoding="utf-8")
 
@@ -1924,7 +1865,7 @@ def patch_update_deps(service: Service, public_id: str = _CURRENT_PUBLIC_ID) -> 
 def update_template(service: Service, **overrides: t.Any) -> t.Dict[str, t.Any]:
     """Return a minimal update template."""
     tpl: t.Dict[str, t.Any] = {
-        "hash": _HASH,
+        "hash": HASH,
         "name": "Test",
         "description": "desc",
         "home_chain": "gnosis",
@@ -1941,7 +1882,7 @@ class TestServiceUpdate:
 
     def test_update_raises_on_different_public_id(self, tmp_path: Path) -> None:
         """update() raises ValueError when public IDs differ and allow=False."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         with (
             patch(
@@ -1964,7 +1905,7 @@ class TestServiceUpdate:
         self, tmp_path: Path
     ) -> None:
         """update() succeeds when allow_different_service_public_id=True."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         with (
             patch(
@@ -1989,7 +1930,7 @@ class TestServiceUpdate:
 
     def test_build_after_update_sets_the_new_tag(self, tmp_path: Path) -> None:
         """A template that moves the service to a new hash and tag gives the next build the new tag."""
-        service = _make_service(tmp_path, agent_release=_RELEASE)
+        service = make_service(tmp_path, agent_release=_RELEASE)
         new_release = {
             **_RELEASE,
             "repository": {**_RELEASE["repository"], "version": "v0.44.0"},
@@ -2006,7 +1947,7 @@ class TestServiceUpdate:
 
     def test_update_adds_new_hash_to_history(self, tmp_path: Path) -> None:
         """update() appends new hash to hash_history when hash changes."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         original_history_len = len(service.hash_history)
 
         with patch_update_deps(service):
@@ -2017,17 +1958,17 @@ class TestServiceUpdate:
 
     def test_update_does_not_duplicate_hash_in_history(self, tmp_path: Path) -> None:
         """update() does not append to hash_history when hash is unchanged."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         original_history_len = len(service.hash_history)
 
         with patch_update_deps(service):
-            service.update(update_template(service, hash=_HASH))
+            service.update(update_template(service, hash=HASH))
 
         assert len(service.hash_history) == original_history_len
 
     def test_update_partial_env_variables_uses_setdefault(self, tmp_path: Path) -> None:
         """update() with partial_update=True merges env_variables via setdefault."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "EXISTING": {
                 "value": "old",
@@ -2059,7 +2000,7 @@ class TestServiceUpdate:
         self, tmp_path: Path
     ) -> None:
         """update() with partial_update=False replaces env_variables entirely."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "EXISTING": {
                 "value": "old",
@@ -2089,7 +2030,7 @@ class TestServiceUpdate:
 
     def test_update_existing_chain_keeps_on_chain_data(self, tmp_path: Path) -> None:
         """update() keeps on-chain data for existing chains."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.token = 999
 
         template = update_template(
@@ -2113,7 +2054,7 @@ class TestServiceUpdate:
 
     def test_update_new_chain_adds_full_config(self, tmp_path: Path) -> None:
         """update() adds full chain config for chains not in existing chain_configs."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         template = update_template(
             service,
@@ -2136,7 +2077,7 @@ class TestServiceUpdate:
 
     def test_update_replaces_the_previous_package(self, tmp_path: Path) -> None:
         """update() passes the previous package dir to download_verified as `replaces`."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         old_pkg_dir = service.path / service.package_path
 
         with (
@@ -2154,7 +2095,7 @@ class TestServiceUpdate:
         self, tmp_path: Path
     ) -> None:
         """update() with partial_update=True merges existing chain's user_params."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         original_staking = service.chain_configs[
             "gnosis"
         ].chain_data.user_params.staking_program_id
@@ -2188,7 +2129,7 @@ class TestServiceUpdate:
         self, tmp_path: Path, partial_update: bool
     ) -> None:
         """update() sets an existing chain's ledger rpc and keeps its on-chain data."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         chain_data = service.chain_configs["gnosis"].chain_data
         chain_data.token = 999
         chain_data.multisig = _MULTISIG_ADDR
@@ -2214,14 +2155,14 @@ class TestServiceUpdate:
         )
         assert chain_config.chain_data.token == 999
         assert chain_config.chain_data.multisig == _MULTISIG_ADDR
-        assert chain_config.chain_data.instances == [_AGENT_ADDR]
+        assert chain_config.chain_data.instances == [AGENT_ADDR]
         assert chain_config.chain_data.user_params.json == original_user_params
 
     def test_update_partial_with_only_rpc_keeps_user_params(
         self, tmp_path: Path
     ) -> None:
         """A partial update carrying only rpc changes the rpc and no user_params."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         original_user_params = service.chain_configs[
             "gnosis"
         ].chain_data.user_params.json
@@ -2248,7 +2189,7 @@ class TestServiceUpdate:
         self, tmp_path: Path, partial_update: bool
     ) -> None:
         """An update without rpc keeps the saved rpc rather than the package default."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
         user_params = service.chain_configs["gnosis"].chain_data.user_params.json
 
@@ -2273,7 +2214,7 @@ class TestServiceUpdate:
         self, tmp_path: Path, rpc: t.Optional[str]
     ) -> None:
         """An empty or null rpc does not replace the saved rpc."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.chain_configs["gnosis"].ledger_config.rpc = "https://saved.example"
 
         template = update_template(service, configurations={"gnosis": {"rpc": rpc}})
@@ -2287,7 +2228,7 @@ class TestServiceUpdate:
 
     def test_update_new_chain_uses_template_rpc(self, tmp_path: Path) -> None:
         """update() gives a new chain the template's rpc."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         template = update_template(
             service,
@@ -2349,7 +2290,7 @@ class TestSavedTokenSpelling:
 
     def _service_dir(self, tmp_path: Path) -> Path:
         """A service directory whose saved file has the wrong spelling."""
-        service_dir = _make_service(tmp_path).path
+        service_dir = make_service(tmp_path).path
         config = self._config(service_dir)
         self._tokens(config).update(self.REQUIREMENTS)
         (service_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
@@ -2390,7 +2331,7 @@ class TestSavedTokenSpelling:
         self, tmp_path: Path, partial_update: bool
     ) -> None:
         """A full and a partial update both correct the template's spelling."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         template = update_template(
             service,
             configurations=self.CONFIGURATIONS,
@@ -2406,10 +2347,10 @@ class TestSavedTokenSpelling:
     ) -> None:
         """A new service is saved with the checksum spelling."""
         service = Service.new(
-            agent_addresses=[_AGENT_ADDR],
+            agent_addresses=[AGENT_ADDR],
             service_template={
                 "name": "Test",
-                "hash": _HASH,
+                "hash": HASH,
                 "description": "desc",
                 "home_chain": "gnosis",
                 "env_variables": {},
@@ -2444,7 +2385,7 @@ class TestUpdateUserParamsFromTemplate:
 
     def test_updates_rpc_and_user_params(self, tmp_path: Path) -> None:
         """update_user_params_from_template() updates rpc and user_params for each chain."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         original_rpc = service.chain_configs["gnosis"].ledger_config.rpc
 
         template: t.Dict[str, t.Any] = {
@@ -2489,7 +2430,7 @@ class TestConsumeEnvVariables:
 
     def test_sets_env_variables_from_service(self, tmp_path: Path) -> None:
         """consume_env_variables() sets each env_variable into os.environ."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "MY_TEST_VAR_UNIT2": {
                 "value": "hello_world",
@@ -2508,7 +2449,7 @@ class TestConsumeEnvVariables:
 
     def test_converts_non_string_value_to_string(self, tmp_path: Path) -> None:
         """consume_env_variables() converts non-string values to strings."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "INT_VAR_UNIT2": {
                 "value": 42,
@@ -2527,7 +2468,7 @@ class TestConsumeEnvVariables:
 
     def test_missing_value_key_sets_empty_string(self, tmp_path: Path) -> None:
         """consume_env_variables() sets empty string when 'value' key is absent."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "EMPTY_VAR_UNIT2": {
                 "provision_type": "computed",
@@ -2554,7 +2495,7 @@ class TestUpdateEnvVariablesValues:
 
     def _make_service_with_computed_var(self, tmp_path: Path) -> Service:
         """Return a Service with a COMPUTED env variable."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "COMPUTED_VAR": {
                 "value": "oldval",
@@ -2584,7 +2525,7 @@ class TestUpdateEnvVariablesValues:
 
     def test_does_not_update_fixed_provision_type(self, tmp_path: Path) -> None:
         """update_env_variables_values() ignores FIXED variables."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.env_variables = {
             "FIXED_VAR": {
                 "value": "fixedval",
@@ -2602,7 +2543,7 @@ class TestUpdateEnvVariablesValues:
 
     def test_raises_when_undefined_var_and_except_flag(self, tmp_path: Path) -> None:
         """update_env_variables_values() raises ValueError for undefined var when except_if_undefined=True."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         with pytest.raises(ValueError, match="not present on service configuration"):
             service.update_env_variables_values(
@@ -2611,7 +2552,7 @@ class TestUpdateEnvVariablesValues:
 
     def test_silent_when_undefined_var_and_no_except_flag(self, tmp_path: Path) -> None:
         """update_env_variables_values() is silent for undefined var when except_if_undefined=False."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         service.update_env_variables_values(
             {"NONEXISTENT_VAR": "value"}, except_if_undefined=False
@@ -2629,13 +2570,11 @@ class TestServiceGetBalances:
 
     def test_fallback_chain_uses_default_ledger_api(self, tmp_path: Path) -> None:
         """get_balances() uses get_default_ledger_api for chains not in chain_configs."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         # Override get_initial_funding_amounts to return a chain not in chain_configs
         service.chain_configs = {}  # Clear chain_configs
-        mock_amounts = ChainAmounts(
-            {"gnosis": {_AGENT_ADDR: {ZERO_ADDRESS: BigInt(0)}}}
-        )
+        mock_amounts = ChainAmounts({"gnosis": {AGENT_ADDR: {ZERO_ADDRESS: BigInt(0)}}})
 
         mock_ledger_api = MagicMock()
         mock_ledger_api.api.eth.get_balance.return_value = 0
@@ -2663,10 +2602,10 @@ class TestServiceGetBalances:
     ) -> None:
         """get_balances() initializes ZERO_ADDRESS to 0 and deletes wrapped asset."""
         wrapped_asset = "0x" + "e" * 40
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         mock_amounts = ChainAmounts(
-            {"gnosis": {_AGENT_ADDR: {wrapped_asset: BigInt(500)}}}
+            {"gnosis": {AGENT_ADDR: {wrapped_asset: BigInt(500)}}}
         )
 
         mock_ledger_api = MagicMock()
@@ -2688,7 +2627,7 @@ class TestServiceGetBalances:
             result = service.get_balances(unify_wrapped_native_tokens=True)
 
         # wrapped_asset should be removed, ZERO_ADDRESS should have 500 (0 + 500)
-        gnosis_assets = result["gnosis"][_AGENT_ADDR]
+        gnosis_assets = result["gnosis"][AGENT_ADDR]
         assert wrapped_asset not in gnosis_assets
         assert ZERO_ADDRESS in gnosis_assets
         assert gnosis_assets[ZERO_ADDRESS] == 500
@@ -2696,13 +2635,13 @@ class TestServiceGetBalances:
     def test_wrapped_token_combined_when_both_present(self, tmp_path: Path) -> None:
         """get_balances() adds wrapped asset to ZERO_ADDRESS when both present."""
         wrapped_asset = "0x" + "e" * 40
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         # Both ZERO_ADDRESS and wrapped_asset in initial amounts
         mock_amounts = ChainAmounts(
             {
                 "gnosis": {
-                    _AGENT_ADDR: {ZERO_ADDRESS: BigInt(100), wrapped_asset: BigInt(200)}
+                    AGENT_ADDR: {ZERO_ADDRESS: BigInt(100), wrapped_asset: BigInt(200)}
                 }
             }
         )
@@ -2728,7 +2667,7 @@ class TestServiceGetBalances:
         ):
             result = service.get_balances(unify_wrapped_native_tokens=True)
 
-        gnosis_assets = result["gnosis"][_AGENT_ADDR]
+        gnosis_assets = result["gnosis"][AGENT_ADDR]
         assert wrapped_asset not in gnosis_assets
         # 100 (ZERO_ADDRESS) + 200 (wrapped) = 300
         assert gnosis_assets[ZERO_ADDRESS] == 300
@@ -2744,7 +2683,7 @@ class TestServiceGetFundingRequests:
 
     def test_returns_empty_when_not_deployed(self, tmp_path: Path) -> None:
         """get_funding_requests() returns empty ChainAmounts when not DEPLOYED."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         with patch.object(
             type(service),
@@ -2759,7 +2698,7 @@ class TestServiceGetFundingRequests:
 
     def test_http_exception_returns_empty(self, tmp_path: Path) -> None:
         """get_funding_requests() returns empty ChainAmounts on HTTP exception."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         mock_deployment = MagicMock()
         mock_deployment.status = DeploymentStatus.DEPLOYED
@@ -2781,7 +2720,7 @@ class TestServiceGetFundingRequests:
 
     def test_http_success_populates_funding_requests(self, tmp_path: Path) -> None:
         """get_funding_requests() parses HTTP response into ChainAmounts."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.multisig = _MULTISIG_ADDR
 
         mock_deployment = MagicMock()
@@ -2789,7 +2728,7 @@ class TestServiceGetFundingRequests:
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "gnosis": {_AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "5000000000000000000"}}}
+            "gnosis": {AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "5000000000000000000"}}}
         }
 
         with (
@@ -2803,19 +2742,19 @@ class TestServiceGetFundingRequests:
             result = service.get_funding_requests()
 
         assert "gnosis" in result
-        assert _AGENT_ADDR in result["gnosis"]
-        assert ZERO_ADDRESS in result["gnosis"][_AGENT_ADDR]
+        assert AGENT_ADDR in result["gnosis"]
+        assert ZERO_ADDRESS in result["gnosis"][AGENT_ADDR]
 
     def test_unknown_chain_logs_warning_and_skips(self, tmp_path: Path) -> None:
         """get_funding_requests() logs a warning and skips unknown chains."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
 
         mock_deployment = MagicMock()
         mock_deployment.status = DeploymentStatus.DEPLOYED
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "ethereum": {_AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "1000"}}}
+            "ethereum": {AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "1000"}}}
         }
 
         with (
@@ -2837,7 +2776,7 @@ class TestServiceGetFundingRequests:
 
     def test_unknown_address_raises_value_error(self, tmp_path: Path) -> None:
         """get_funding_requests() raises ValueError for unknown address in response."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         unknown_addr = "0x" + "f" * 40
 
         mock_deployment = MagicMock()
@@ -2861,7 +2800,7 @@ class TestServiceGetFundingRequests:
 
     def test_invalid_deficit_logs_warning_and_sets_zero(self, tmp_path: Path) -> None:
         """get_funding_requests() sets deficit to 0 and logs warning on invalid value."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         service.chain_configs["gnosis"].chain_data.multisig = _MULTISIG_ADDR
 
         mock_deployment = MagicMock()
@@ -2869,7 +2808,7 @@ class TestServiceGetFundingRequests:
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "gnosis": {_AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "NOT_A_NUMBER"}}}
+            "gnosis": {AGENT_ADDR: {ZERO_ADDRESS: {"deficit": "NOT_A_NUMBER"}}}
         }
 
         with (
@@ -2884,7 +2823,7 @@ class TestServiceGetFundingRequests:
             result = service.get_funding_requests()
 
         # Should not raise; deficit set to 0
-        assert result["gnosis"][_AGENT_ADDR][ZERO_ADDRESS] == 0
+        assert result["gnosis"][AGENT_ADDR][ZERO_ADDRESS] == 0
         # Warning should have been logged for the invalid deficit value
         mock_logger.warning.assert_called_once()
 
@@ -2915,7 +2854,7 @@ class TestUserEnvValuesHeld:
 
     def test_load_holds_user_env_values(self, tmp_path: Path) -> None:
         """A stored service's user env values are held once it is loaded."""
-        _make_service(tmp_path, env_variables=_USER_ENV)
+        make_service(tmp_path, env_variables=_USER_ENV)
         assert self._held()
 
     def test_new_holds_user_env_values(self, tmp_path: Path) -> None:
@@ -2938,7 +2877,7 @@ class TestUserEnvValuesHeld:
         self, tmp_path: Path, partial_update: bool
     ) -> None:
         """User env values a service gets in a partial or full update are held."""
-        service = _make_service(tmp_path)
+        service = make_service(tmp_path)
         assert not self._held()
         with patch_update_deps(service):
             service.update(

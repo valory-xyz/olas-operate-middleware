@@ -97,7 +97,7 @@ from operate.utils.gnosis import (
     get_asset_balance,
     get_assets_balances,
     get_owners,
-    log_unexpected_owners,
+    read_pearl_wallet_owners,
     remove_owner,
     swap_owner,
 )
@@ -1341,14 +1341,13 @@ class EthereumMasterWallet(
         self, chain: Chain, ledger_api: t.Optional[LedgerApi] = None
     ) -> t.List[str]:
         """Owners of the Safe on `chain`; unexpected ones are logged."""
-        safe = self.safes[chain]
-        owners = get_owners(
-            ledger_api=ledger_api or self.ledger_api(chain=chain), safe=safe
+        return read_pearl_wallet_owners(
+            ledger_api or self.ledger_api(chain=chain),
+            chain,
+            self.safes[chain],
+            [self.address],
+            self.canonical_backup_owner,
         )
-        log_unexpected_owners(
-            chain, safe, owners, [self.address], self.canonical_backup_owner
-        )
-        return owners
 
     @staticmethod
     def _safe_creation_failed(chain: Chain, error: Exception) -> CreateSafeResult:
@@ -1409,16 +1408,16 @@ class EthereumMasterWallet(
         create_tx = None
 
         is_incomplete = self.safes is None or chain not in self.safes
-        try:
+        if not is_incomplete:
             # An earlier run may have stopped before it added the backup owner.
-            if not is_incomplete:
+            try:
                 missing = self._missing_backup_owner(chain, ledger_api, backup_owner)
-                if missing is not None:
-                    is_incomplete, backup_owner = True, missing
-        except BackupOwnerError:
-            raise
-        except Exception as e:  # pylint: disable=broad-except
-            return self._safe_creation_failed(chain, e)
+            except BackupOwnerError:
+                raise
+            except Exception as e:  # pylint: disable=broad-except
+                return self._safe_creation_failed(chain, e)
+            if missing is not None:
+                is_incomplete, backup_owner = True, missing
         if is_incomplete:
             # Outside the try below: a refused backup owner is not a failed creation.
             backup_owner = self.resolve_new_safe_backup_owner(backup_owner)
@@ -1880,13 +1879,16 @@ class EthereumMasterWallet(
     @classmethod
     def _infer_canonical_backup_owner(cls, data: t.Dict) -> t.Optional[str]:
         """Infer a shared backup owner when every Safe matches the same topology."""
-        safe_owners = []
-        for chain, safe in data["safes"].items():
-            owners = get_owners(
-                ledger_api=get_default_ledger_api(chain=Chain(chain)), safe=safe
+        safe_owners = [
+            read_pearl_wallet_owners(
+                get_default_ledger_api(chain=Chain(chain)),
+                Chain(chain),
+                safe,
+                [data["address"]],
+                None,
             )
-            log_unexpected_owners(Chain(chain), safe, owners, [data["address"]], None)
-            safe_owners.append(owners)
+            for chain, safe in data["safes"].items()
+        ]
         return _shared_backup_owner(data["address"], safe_owners)
 
     @classmethod

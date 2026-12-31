@@ -26,7 +26,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
-from operate.constants import KEYS_DIR
+from operate.constants import KEYS_DIR, WALLETS_DIR
 from operate.operate_types import Chain, LedgerType
 from operate.utils.gnosis import log_unexpected_owners
 from operate.wallet.wallet_recovery_manager import (
@@ -81,25 +81,28 @@ def _make_wallet_mock(
 def logged_owners_() -> t.Iterator[MagicMock]:
     """The check that logs unexpected owners after a read."""
     with patch(
-        "operate.wallet.wallet_recovery_manager.log_unexpected_owners",
+        "operate.utils.gnosis.log_unexpected_owners",
         wraps=log_unexpected_owners,
     ) as logged:
         yield logged
 
 
-def test_unknown_owner_is_logged_although_a_backup_owner_is_linked() -> None:
+@pytest.mark.parametrize("other", ["0x" + "9" * 40, BACKUP_ADDR])
+def test_unknown_owner_is_logged_although_a_backup_owner_is_linked(other: str) -> None:
     """The warning names the owner that is neither one of Pearl's keys nor the linked one."""
-    unknown = "0x" + "9" * 40
     wallet = _make_wallet_mock()
     module = "operate.wallet.wallet_recovery_manager"
     with (
         patch(f"{module}.get_default_ledger_api"),
-        patch(f"{module}.get_owners", return_value=[wallet.address, unknown]),
+        patch("operate.utils.gnosis.get_owners", return_value=[wallet.address, other]),
         patch("operate.utils.gnosis.logger") as logger,
     ):
-        assert _read_owners(CHAIN, SAFE_ADDR, wallet) == [wallet.address, unknown]
+        assert _read_owners(CHAIN, SAFE_ADDR, wallet) == [wallet.address, other]
 
-    assert unknown in logger.warning.call_args.args[0]
+    if other == BACKUP_ADDR:
+        logger.warning.assert_not_called()
+    else:
+        assert other in logger.warning.call_args.args[0]
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +172,7 @@ class TestWalletRecoveryManagerStatus:
         with (
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
         ):
@@ -242,7 +245,7 @@ class TestPrepareRecovery:
         with (
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR],  # Only master, no backup owner
             ),
         ):
@@ -279,7 +282,7 @@ class TestPrepareRecovery:
         with (
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[
                     BACKUP_ADDR,
                     NEW_EOA_ADDR,
@@ -326,7 +329,7 @@ class TestPrepareRecovery:
             ) as new_wallets,
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(
@@ -381,14 +384,14 @@ class TestPrepareRecovery:
         with (
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch("operate.wallet.wallet_recovery_manager.UserAccount"),
             patch(
                 "operate.wallet.wallet_recovery_manager.MasterWalletManager",
                 return_value=mock_new_wm,
-            ),
+            ) as new_wallet_manager,
             patch("operate.wallet.wallet_recovery_manager.KeysManager"),
             patch.object(manager.data, "store"),
             patch.object(
@@ -400,6 +403,7 @@ class TestPrepareRecovery:
             result = manager.prepare_recovery("new_pass")  # nosec B106
 
         mock_load.assert_called_once()
+        assert new_wallet_manager.call_args.kwargs["password"] == "new_pass"  # nosec
         assert result["status"] == WalletRecoveryStatus.PREPARED
 
 
@@ -464,7 +468,7 @@ class TestLoadBundle:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 # EOA_ADDR is old wallet, NEW_EOA_ADDR is new wallet, BACKUP_ADDR is backup
                 # new_wallet.address NOT in [EOA_ADDR, BACKUP_ADDR] → num_safes_with_new_wallet = 0
                 return_value=[EOA_ADDR, BACKUP_ADDR],
@@ -534,7 +538,7 @@ class TestLoadBundle:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=owners_side_effect,
             ),
         ):
@@ -581,7 +585,7 @@ class TestLoadBundle:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[
                     EOA_ADDR,
                     NEW_EOA_ADDR,
@@ -639,7 +643,7 @@ class TestRecoveryRequirements:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 # new_wallet not in owners → pending swap
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
@@ -687,7 +691,7 @@ class TestRecoveryRequirements:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 # EOA_ADDR only → backup_owners = {} (len=0, not 1) → warning
                 return_value=[EOA_ADDR],
             ),
@@ -824,7 +828,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],  # new wallet NOT in owners
             ),
         ):
@@ -872,7 +876,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 # new_wallet in owners, old wallet NOT in owners → no inconsistency
                 return_value=[NEW_EOA_ADDR, BACKUP_ADDR],
             ),
@@ -889,7 +893,7 @@ class TestCompleteRecovery:
     def test_complete_recovery_success_with_files_and_services(
         self, tmp_path: Path
     ) -> None:
-        """Test complete_recovery with real files and services to cover lines 486, 492, 494, 498-503."""
+        """The old files are moved aside, and the new ones take their place."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -899,12 +903,17 @@ class TestCompleteRecovery:
         new_keys_path = new_root / KEYS_DIR
         new_keys_path.mkdir(parents=True, exist_ok=True)
 
-        # Create user.json in root (tmp_path) → covers line 486 (root.glob loop body)
-        (tmp_path / "user.json").write_text("{}", encoding="utf-8")
-        # Create user.json in new_root → covers line 492 (new_root.glob loop body)
-        (new_root / "user.json").write_text("{}", encoding="utf-8")
-        # Create a key file in new_keys_path → covers line 494 (new_keys_path.iterdir loop body)
-        (new_keys_path / "key1.json").write_text("{}", encoding="utf-8")
+        new_wallets = new_root / WALLETS_DIR
+        for directory in (tmp_path / WALLETS_DIR, tmp_path / KEYS_DIR, new_wallets):
+            directory.mkdir()
+        for file, content in {
+            tmp_path / "user.json": "old user",
+            tmp_path / WALLETS_DIR / "ethereum.json": "old wallet",
+            new_root / "user.json": "new user",
+            new_wallets / "ethereum.json": "new wallet",
+            new_keys_path / "key1.json": "new key",
+        }.items():
+            file.write_text(content, encoding="utf-8")
 
         type(manager.wallet_manager).password = PropertyMock(
             side_effect=ValueError("not logged in")
@@ -922,9 +931,9 @@ class TestCompleteRecovery:
         mock_new_wallet.ledger_type = LedgerType.ETHEREUM
 
         mock_new_wm = MagicMock()
+        mock_new_wm.path = new_wallets
         mock_new_wm.__iter__ = MagicMock(side_effect=lambda: iter([mock_new_wallet]))
 
-        # Service with agent_addresses → covers lines 498-503
         mock_service = MagicMock()
         mock_service.service_config_id = "svc-id"
         mock_service.agent_addresses = [EOA_ADDR]
@@ -938,17 +947,24 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[NEW_EOA_ADDR, BACKUP_ADDR],
             ),
-            patch("shutil.move"),
-            patch("shutil.copytree"),
-            patch("shutil.copy2"),
             patch.object(manager.data, "store"),
         ):
             manager.complete_recovery()
 
         assert manager.data.last_prepared_bundle_id is None
+        assert mock_service.agent_addresses == [NEW_EOA_ADDR]
+        old_root = manager.path / bundle_id / "old"
+        for path, content in {
+            tmp_path / "user.json": "new user",
+            tmp_path / WALLETS_DIR / "ethereum.json": "new wallet",
+            tmp_path / KEYS_DIR / "key1.json": "new key",
+            old_root / "user.json": "old user",
+            old_root / WALLETS_DIR / "ethereum.json": "old wallet",
+        }.items():
+            assert path.read_text(encoding="utf-8") == content
 
     def test_complete_recovery_raises_when_owners_inconsistent_flag_true(
         self, tmp_path: Path
@@ -985,7 +1001,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[NEW_EOA_ADDR, EOA_ADDR],  # old wallet still in owners
             ),
         ):
@@ -1038,7 +1054,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[NEW_EOA_ADDR, EOA_ADDR, BACKUP_ADDR],  # 3 owners
             ),
             patch("shutil.move"),
@@ -1091,7 +1107,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[NEW_EOA_ADDR, BACKUP_ADDR],
             ),
             patch("shutil.move", side_effect=OSError("disk error")),
@@ -1144,7 +1160,7 @@ class TestCompleteRecovery:
             ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
-                "operate.wallet.wallet_recovery_manager.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[NEW_EOA_ADDR, EOA_ADDR],  # old wallet still in owners
             ),
             patch("shutil.move"),

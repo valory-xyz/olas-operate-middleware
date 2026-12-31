@@ -51,7 +51,7 @@ _AGENT = "0x1111111111111111111111111111111111111111"
 _OTHER_AGENT = "0x2222222222222222222222222222222222222222"
 _MASTER_SAFE = "0x3333333333333333333333333333333333333333"
 _SERVICE_ID = 7
-#: A number that isn't one of the ten Pearl works out.
+#: A number that isn't one of those Pearl works out.
 _OLD_NUMBER = 1_700_000_000
 _OLD_WALLET = expected_agent_wallet(_CHAIN, _AGENT, _OLD_NUMBER)
 
@@ -127,7 +127,7 @@ def test_agent_wallet_uses_next_index(taken: int) -> None:
 
 
 def test_agent_wallet_index_limit() -> None:
-    """With all ten addresses taken, the search fails."""
+    """With all addresses taken, the search fails."""
     ledger_api = _ledger_api_with_code_at({_wallet_at(i) for i in range(10)})
 
     with pytest.raises(RuntimeError, match="No free Agent Wallet address"):
@@ -237,7 +237,7 @@ def test_unsaved_agent_wallet_of_another_agent_is_refused() -> None:
 
 
 def test_unsaved_agent_wallet_at_a_known_address_needs_no_search() -> None:
-    """An Agent Wallet at one of the ten addresses is recognised without its creation."""
+    """An Agent Wallet at one of the possible addresses is recognised without its creation."""
     logs = _FakeLogs({})
     _check(logs, reported=_wallet_at(3).lower())
     assert not logs.requests

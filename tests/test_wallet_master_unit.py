@@ -920,7 +920,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=["0xA", "0xB", "0xC"],
         ):
             with pytest.raises(RuntimeError, match="more than 2 owners"):
@@ -933,7 +933,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address, BACKUP_ADDR],
         ):
             with pytest.raises(ValueError, match="cannot be set as the Safe backup"):
@@ -946,7 +946,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address],
         ):
             with pytest.raises(ValueError, match="master wallet cannot be set"):
@@ -959,7 +959,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=["0x" + "e" * 40],  # master address absent
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -972,7 +972,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address, BACKUP_ADDR],
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -987,7 +987,7 @@ class TestUpdateBackupOwner:
         self._patch_ledger_api(wallet)
         # Only master as owner → no existing backup
         with (
-            patch("operate.wallet.master.get_owners", return_value=[wallet.address]),
+            patch("operate.utils.gnosis.get_owners", return_value=[wallet.address]),
             patch("operate.wallet.master.add_owner") as mock_add,
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -1003,7 +1003,7 @@ class TestUpdateBackupOwner:
         self._patch_ledger_api(wallet)
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[wallet.address, BACKUP_ADDR],
             ),
             patch("operate.wallet.master.remove_owner") as mock_remove,
@@ -1024,7 +1024,7 @@ class TestUpdateBackupOwner:
         new_backup = "0x" + "f" * 40
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[wallet.address, BACKUP_ADDR],
             ),
             patch("operate.wallet.master.swap_owner") as mock_swap,
@@ -1486,7 +1486,7 @@ class TestExtendedJson:
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(wallet, "get_balance", return_value=1000),
@@ -1756,7 +1756,7 @@ class TestSyncBackupOwner:
             return [EOA_ADDR, old_backup]
 
         with (
-            patch("operate.wallet.master.get_owners", side_effect=_mock_get_owners),
+            patch("operate.utils.gnosis.get_owners", side_effect=_mock_get_owners),
             patch.object(
                 wallet, "update_backup_owner", return_value=True
             ) as mock_update,
@@ -1784,7 +1784,7 @@ class TestSyncBackupOwner:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, "0x" + "f" * 40],  # divergent
             ),
             patch.object(
@@ -1814,7 +1814,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch(
@@ -1842,7 +1842,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch(
@@ -1870,7 +1870,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR],  # no backup owner
             ),
             patch(
@@ -2029,7 +2029,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ) as mock_get_owners,
         ):
@@ -2072,7 +2072,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=([EOA_ADDR, BACKUP_ADDR], [EOA_ADDR, other_backup]),
             ) as mock_get_owners,
         ):
@@ -2114,7 +2114,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=(
                     [EOA_ADDR, BACKUP_ADDR, second_safe],
                     [EOA_ADDR, BACKUP_ADDR],
@@ -2159,7 +2159,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=([BACKUP_ADDR], [EOA_ADDR, BACKUP_ADDR]),
             ) as mock_get_owners,
         ):
@@ -2199,7 +2199,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 return_value=ethereum_api,
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=RuntimeError("owner lookup failed"),
             ) as mock_get_owners,
         ):
@@ -2789,7 +2789,7 @@ class TestCreateSafeAndTransferExcess:
             patch.object(wallet, "ledger_api", return_value=ledger_api),
             patch("operate.wallet.master.get_assets_balances", side_effect=_balances),
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(
@@ -2944,7 +2944,7 @@ class TestNewSafeBackupOwner:
 
         with (
             patch.object(wallet, "ledger_api", return_value=MagicMock()),
-            patch("operate.wallet.master.get_owners", side_effect=_get_owners),
+            patch("operate.utils.gnosis.get_owners", side_effect=_get_owners),
             patch(
                 "operate.wallet.master.get_assets_balances",
                 side_effect=lambda **kw: {a: {} for a in kw["addresses"]},
@@ -3385,7 +3385,7 @@ class TestCeloNativeErc20Face:
         )
         with (
             patch.object(wallet, "ledger_api", return_value=MagicMock()),
-            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
+            patch("operate.utils.gnosis.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "get_balance", return_value=1000),
         ):
             balances = wallet.extended_json["balances"][Chain.CELO.value]

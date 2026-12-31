@@ -540,8 +540,8 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             if is_known_mech(mech):
                 return MechChoice(marketplace=None, mech=mech, service_id=0)
-            self.logger.warning(f"Unknown mech {mech}, using the default one.")
-            return DIRECT_MECH
+            reason = f"unknown mech {mech}"
+            return self._default_mech(chain, staking_contract, activity_checker, reason)
         except _NO_SUCH_FUNCTION as e:
             self.logger.debug(f"No direct mech: {type(e).__name__}")
 
@@ -563,12 +563,18 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             return marketplace_mech(marketplace)
         except (*_NO_SUCH_FUNCTION, KeyError) as e:
-            self.logger.warning(
-                f"No known mech for the staking contract {staking_contract} on {chain} "
-                f"({activity_checker=}, {marketplace=}), using the default one: "
-                f"{type(e).__name__}"
-            )
-            return DIRECT_MECH
+            reason = f"{type(e).__name__} for {marketplace=}"
+            return self._default_mech(chain, staking_contract, activity_checker, reason)
+
+    def _default_mech(
+        self, chain: str, staking_contract: str, activity_checker: str, reason: str
+    ) -> MechChoice:
+        """The mech used if a staking contract names none that Pearl knows."""
+        self.logger.warning(
+            f"No known mech for the staking contract {staking_contract} on {chain} "
+            f"({activity_checker=}), using the default one: {reason}"
+        )
+        return DIRECT_MECH
 
     def _get_checked_staking_params(
         self, sftxb: EthSafeTxBuilder, chain: str, staking_contract: str
@@ -636,18 +642,16 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             service.store()
         self.logger.info(f"Service state: {on_chain_state.name}")
 
+        target_staking_contract = get_staking_contract(
+            chain=ledger_config.chain,
+            staking_program_id=user_params.staking_program_id,
+        )
         # Refuse the target staking contract before the first transaction.
         checked_staking_params = (
             self._get_checked_staking_params(
                 sftxb=sftxb,
                 chain=chain,
-                staking_contract=t.cast(
-                    str,
-                    get_staking_contract(
-                        chain=ledger_config.chain,
-                        staking_program_id=user_params.staking_program_id,
-                    ),
-                ),
+                staking_contract=t.cast(str, target_staking_contract),
             )
             if user_params.use_staking
             else None
@@ -678,11 +682,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             ),
         )
         target_staking_params = checked_staking_params or sftxb.get_staking_params(
-            fallback_params=fallback_params,
-            staking_contract=get_staking_contract(
-                chain=ledger_config.chain,
-                staking_program_id=user_params.staking_program_id,
-            ),
+            fallback_params=fallback_params, staking_contract=target_staking_contract
         )
 
         # TODO A customized, arbitrary computation mechanism should be devised.

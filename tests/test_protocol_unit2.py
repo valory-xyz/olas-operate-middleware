@@ -23,7 +23,7 @@ import typing as t
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
-from autonomy.chain.config import ChainType
+from autonomy.chain.config import ChainType, DynamicContract
 from autonomy.chain.constants import (
     MULTISEND_CONTRACT,
     RECOVERY_MODULE_CONTRACT,
@@ -1198,6 +1198,27 @@ class TestChainUtilServiceManagerAddress:
             mock_cc.service_manager.contracts = {cu.chain_type: "0xServiceMgr"}
             with pytest.raises(ReplyRefusedError, match="0xServiceMgr"):
                 _ = cu.service_manager_address
+
+    def test_refused_service_manager_is_read_again(self) -> None:
+        """One wrong reply doesn't stay in the cache of the contract addresses."""
+        cu = _make_chain_util()
+        config = "autonomy.chain.config"
+        with (
+            patch("operate.services.protocol.ContractConfigs") as configs,
+            patch(f"{config}.ContractConfigs"),
+            patch(f"{config}.OnChainHelper"),
+            patch(f"{config}.RegistryContracts") as registry,
+        ):
+            configs.service_manager.contracts = DynamicContract(MagicMock(), "manager")
+            instance = registry.get_contract.return_value.get_instance.return_value
+            instance.functions.manager.return_value.call.side_effect = [
+                "0xServiceMgr",
+                SERVICE_MANAGERS[OperateChain(cu.chain_type.value)],
+            ]
+            with pytest.raises(ReplyRefusedError, match="0xServiceMgr"):
+                cu.check_service_manager()
+            for _ in range(2):  # the right reply is kept
+                cu.check_service_manager()
 
 
 # ---------------------------------------------------------------------------

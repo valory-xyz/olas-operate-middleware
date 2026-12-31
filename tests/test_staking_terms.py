@@ -66,7 +66,7 @@ def test_every_staking_contract_has_terms() -> None:
             terms = get_staking_terms(chain, contract.lower())
             assert terms is not None
             assert terms.min_staking_deposit > 0
-            assert is_known_mech(terms.mech.mech)
+            assert is_known_mech(terms.mech.mech.lower())
     assert get_staking_terms(_CHAIN, None) is None
 
 

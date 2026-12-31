@@ -432,7 +432,7 @@ class Provider(ABC):
     ) -> None:
         """Raise ReplyRefusedError unless the quote and its transactions match the request."""
         limit = provider_request.max_from_amount
-        if limit is None:  # a first quote sets the limit
+        if limit is None:  # a first quote sets it, or the amount shown is unknown
             return
         spent = self._from_amount(provider_request, txs)
         require(spent <= int(limit), f"it spends {spent}, more than the {limit} shown")
@@ -462,11 +462,15 @@ class Provider(ABC):
         refused = isinstance(error, ReplyRefusedError)
         reason = str(error) if refused else f"unreadable: {error!r}"
         self.logger.error(
-            f"[PROVIDER] Refused the quote of {provider_request.provider_id} "
+            f"[PROVIDER] Refused the quote of {self._quote_source(provider_request)} "
             f"for {provider_request.id}: {reason}",
             exc_info=None if refused else error,
         )
         return ReplyRefusedError(reason)
+
+    def _quote_source(self, provider_request: ProviderRequest) -> str:
+        """Who gave the quote, for the log."""
+        return provider_request.provider_id
 
     @abstractmethod
     def _get_txs(

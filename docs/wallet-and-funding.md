@@ -74,7 +74,7 @@ The address of a new Safe is worked out locally (`operate/utils/safe_address.py`
 - **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed; a retry checks that again. Another address stops the deploy.
 - A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. What is still due of the initial funding is saved per address and asset until it was sent or the funds are withdrawn. One `POST /api/v2/service/{service_config_id}/fund` payment that covers all of an amount settles it too. A retry sends only what the balance still lacks of it. What is due to an agent key that was replaced in the meantime is dropped with a warning in the log.
 
-An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. Nothing is blocked.
+An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. The log entry itself blocks nothing.
 
 ## Why the hierarchy exists
 

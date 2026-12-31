@@ -39,8 +39,8 @@ logger = setup_logger(name="operate.services.agent_wallet")
 
 MAX_WALLET_INDEXES = 10
 
-_WALLET_CREATED_TOPIC = (
-    "0x" + Web3.keccak(text="CreateMultisigWithAgents(uint256,address)").hex()[-64:]
+_WALLET_CREATED_TOPIC = Web3.to_hex(
+    Web3.keccak(text="CreateMultisigWithAgents(uint256,address)")
 )
 
 

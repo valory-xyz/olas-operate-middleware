@@ -93,7 +93,7 @@ Currently marked "Deprecated usage in favour of Safe version." **The plan is not
 
 #### ~~D3. `@cache` on static method with RPC parameter~~ — Not a bug
 **File:** `operate/services/protocol.py:237`
-**Rationale:** `_get_staking_params()` is decorated with `@cache`. This is intentional — the staking contract data never changes, so caching is correct. The RPC parameter difference is irrelevant since the data is the same regardless of which RPC is used to read it.
+**Rationale:** `_get_staking_params()` is decorated with `@cache`. This is intentional — the staking contract data never changes, so caching is correct. The RPC parameter difference is irrelevant since the data is the same regardless of which RPC is used to read it. Params that Pearl refuses are dropped from the cache and read again.
 
 ### E. High-Impact Refactoring (only if pursuing)
 

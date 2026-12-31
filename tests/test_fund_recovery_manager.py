@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import ZERO_ADDRESS
 from operate.operate_types import (
@@ -241,6 +242,18 @@ class TestEnumerateServicesMintedToOwnedSafes:
         )
         return ledger
 
+    @staticmethod
+    def _search(
+        ledger: MagicMock, errors: t.Optional[t.List[str]] = None
+    ) -> t.List[int]:
+        return _enumerate_services_minted_to_owned_safes(
+            ledger_api=ledger,
+            chain=Chain.POLYGON,
+            service_registry_address=_SERVICE_REGISTRY,
+            eoa_address=_TEST_EOA_ADDRESS,
+            errors=errors,
+        )
+
     def test_returns_only_services_minted_to_safes_the_eoa_owns(self) -> None:
         """Mints to a foreign Safe or to an EOA are dropped, whoever holds the NFT now."""
         ledger = self._ledger(
@@ -252,12 +265,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             ]
         )
         with patch(f"{_MODULE}.get_owners", side_effect=self._owners):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [12, 326]
 
     def test_unreadable_block_is_left_out(self) -> None:
@@ -278,13 +286,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             patch("operate.utils.event_logs.time.sleep"),
             patch(f"{_MODULE}.get_owners", side_effect=self._owners),
         ):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-                errors=errors,
-            )
+            result = self._search(ledger, errors)
         assert result == [7]
         assert errors == ["chain=137 service search incomplete"]
 
@@ -307,15 +309,23 @@ class TestEnumerateServicesMintedToOwnedSafes:
         reads.append([_TEST_EOA_ADDRESS])
         reported: t.List[str] = []
         with patch(f"{_MODULE}.get_owners", side_effect=reads):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-                errors=reported,
-            )
+            result = self._search(ledger, reported)
         assert result == found
         assert reported == errors
+
+    @pytest.mark.parametrize("error", [ContractLogicError, BadFunctionCallOutput])
+    def test_a_recipient_without_owners_is_no_safe(
+        self, error: t.Type[Exception]
+    ) -> None:
+        """A contract that answers with a revert doesn't make the search incomplete."""
+        ledger = self._ledger(
+            [_mint_log(self._FOREIGN_SAFE, 7), _mint_log(self._OWNED_SAFE, 8)]
+        )
+        errors: t.List[str] = []
+        reads = [error("no getOwners"), [_TEST_EOA_ADDRESS]]
+        with patch(f"{_MODULE}.get_owners", side_effect=reads):
+            assert self._search(ledger, errors) == [8]
+        assert errors == []
 
     def test_mints_read_before_the_search_stops_are_kept(self) -> None:
         """An RPC without old blocks still gives the newer mints, and that is logged."""
@@ -337,13 +347,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             patch(f"{_MODULE}.get_owners", side_effect=self._owners),
             patch(f"{_MODULE}.logger") as mock_logger,
         ):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-                errors=errors,
-            )
+            result = self._search(ledger, errors)
 
         assert result == [7]
         assert errors == ["chain=137 service search incomplete"]
@@ -355,12 +359,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
     def test_sweeps_mints_from_pinned_registry_deployment_block(self) -> None:
         """The sweep filters on mints and starts at the pinned deployment block."""
         ledger = self._ledger([])
-        _enumerate_services_minted_to_owned_safes(
-            ledger_api=ledger,
-            chain=Chain.POLYGON,
-            service_registry_address=_SERVICE_REGISTRY,
-            eoa_address=_TEST_EOA_ADDRESS,
-        )
+        self._search(ledger)
         params = ledger.api.eth.get_logs.call_args.args[0]
         assert params["fromBlock"] == hex(41_783_952)
         assert params["toBlock"] == hex(ledger.api.eth.block_number)
@@ -377,12 +376,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             [_mint_log(self._OWNED_SAFE, 1), _mint_log(self._OWNED_SAFE, 2)]
         )
         with patch(f"{_MODULE}.get_owners", side_effect=self._owners) as owners:
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [1, 2]
         assert owners.call_count == 1
 
@@ -396,12 +390,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             patch(f"{_MODULE}.get_owners", side_effect=owners),
             patch(f"{_MODULE}.logger") as mock_logger,
         ):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [2]
         mock_logger.warning.assert_called_once()
 
@@ -411,12 +400,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
         type(ledger.api.eth).block_number = property(
             fget=MagicMock(side_effect=Exception("rpc down"))
         )
-        result = _enumerate_services_minted_to_owned_safes(
-            ledger_api=ledger,
-            chain=Chain.POLYGON,
-            service_registry_address=_SERVICE_REGISTRY,
-            eoa_address=_TEST_EOA_ADDRESS,
-        )
+        result = self._search(ledger)
         assert result == []
 
     def test_every_recovery_chain_has_a_start_block(self) -> None:
@@ -467,6 +451,7 @@ class TestGetMasterSafesFromContracts:
         eoa_address: str = "",
         service_registry_address: str = _SERVICE_REGISTRY,
         subgraph_url: t.Optional[str] = None,
+        errors: t.Optional[t.List[str]] = None,
     ) -> t.Dict[str, t.List[int]]:
         """Thin wrapper that calls _get_master_safes_from_contracts with test defaults."""
         from operate.operate_types import Chain
@@ -477,6 +462,7 @@ class TestGetMasterSafesFromContracts:
             service_registry_address=service_registry_address,
             eoa_address=eoa_address or self._EOA,
             subgraph_url=subgraph_url,
+            errors=errors,
         )
 
     # ------------------------------------------------------------------
@@ -523,7 +509,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                f"{_MODULE}.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -557,7 +543,7 @@ class TestGetMasterSafesFromContracts:
             ),
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
-            patch(f"{_MODULE}.get_owners", return_value=[self._EOA]),
+            patch("operate.utils.gnosis.get_owners", return_value=[self._EOA]),
         ):
             result = self._call(subgraph_url="http://subgraph")
         assert result == {Web3.to_checksum_address(self._MASTER_SAFE): [326]}
@@ -585,7 +571,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                f"{_MODULE}.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -612,7 +598,7 @@ class TestGetMasterSafesFromContracts:
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
             patch(
-                f"{_MODULE}.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -662,7 +648,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                f"{_MODULE}.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -696,7 +682,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                f"{_MODULE}.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -711,6 +697,7 @@ class TestGetMasterSafesFromContracts:
 
     def test_eoa_not_owner_of_safe_skipped(self) -> None:
         """Safe is skipped when the recovery EOA is not listed as an owner."""
+        errors: t.List[str] = []
         mock_sm = self._mock_staking_manager(program_id=None)
         registry_mock = MagicMock()
         registry_mock.functions.ownerOf.return_value.call.return_value = (
@@ -728,16 +715,39 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             # EOA is NOT in the owners list
-            patch(f"{_MODULE}.get_owners", return_value=[other_owner]),
-            patch(f"{_MODULE}.log_unexpected_owners") as logged,
+            patch("operate.utils.gnosis.get_owners", return_value=[other_owner]),
+            patch("operate.utils.gnosis.log_unexpected_owners") as logged,
         ):
-            result = self._call()
+            result = self._call(errors=errors)
         assert result == {}
+        assert errors == []
         assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
         assert logged.call_args.args[2] == [other_owner]
 
+    @pytest.mark.parametrize("others", [["0x" + "9" * 40], ["0x" + "8" * 40] * 2])
+    def test_only_unexpected_owners_are_logged(self, others: t.List[str]) -> None:
+        """One owner next to the recovery EOA is taken to be the backup wallet."""
+        registry = MagicMock()
+        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
+        with (
+            patch(
+                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
+            ),
+            patch(
+                f"{_MODULE}.StakingManager",
+                return_value=self._mock_staking_manager(program_id=None),
+            ),
+            patch(f"{_MODULE}.get_default_rpc"),
+            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
+            patch("operate.utils.gnosis.get_owners", return_value=[self._EOA, *others]),
+            patch("operate.utils.gnosis.logger") as logger,
+        ):
+            assert self._call() == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}
+        assert logger.warning.called is (len(others) > 1)
+
     def test_ownership_check_raises_skips_safe(self) -> None:
-        """Safe is skipped when get_owners raises an exception."""
+        """Safe is skipped, and that reported, when get_owners raises an exception."""
+        errors: t.List[str] = []
         mock_sm = self._mock_staking_manager(program_id=None)
         registry_mock = MagicMock()
         registry_mock.functions.ownerOf.return_value.call.return_value = (
@@ -753,10 +763,13 @@ class TestGetMasterSafesFromContracts:
                 f"{_MODULE}._get_service_registry_contract",
                 return_value=registry_mock,
             ),
-            patch(f"{_MODULE}.get_owners", side_effect=Exception("rpc failure")),
+            patch(
+                "operate.utils.gnosis.get_owners", side_effect=Exception("rpc failure")
+            ),
         ):
-            result = self._call()
+            result = self._call(errors=errors)
         assert result == {}
+        assert errors == ["chain=100 service=5 lookup failed"]
 
     # ------------------------------------------------------------------
     # Zero-address filtering
@@ -781,6 +794,7 @@ class TestGetMasterSafesFromContracts:
 
     def test_staking_manager_resolution_exception_skips_service(self) -> None:
         """When get_current_staking_program raises, the outer except fires and service is skipped."""
+        errors: t.List[str] = []
         mock_sm = MagicMock()
         mock_sm.get_current_staking_program.side_effect = RuntimeError(
             "staking rpc error"
@@ -792,8 +806,9 @@ class TestGetMasterSafesFromContracts:
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
         ):
-            result = self._call()
+            result = self._call(errors=errors)
         assert result == {}
+        assert errors == ["chain=100 service=9 lookup failed"]
 
 
 # ---------------------------------------------------------------------------

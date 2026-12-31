@@ -1834,7 +1834,11 @@ class Service(LocalResource):
         """Set a new Agent Wallet, with its whole initial funding due."""
         chain_data = self.chain_configs[chain].chain_data
         chain_data.multisig = wallet
-        chain_data.initial_funding_due = self.get_initial_funding_amounts()[chain]
+        chain_data.initial_funding_due = {
+            address: positive
+            for address, assets in self.get_initial_funding_amounts()[chain].items()
+            if (positive := {asset: a for asset, a in assets.items() if a > 0})
+        } or None
 
     def settle_initial_funding(
         self, chain: str, sent: t.Dict[str, t.Dict[str, int]]
@@ -1854,21 +1858,12 @@ class Service(LocalResource):
                     due.setdefault(address, {})[asset] = amount
         chain_data.initial_funding_due = due or None
 
-    def get_balances(
-        self,
-        unify_wrapped_native_tokens: bool = True,
-        only_chain: t.Optional[Chain] = None,
-    ) -> ChainAmounts:
+    def get_balances(self, unify_wrapped_native_tokens: bool = True) -> ChainAmounts:
         """Get balances of the agent addresses and service safe.
 
         :param unify_wrapped_native_tokens: Whether to consider wrapped native tokens as native tokens.
-        :param only_chain: The only chain to read, instead of all of them.
         """
         initial_funding_amounts = self.get_initial_funding_amounts()
-        if only_chain is not None:
-            initial_funding_amounts = ChainAmounts(
-                {only_chain.value: initial_funding_amounts[only_chain.value]}
-            )
 
         # Create ledger APIs using service's custom RPCs from chain_configs
         ledger_apis = {}

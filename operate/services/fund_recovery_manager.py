@@ -38,6 +38,7 @@ from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
 from autonomy.chain.service import get_service_info
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     KEYS_DIR,
@@ -78,7 +79,7 @@ from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import (
     get_asset_balance,
     get_owners,
-    log_unexpected_owners,
+    read_pearl_wallet_owners,
 )
 from operate.wallet.master import EthereumMasterWallet, MasterWalletManager
 
@@ -185,6 +186,8 @@ def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional
         if not ledger_api.api.eth.get_code(safe):
             return False
         owners = get_owners(ledger_api=ledger_api, safe=safe)
+    except (ContractLogicError, BadFunctionCallOutput):
+        return False  # a contract without owners is no Safe
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(f"Could not read the owners of mint recipient {safe}: {exc}")
         return None
@@ -204,7 +207,7 @@ def _enumerate_services_minted_to_owned_safes(
     Pearl mints the service NFT to the Master Safe and moves it to the staking
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
-    A sweep that misses blocks or owners keeps what it found and adds an entry to *errors*.
+    An incomplete sweep keeps what it found and adds an entry to *errors*.
     """
     mints: t.Set[t.Tuple[str, int]] = set()
     left_out: t.List[int] = []
@@ -385,9 +388,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
 
             # Verify that the recovery EOA is actually an owner of this safe.
             try:
-                owners = get_owners(ledger_api=ledger_api, safe=master_safe_cs)
-                log_unexpected_owners(
-                    chain, master_safe_cs, owners, [eoa_address], None
+                owners = read_pearl_wallet_owners(
+                    ledger_api, chain, master_safe_cs, [eoa_address], None
                 )
                 if eoa_address.lower() not in [o.lower() for o in owners]:
                     logger.warning(
@@ -405,6 +407,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
                     svc_id,
                     exc,
                 )
+                if errors is not None:
+                    errors.append(f"chain={chain.id} service={svc_id} lookup failed")
                 continue
 
             safe_services.setdefault(master_safe_cs, []).append(svc_id)
@@ -415,6 +419,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
                 svc_id,
                 exc,
             )
+            if errors is not None:
+                errors.append(f"chain={chain.id} service={svc_id} lookup failed")
 
     return safe_services
 

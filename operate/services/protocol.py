@@ -933,9 +933,11 @@ class _ChainUtil:
 
     def check_service_manager(self) -> None:
         """Refuse a service manager that isn't the expected one."""
-        reported = ContractConfigs.service_manager.contracts[self.chain_type]
+        contracts = ContractConfigs.service_manager.contracts
+        reported = contracts[self.chain_type]
         expected = SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
         if not same_address(reported, expected):
+            contracts.pop(self.chain_type, None)  # so the next check reads it again
             raise ReplyRefusedError(
                 f"The service manager on {self.chain_type.value} is reported at "
                 f"{reported}, not at {expected}."

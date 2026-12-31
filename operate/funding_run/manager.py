@@ -869,6 +869,14 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             [self._unswept_params(run, r) for r in old],
             [self._unswept_limit(run, r) for r in old],
         )
+        if any(self._limit_depends_on_gas(run, r) for r in old) and any(
+            r.status != ProviderRequestStatus.QUOTE_DONE
+            for r in fresh.provider_requests
+        ):
+            # Storing the new requests would keep today's limit for every later retry.
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried now: no quote within its limit."
+            )
         self._replace_requests(
             run, {o.id: n for o, n in zip(old, fresh.provider_requests)}
         )
@@ -882,6 +890,16 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             params["to"]["amount"] = int(run.unswept_to_amount)
             params["to"].pop("min_amount", None)
         return params
+
+    @staticmethod
+    def _limit_depends_on_gas(run: FundingRun, request: ProviderRequest) -> bool:
+        """Whether the limit is worked out with today's gas, as none was saved at the sweep."""
+        return (
+            run.source_token == NATIVE
+            and "amount" in request.params["from"]
+            and run.unswept_to_amount is not None
+            and run.unswept_max_from_amount is None
+        )
 
     def _unswept_limit(
         self, run: FundingRun, request: ProviderRequest
@@ -904,7 +922,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             - int(run.usdc_gas_cap or 0)
             - self._kept_amount(run)
         )
-        if run.source_token == NATIVE:
+        if self._limit_depends_on_gas(run, request):
             # Today's gas, so the leg and its gas together stay within what was shown.
             try:
                 left -= self._native_gas(run)
@@ -1008,7 +1026,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _reread_source_amount(self, request: ProviderRequest, token: str) -> int:
         """Source amount of a request that is in use, which a failed read leaves as it was."""
         reread = copy.deepcopy(request)  # requirements() marks what it can't read
-        amount = self._source_amount(reread, token)
+        try:
+            amount = self._source_amount(reread, token)
+        except Exception as e:  # pylint: disable=broad-except
+            raise _QuoteError(f"Couldn't read what {request.id} needs: {e!r}") from e
         if reread.status == ProviderRequestStatus.QUOTE_FAILED:
             raise _QuoteError(f"Couldn't read what {request.id} needs.")
         return amount
@@ -1379,19 +1400,17 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             return
 
         shown = run.required_amount
+        was_covered = self._deposit_covered(run)
         if stale and not run.exact:
             self._quote(run)
         if self._deposit_covered(run):
+            was_covered = True
             if not run.exact:
                 # The buffer absorbs a rise; the raw quote decides.
                 self._quote(run)
-            if shown is None or self._raw_required(run) > int(shown):
-                # The quote is stored, so it is shown first.
-                self.logger.info(
-                    f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
-                    f"{self._raw_required(run)}, above the {shown} shown."
-                )
-            elif self._deposit_covered(run):
+            # A quote above what was shown is stored, so that it is shown first.
+            was_shown = shown is not None and self._raw_required(run) <= int(shown)
+            if was_shown and self._deposit_covered(run):
                 receive = run.step(STEP_RECEIVE)
                 receive.status = FundingStepStatus.DONE
                 receive.started_at = receive.started_at or run.created_at
@@ -1401,11 +1420,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 self.logger.info(
                     f"[FUNDING RUN] {run.id} deposit received; processing."
                 )
-            elif run.status == FundingRunStatus.AWAITING_DEPOSIT:
-                self.logger.info(
-                    f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
-                    f"{self._raw_required(run)}, above the {run.received_amount} received."
-                )
+        if was_covered and run.status == FundingRunStatus.AWAITING_DEPOSIT:
+            self.logger.info(
+                f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
+                f"{self._raw_required(run)}, with {shown} shown before and "
+                f"{run.received_amount} received."
+            )
         self._store(run)
 
     @staticmethod

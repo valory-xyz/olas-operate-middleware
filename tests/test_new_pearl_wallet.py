@@ -84,6 +84,7 @@ def chain_() -> t.Iterator[FakeChain]:
         patch(f"{MODULE}.get_default_ledger_api", return_value=chain.ledger_api),
         patch(f"{MODULE}.create_gnosis_safe", side_effect=chain.create_safe),
         patch(f"{MODULE}.get_owners", side_effect=chain.get_owners),
+        patch("operate.utils.gnosis.get_owners", side_effect=chain.get_owners),
         patch(f"{MODULE}.add_owner", side_effect=chain.add_owner),
         patch(f"{MODULE}.get_assets_balances", return_value={OWNER: {}}),
     ):
@@ -134,6 +135,7 @@ def test_new_wallet_is_verified_then_saved(
 
     assert saved_when_read == [{}]
     assert _saved(wallet).safes == {Chain.GNOSIS: EXPECTED}
+    assert _saved(wallet).safe_chains == [Chain.GNOSIS]
     assert _saved(wallet).safe_nonce == pearl_wallet_salt(OWNER)
     assert chain.owners[EXPECTED] == [OWNER, BACKUP]
 
@@ -480,15 +482,17 @@ def test_unexpected_owner_is_logged(
     ],
     ids=["status", "sync", "update", "extended-json", "safe-owners"],
 )
+@pytest.mark.parametrize("other", [OTHER, BACKUP])
 def test_every_read_logs_unexpected_owners(
     chain: FakeChain,
     wallet: EthereumMasterWallet,
     read: t.Callable[[EthereumMasterWallet], t.Any],
+    other: str,
 ) -> None:
-    """Every read of an existing wallet's owners logs, and none is blocked."""
+    """Every read logs an owner that isn't the linked backup wallet, and none is blocked."""
     wallet.safes = {Chain.GNOSIS: EXPECTED}
     wallet.safe_chains = [Chain.GNOSIS]
-    chain.owners[EXPECTED] = [OWNER, OTHER]
+    chain.owners[EXPECTED] = [OWNER, other]
 
     with (
         patch("operate.utils.gnosis.logger") as logger,
@@ -497,12 +501,18 @@ def test_every_read_logs_unexpected_owners(
     ):
         read(wallet)
 
-    assert OTHER in logger.warning.call_args.args[0]
+    if other == BACKUP:
+        logger.warning.assert_not_called()
+    else:
+        assert OTHER in logger.warning.call_args.args[0]
 
 
-def test_inferring_the_backup_owner_logs_unexpected_owners(chain: FakeChain) -> None:
+@pytest.mark.parametrize("others", [[BACKUP], [BACKUP, OTHER]])
+def test_inferring_the_backup_owner_logs_unexpected_owners(
+    chain: FakeChain, others: t.List[str]
+) -> None:
     """A wallet with two other owners has no clear backup wallet, and that is logged."""
-    chain.owners[EXPECTED] = [OWNER, BACKUP, OTHER]
+    chain.owners[EXPECTED] = [OWNER, *others]
 
     with (
         patch("operate.utils.gnosis.logger") as logger,
@@ -512,5 +522,9 @@ def test_inferring_the_backup_owner_logs_unexpected_owners(chain: FakeChain) -> 
             {"address": OWNER, "safes": {"gnosis": EXPECTED}}
         )
 
-    assert inferred is None
-    assert OTHER in logger.warning.call_args.args[0]
+    if others == [BACKUP]:
+        assert inferred == BACKUP
+        logger.warning.assert_not_called()
+    else:
+        assert inferred is None
+        assert OTHER in logger.warning.call_args.args[0]

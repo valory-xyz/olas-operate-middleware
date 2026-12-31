@@ -297,6 +297,19 @@ def log_unexpected_owners(
         )
 
 
+def read_pearl_wallet_owners(
+    ledger_api: LedgerApi,
+    chain: Chain,
+    safe: str,
+    master_eoas: t.Iterable[str],
+    backup_owner: t.Optional[str],
+) -> t.List[str]:
+    """Owners of a Pearl Wallet; unexpected ones are logged."""
+    owners = get_owners(ledger_api=ledger_api, safe=safe)
+    log_unexpected_owners(chain, safe, owners, master_eoas, backup_owner)
+    return owners
+
+
 def send_safe_txs(
     txd: bytes,
     safe: str,

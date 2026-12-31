@@ -501,6 +501,7 @@ def test_relay_refuses_order_mismatch(
     [
         ({"currency": OTHER}, "takes another token"),
         ({"amount": "1"}, "takes another amount"),
+        ({"amount": str(10**30)}, "takes another amount"),
     ],
 )
 def test_relay_refuses_deposit_for_another_input(
@@ -652,6 +653,10 @@ def test_relay_refuses_unreadable_order(
             "takes another amount",
         ),
         (
+            lambda r: r["details"]["currencyIn"].update(amount=str(10**30)),
+            "takes another amount",
+        ),
+        (
             lambda r: r["details"]["currencyOut"].update(minimumAmount="1"),
             "delivers less than requested",
         ),
@@ -668,6 +673,25 @@ def test_relay_refuses_swap_mismatch(
 ) -> None:
     """Without an order, the reply's details match the request."""
     _assert_refused(_relay_quote(manager, name, edit), caplog, reason)
+
+
+@pytest.mark.parametrize(
+    ("steps", "source"),
+    [
+        ([{"requestId": "0x12"}], "relay-provider (requestId 0x12)"),
+        ([{}], "relay-provider"),
+    ],
+)
+def test_relay_refusal_names_the_request_of_relay(
+    manager: BridgeManager,
+    caplog: pytest.LogCaptureFixture,
+    steps: t.List[t.Any],
+    source: str,
+) -> None:
+    """Relay's support needs its own ID; a reply without one is still logged."""
+    request = _relay_quote(manager, "bridge_token", lambda r: r.update(steps=steps))
+
+    _assert_refused(request, caplog, f"Refused the quote of {source} for {request.id}")
 
 
 def test_relay_lists_every_supported_chain() -> None:

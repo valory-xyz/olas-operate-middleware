@@ -421,6 +421,9 @@ class TestUserOpHash:
         ):
             sender.user_op_hash(Chain.BASE, _user_op(Chain.BASE, True), True)
 
+        error = "ConnectionError('rpc down')" if "side_effect" in call else "TypeError"
+        assert error in sender.logger.error.call_args.args[0]  # type: ignore
+
 
 class TestSendBatch:
     """End-to-end UserOperation build/sign/submit with mocked RPCs."""
