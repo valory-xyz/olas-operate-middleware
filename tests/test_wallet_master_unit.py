@@ -3098,15 +3098,15 @@ class TestNewSafeBackupOwner:
 
         assert Chain.GNOSIS not in wallet.safes
 
-    def test_create_safe_existing_safe_skips_backup_owner_check(
+    def test_create_safe_ignores_backup_owner_if_the_safe_has_one(
         self, tmp_path: Path
     ) -> None:
-        """A chain that already has a Safe ignores backup_owner and creates nothing."""
+        """A Safe that already has its backup owner gets no other one."""
         wallet = _make_wallet(tmp_path, safes={Chain.GNOSIS: SAFE_ADDR})
         wallet.canonical_backup_owner = LINKED
 
         result, create_safe = self._create(
-            wallet, OTHER, RuntimeError("owners must not be read")
+            wallet, OTHER, {SAFE_ADDR: [EOA_ADDR, LINKED]}
         )
 
         create_safe.assert_not_called()

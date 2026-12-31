@@ -28,6 +28,7 @@ import pytest
 
 from operate.constants import KEYS_DIR
 from operate.operate_types import Chain, LedgerType
+from operate.utils.gnosis import log_unexpected_owners
 from operate.wallet.wallet_recovery_manager import (
     WalletRecoveryError,
     WalletRecoveryManager,
@@ -71,6 +72,7 @@ def _make_wallet_mock(
     w.safes = safes if safes is not None else {CHAIN: SAFE_ADDR}
     w.ledger_type = ledger_type
     w.json = {"safes": {CHAIN.value: SAFE_ADDR}}
+    w.canonical_backup_owner = BACKUP_ADDR
     return w
 
 
@@ -78,7 +80,8 @@ def _make_wallet_mock(
 def logged_owners_() -> t.Iterator[MagicMock]:
     """The check that logs unexpected owners after a read."""
     with patch(
-        "operate.wallet.wallet_recovery_manager.log_unexpected_owners"
+        "operate.wallet.wallet_recovery_manager.log_unexpected_owners",
+        wraps=log_unexpected_owners,
     ) as logged:
         yield logged
 
@@ -161,7 +164,7 @@ class TestWalletRecoveryManagerStatus:
         assert result["prepared"] is False
         assert result["has_swaps"] is False
         assert result["num_safes"] == 0
-        logged_owners.assert_called()
+        assert logged_owners.call_args.args[3] == [EOA_ADDR]
 
     def test_status_with_bundle_calls_load_bundle(self, tmp_path: Path) -> None:
         """Test that status delegates to _load_bundle when bundle_id exists (line 395)."""
@@ -301,6 +304,10 @@ class TestPrepareRecovery:
         )
 
         with (
+            patch(
+                "operate.wallet.wallet_recovery_manager.MasterWalletManager",
+                return_value=[MagicMock(address=NEW_EOA_ADDR)],
+            ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
                 "operate.wallet.wallet_recovery_manager.get_owners",
@@ -323,7 +330,7 @@ class TestPrepareRecovery:
             bundle_id="eb-existing-id", new_password="new_pass"  # nosec B106
         )
         assert result["status"] == WalletRecoveryStatus.IN_PROGRESS
-        logged_owners.assert_called()
+        assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_creates_new_bundle_with_wallets_and_keys(self, tmp_path: Path) -> None:
         """Test that prepare_recovery creates a new bundle with wallet and key setup (lines 154-190)."""
@@ -453,7 +460,7 @@ class TestLoadBundle:
         assert result["num_safes"] == 1
         assert result["num_safes_with_new_wallet"] == 0
         assert result["status"] == WalletRecoveryStatus.PREPARED
-        logged_owners.assert_called()
+        assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_returns_bundle_dict_in_progress(self, tmp_path: Path) -> None:
         """Test _load_bundle returns IN_PROGRESS when some (not all) safes have new wallet."""
@@ -629,7 +636,7 @@ class TestRecoveryRequirements:
         assert "refill_requirements" in result
         assert "is_refill_required" in result
         assert "pending_backup_owner_swaps" in result
-        logged_owners.assert_called()
+        assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_recovery_requirements_logs_warning_on_unexpected_backup_count(
         self, tmp_path: Path
@@ -858,7 +865,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
         assert manager.data.last_prepared_bundle_id is None
-        logged_owners.assert_called()
+        assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_complete_recovery_success_with_files_and_services(
         self, tmp_path: Path

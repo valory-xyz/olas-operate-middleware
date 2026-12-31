@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from operate.constants import ZERO_ADDRESS
 from operate.operate_types import Chain
 from operate.utils.gnosis import log_unexpected_owners
 from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
@@ -215,6 +216,65 @@ def test_retry_uses_existing_wallet(
     assert restarted.safes == {Chain.GNOSIS: EXPECTED}
     assert len(chain.owners[EXPECTED]) == 2
     assert chain.owners[EXPECTED][1] == BACKUP
+
+
+@pytest.mark.parametrize("given", [None, BACKUP])
+def test_retry_adds_a_missing_backup_owner(
+    chain: FakeChain, wallet: EthereumMasterWallet, given: t.Optional[str]
+) -> None:
+    """A saved wallet without its backup owner gets it before any funds, on every Retry."""
+    failed = RuntimeError("rpc down")
+    with (
+        patch.object(wallet, "transfer") as transfer,
+        patch(f"{MODULE}.get_assets_balances", return_value={EXPECTED: {}}),
+    ):
+        with patch(f"{MODULE}.add_owner", side_effect=failed):
+            for _ in range(2):
+                result = wallet.create_safe_and_transfer_excess(
+                    Chain.GNOSIS, given, {ZERO_ADDRESS: 1}
+                )
+                assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+        assert wallet.safes == {Chain.GNOSIS: EXPECTED}
+        transfer.assert_not_called()
+
+        result = wallet.create_safe_and_transfer_excess(
+            Chain.GNOSIS, given, {ZERO_ADDRESS: 1}
+        )
+
+    assert result["status"] == CreateSafeStatus.SAFE_EXISTS_TRANSFER_COMPLETED
+    assert [owner.lower() for owner in chain.owners[EXPECTED]] == [
+        OWNER.lower(),
+        BACKUP,
+    ]
+    assert len(chain.created) == 1
+    transfer.assert_called_once()
+
+
+def test_saved_wallet_with_unreadable_owners_is_not_funded(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """Without its owners, Pearl can't tell whether the backup owner is there."""
+    wallet.create_safe(Chain.GNOSIS)
+    chain.read_error = ConnectionError("rpc down")
+
+    with patch.object(wallet, "transfer") as transfer:
+        result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+    transfer.assert_not_called()
+
+
+def test_saved_wallet_without_a_linked_backup_owner_is_funded(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """With no backup wallet to add, the owners aren't needed."""
+    wallet.create_safe(Chain.GNOSIS)
+    wallet.canonical_backup_owner = None
+    chain.read_error = ConnectionError("rpc down")
+
+    result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] != CreateSafeStatus.SAFE_CREATION_FAILED
 
 
 @pytest.mark.parametrize("saved_number", [0, 12345])

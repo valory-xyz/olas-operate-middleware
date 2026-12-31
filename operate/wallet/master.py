@@ -81,12 +81,13 @@ from operate.operate_types import Chain, EncryptedData, LedgerType
 from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.utils import create_backup, subtract_dicts
+from operate.utils import create_backup, same_address, subtract_dicts
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     BatchResult,
     Transfer,
     add_owner,
+    check_owners,
 )
 from operate.utils.gnosis import create_safe as create_gnosis_safe
 from operate.utils.gnosis import (
@@ -1310,9 +1311,8 @@ class EthereumMasterWallet(
         if salt is None:
             salt = pearl_wallet_salt(self.address)
         expected = expected_pearl_wallet(chain, self.address, salt)
-        master_only, with_backup = {self.address.lower()}, {self.address.lower()}
-        if backup_owner is not None:
-            with_backup.add(backup_owner.lower())
+        master_only = [self.address]
+        with_backup = [self.address, *([backup_owner] if backup_owner else [])]
 
         tx_hash = None
         allowed = [master_only]
@@ -1323,23 +1323,18 @@ class EthereumMasterWallet(
             safe, tx_hash = create_gnosis_safe(
                 ledger_api=ledger_api, crypto=self.crypto, salt_nonce=salt
             )
-            if safe.lower() != expected.lower():
+            if not same_address(safe, expected):
                 raise ReplyRefusedError(
                     f"The new Safe on {chain.value} is reported at {safe}, not at {expected}."
                 )
-        owners = {
-            owner.lower() for owner in get_owners(ledger_api=ledger_api, safe=expected)
-        }
-        if owners not in allowed:
-            raise ReplyRefusedError(
-                f"Safe {expected} on {chain.value} has unexpected owners: {sorted(owners)}."
-            )
+        owners = get_owners(ledger_api=ledger_api, safe=expected)
+        check_owners(chain, expected, owners, allowed)
 
         self.safe_nonce = salt
         self.safe_chains.append(chain)
         self.safes[chain] = expected
         self.store()
-        return tx_hash, backup_owner is not None and owners == with_backup
+        return tx_hash, backup_owner is not None and len(owners) == 2
 
     def _owners_on(
         self, chain: Chain, ledger_api: t.Optional[LedgerApi] = None
@@ -1353,6 +1348,24 @@ class EthereumMasterWallet(
             chain, safe, owners, [self.address], self.canonical_backup_owner
         )
         return owners
+
+    @staticmethod
+    def _safe_creation_failed(error: Exception) -> CreateSafeResult:
+        """The result for a Safe that isn't ready to be funded."""
+        logger.error(f"Safe creation failed: {error}", exc_info=error)
+        return {
+            "status": CreateSafeStatus.SAFE_CREATION_FAILED,
+            "safe": None,
+            "create_tx": None,
+            "transfer_txs": {},
+            "transfer_errors": {},
+            "message": MSG_SAFE_CREATION_FAILED,
+        }
+
+    def _lacks_backup_owner(self, chain: Chain, ledger_api: LedgerApi) -> bool:
+        """Whether the Master EOA is the only owner of the Safe on `chain`."""
+        owners = self._owners_on(chain, ledger_api)
+        return len(owners) == 1 and same_address(owners[0], self.address)
 
     def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals
         self,
@@ -1369,21 +1382,23 @@ class EthereumMasterWallet(
         ledger_api = self.ledger_api(chain=chain)
         create_tx = None
 
-        if self.safes is None or chain not in self.safes:
+        known_backup_owner = backup_owner or self.canonical_backup_owner
+        is_saved = self.safes is not None and chain in self.safes
+        try:
+            # An earlier run may have stopped before it added the backup owner.
+            is_incomplete = not is_saved or (
+                known_backup_owner is not None
+                and self._lacks_backup_owner(chain, ledger_api)
+            )
+        except Exception as e:  # pylint: disable=broad-except
+            return self._safe_creation_failed(e)
+        if is_incomplete:
             # Outside the try below: a refused backup owner is not a failed creation.
             backup_owner = self.resolve_new_safe_backup_owner(backup_owner)
             try:
                 create_tx = self.create_safe(chain=chain, backup_owner=backup_owner)
             except Exception as e:  # pylint: disable=broad-except
-                logger.error(f"Safe creation failed: {e}\n{traceback.format_exc()}")
-                return {
-                    "status": CreateSafeStatus.SAFE_CREATION_FAILED,
-                    "safe": None,
-                    "create_tx": None,
-                    "transfer_txs": {},
-                    "transfer_errors": {},
-                    "message": MSG_SAFE_CREATION_FAILED,
-                }
+                return self._safe_creation_failed(e)
         safe_address = self.safes[chain]
 
         # A default nonzero balance might be required on the Safe after creation.
