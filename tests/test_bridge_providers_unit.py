@@ -131,6 +131,29 @@ RELAY_PROVIDER_DATA: t.Dict = {
 }
 
 
+@pytest.fixture
+def _tx_rpcs() -> t.Iterator[None]:
+    """Answer the RPC calls made while building transactions."""
+    ledger_api = MagicMock()
+    ledger_api.api.to_checksum_address = Web3.to_checksum_address
+    ledger_api.api.eth.contract = Web3().eth.contract
+    ledger_api.api.eth.get_transaction_count.return_value = 0
+    module = "operate.bridge.providers"
+    with (
+        patch(f"{module}.provider.get_default_ledger_api", return_value=ledger_api),
+        patch(f"{module}.mayan_provider.update_tx_with_gas_pricing"),
+        patch(f"{module}.mayan_provider.update_tx_with_gas_estimate"),
+    ):
+        yield
+
+
+def _accept_any_reply(provider: Provider) -> None:
+    """Skip the check of the reply, for tests of the quote call alone."""
+    provider._matching_txs = MagicMock(  # type: ignore[method-assign] # pylint: disable=protected-access
+        return_value=[]
+    )
+
+
 class _ConcreteProvider(Provider):
     """Minimal concrete subclass of Provider for testing abstract base methods."""
 
@@ -146,7 +169,7 @@ class _ConcreteProvider(Provider):
         )
         self._txs_to_return: t.List[t.Tuple[str, t.Dict]] = txs_to_return or []
 
-    def quote(self, provider_request: ProviderRequest) -> None:  # type: ignore[override]
+    def _quote(self, provider_request: ProviderRequest) -> None:
         """Stub quote."""
 
     def _get_txs(  # type: ignore[override]
@@ -261,13 +284,11 @@ class TestProviderBase:
             provider.create_request({"not_from": {}, "not_to": {}})
 
     def test_abstract_quote_raises_not_implemented(self) -> None:
-        """Provider.quote() abstract body raises NotImplementedError (line 235)."""
-        # We call super().quote() through a helper that bypasses the stub.
-        # The easiest way is to call Provider.quote directly.
+        """Provider._quote() abstract body raises NotImplementedError."""
         provider = _ConcreteProvider()
         req = _make_request()
         with pytest.raises(NotImplementedError):
-            Provider.quote(provider, req)
+            Provider._quote(provider, req)  # pylint: disable=protected-access
 
     def test_abstract_get_txs_raises_not_implemented(self) -> None:
         """Provider._get_txs() abstract body raises NotImplementedError (line 242)."""
@@ -1744,6 +1765,7 @@ class TestRelayQuotePaths:
     def test_quote_success_sets_quote_done(self) -> None:
         """quote() with successful HTTP response sets QUOTE_DONE (lines 197-259)."""
         provider = _make_relay_provider()
+        _accept_any_reply(provider)
         req = _make_request(
             provider_id="relay-provider",
             status=ProviderRequestStatus.CREATED,
@@ -1888,6 +1910,7 @@ class TestNativeBridgeProviderAdditional:
     def test_native_provider_quote_uses_bridge_eta(self) -> None:
         """NativeBridgeProvider.quote() with an amount uses the adaptor's ETA."""
         provider = _make_native_provider()
+        _accept_any_reply(provider)
         req = _make_request(
             provider_id="native-ethereum-to-gnosis",
             status=ProviderRequestStatus.CREATED,
@@ -1967,6 +1990,7 @@ class TestRelayQuoteAdditionalPaths:
     def test_quote_gas_missing_uses_placeholder_address(self) -> None:
         """quote() re-requests with placeholder address when gas is missing from steps (lines 221-244)."""
         provider = _make_relay_provider()
+        _accept_any_reply(provider)
         req = _make_request(
             provider_id="relay-provider",
             status=ProviderRequestStatus.CREATED,
@@ -3535,6 +3559,8 @@ def _make_mayan_quote_response(
     eta_seconds: int = 120,
     route_type: str = "SWIFT",
     swift_mayan_contract: str = "0xFFfFfFffFFfffFFfFFfFFFFFffFFFffffFfFFFfF",
+    to_token: str = ZERO_ADDRESS,
+    to_decimals: int = 18,
 ) -> t.Dict:
     """Build a mock Mayan Quote API response aligned with the live API schema."""
     return {
@@ -3554,7 +3580,7 @@ def _make_mayan_quote_response(
         "swiftMayanContract": swift_mayan_contract,
         "swiftInputContract": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
         "slippageBps": 300,
-        "toToken": {"contract": "0xDDdDddDdDdddDDddDDddDDDDdDdDDdDDdDDDDDDd"},
+        "toToken": {"contract": to_token, "decimals": to_decimals},
         "fromToken": {"contract": ZERO_ADDRESS},
     }
 
@@ -3630,6 +3656,7 @@ class TestMayanProviderHelpers:
         )
 
 
+@pytest.mark.usefixtures("_tx_rpcs")
 class TestMayanProviderQuoteCrossDecimal:
     """Unit tests for cross-decimal probe seeding in MayanProvider.quote()."""
 
@@ -3667,12 +3694,22 @@ class TestMayanProviderQuoteCrossDecimal:
             expected_amount_out=0.45,
             min_amount_out_base_units="450000",
             route_type="MONO_CHAIN",
+            to_token=ERC20_ADDR,
+            to_decimals=6,
         )
         final_resp = _make_mayan_quote_response(
             effective_amount_in=2.5 * 10**18,
             expected_amount_out=1.05,
             min_amount_out_base_units="1050000",
             route_type="MONO_CHAIN",
+            to_token=ERC20_ADDR,
+            to_decimals=6,
+        )
+
+        final_resp.update(
+            monoChainMayanContract="0x" + "1" * 40,
+            evmSwapRouterAddress="0x" + "2" * 40,
+            evmSwapRouterCalldata="0x2213bc0b",
         )
 
         captured_amount_ins: t.List[str] = []
@@ -3744,6 +3781,7 @@ class TestMayanProviderQuoteCrossDecimal:
         ), f"Probe should shrink to 10**6 source atomic, got {captured[0]}"
 
 
+@pytest.mark.usefixtures("_tx_rpcs")
 class TestMayanProviderQuote:
     """Unit tests for MayanProvider.quote()."""
 
@@ -4324,6 +4362,8 @@ class TestMayanProviderGetTxs:
                 to_chain="polygon",
                 amount_in_final=1000,
                 from_chain="ethereum",
+                to_token=ZERO_ADDRESS,
+                min_amount_out=1000,
             )
 
     def test_swap_path_missing_min_middle_amount_raises(self) -> None:
@@ -4365,6 +4405,8 @@ class TestMayanProviderGetTxs:
                 to_chain="polygon",
                 amount_in_final=source_amount_in,
                 from_chain="ethereum",
+                to_token=ZERO_ADDRESS,
+                min_amount_out=1000,
             )
         )
         # createOrderWithToken selector
@@ -5231,6 +5273,8 @@ class TestMayanProviderBuildProtocolData:
                 to_chain="unsupported_chain",
                 amount_in_final=1000,
                 from_chain="ethereum",
+                to_token=ZERO_ADDRESS,
+                min_amount_out=1000,
             )
 
     @pytest.mark.parametrize("route_type", ["MCTP", "FAST_MCTP", "WORMHOLE"])
@@ -5253,6 +5297,8 @@ class TestMayanProviderBuildProtocolData:
                 to_chain="optimism",
                 amount_in_final=1000,
                 from_chain="ethereum",
+                to_token=ZERO_ADDRESS,
+                min_amount_out=1000,
             )
 
 
@@ -5433,7 +5479,10 @@ def _make_mono_chain_quote_response(
         "evmSwapRouterAddress": swap_router_address,
         "evmSwapRouterCalldata": swap_router_calldata,
         "slippageBps": 300,
-        "toToken": {"contract": "0x0000000000000000000000000000000000001010"},
+        "toToken": {
+            "contract": "0x0000000000000000000000000000000000001010",
+            "decimals": 18,
+        },
         "fromToken": {"contract": ZERO_ADDRESS},
     }
 
@@ -5466,6 +5515,7 @@ class TestMayanProviderBuildProtocolDataMonoChain:
                 amount_in_final=1000000,
                 from_chain="polygon",
                 to_token=ERC20_ADDR,
+                min_amount_out=1000,
             )
         )
         assert isinstance(protocol_data, bytes)
@@ -5485,6 +5535,7 @@ class TestMayanProviderBuildProtocolDataMonoChain:
                 amount_in_final=1000000,
                 from_chain="polygon",
                 to_token=ZERO_ADDRESS,  # native output
+                min_amount_out=1000,
             )
         )
         assert isinstance(protocol_data, bytes)
@@ -5973,6 +6024,7 @@ class TestRelayIntentsStatusV3:
     def test_explicit_deposit_passed_through(self, explicit_deposit: bool) -> None:
         """`explicit_deposit` in the params becomes `explicitDeposit` in the quote."""
         provider = _make_relay_provider()
+        _accept_any_reply(provider)
         req = _make_request(provider_id="relay-provider", amount=1000)
         if explicit_deposit:
             req.params["explicit_deposit"] = True
@@ -5996,6 +6048,7 @@ class TestRelayIntentsStatusV3:
     def test_from_amount_quotes_exact_input(self, from_amount: t.Optional[int]) -> None:
         """`from.amount` switches the quote to EXACT_INPUT over that amount."""
         provider = _make_relay_provider()
+        _accept_any_reply(provider)
         req = _make_request(provider_id="relay-provider", amount=1000)
         if from_amount is not None:
             req.params["from"]["amount"] = from_amount

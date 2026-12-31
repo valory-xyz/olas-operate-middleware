@@ -40,7 +40,7 @@ from operate.constants import (
     ON_CHAIN_INTERACT_TIMEOUT,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, ReplyRefusedError
 from operate.ledger import (
     get_default_ledger_api,
     update_tx_with_gas_pricing,
@@ -57,6 +57,7 @@ BRIDGE_TX_HARD_TIMEOUT_SECONDS = 1200
 BRIDGE_TX_UNREADABLE_TIMEOUT_SECONDS = 6 * 3600
 PROVIDER_REQUEST_PREFIX = "r-"
 MESSAGE_QUOTE_ZERO = "Zero-amount quote requested."
+MESSAGE_QUOTE_FAILED = "Quote failed."
 MESSAGE_EXECUTION_SKIPPED = "Execution skipped."
 MESSAGE_EXECUTION_FAILED = "Execution failed:"
 MESSAGE_EXECUTION_FAILED_ETA = f"{MESSAGE_EXECUTION_FAILED} ETA exceeded."
@@ -122,6 +123,19 @@ class ProviderRequest(LocalResource):
     quote_data: t.Optional[QuoteData]
     execution_data: t.Optional[ExecutionData]
     fallback_provider_ids: t.Optional[t.List[str]] = None
+    # Most of the `from` token shown to the user, without network fees.
+    max_from_amount: t.Optional[BigInt] = None
+
+
+def require(condition: bool, reason: str) -> None:
+    """Refuse a reply for `reason` unless the condition holds."""
+    if not condition:
+        raise ReplyRefusedError(reason)
+
+
+def same_address(first: str, second: str) -> bool:
+    """Whether two addresses are equal, ignoring letter case."""
+    return first.lower() == second.lower()
 
 
 class Provider(ABC):
@@ -138,10 +152,12 @@ class Provider(ABC):
 
     Derived classes must implement the following methods:
         - description
-        - quote
+        - _quote
         - _update_execution_status
         - _get_txs
         - _get_explorer_link
+
+    Those that use an outside reply also extend _check_reply.
     """
 
     def __init__(
@@ -307,10 +323,138 @@ class Provider(ABC):
             return None
         return execution_data, execution_data.from_tx_hash
 
+    def quote(
+        self, provider_request: ProviderRequest, shown_to_user: bool = False
+    ) -> None:
+        """Quote the request; a quote that doesn't match it is a failed quote.
+
+        :param provider_request: the request to quote.
+        :param shown_to_user: the user sees this quote before paying, so it may
+            cost more than the earlier ones. Otherwise it must stay within them.
+        """
+        self._check_quotable(provider_request)
+        limit = (
+            provider_request.max_from_amount
+            if shown_to_user
+            else self.shown_limit(provider_request)
+        )
+        provider_request.max_from_amount = None if shown_to_user else limit
+        start = time.time()
+        try:
+            self._quote(provider_request)
+            if (
+                provider_request.status == ProviderRequestStatus.QUOTE_DONE
+                and not self._is_zero(provider_request)
+            ):
+                txs = self._matching_txs(provider_request)
+                spent = self._from_amount(provider_request, txs)
+                limit = BigInt(max(int(limit or 0), spent))
+        except ReplyRefusedError:  # logged where it is raised
+            provider_request.quote_data = self._failed_quote_data(
+                start, MESSAGE_QUOTE_FAILED
+            )
+            provider_request.status = ProviderRequestStatus.QUOTE_FAILED
+        except RuntimeError as e:
+            self.logger.error(
+                f"[PROVIDER] Failed to build txs for request "
+                f"{provider_request.id}: {e}",
+                exc_info=True,
+            )
+            provider_request.quote_data = self._failed_quote_data(
+                start, f"{MESSAGE_REQUIREMENTS_QUOTE_FAILED} {e}"
+            )
+            provider_request.status = ProviderRequestStatus.QUOTE_FAILED
+        finally:
+            provider_request.max_from_amount = limit
+
+    def shown_limit(self, provider_request: ProviderRequest) -> t.Optional[BigInt]:
+        """Most of the `from` token shown to the user for the request, if any.
+
+        A request saved without a limit is limited by its own quote.
+        """
+        if provider_request.max_from_amount is not None:
+            return provider_request.max_from_amount
+        if (
+            provider_request.quote_data is None
+            or provider_request.status == ProviderRequestStatus.QUOTE_FAILED
+            or self._is_zero(provider_request)
+        ):
+            return None
+        try:
+            txs = self._get_txs(provider_request)
+        except RuntimeError as e:
+            self.logger.warning(
+                f"[PROVIDER] No saved quote to limit {provider_request.id}: {e}"
+            )
+            return None
+        return BigInt(self._from_amount(provider_request, txs))
+
+    @staticmethod
+    def _is_zero(provider_request: ProviderRequest) -> bool:
+        """Whether the request moves nothing, so there is no quote to check."""
+        quote_data = provider_request.quote_data
+        return provider_request.params["to"]["amount"] == 0 or (
+            quote_data is not None and quote_data.message == MESSAGE_QUOTE_ZERO
+        )
+
     @abstractmethod
-    def quote(self, provider_request: ProviderRequest) -> None:
-        """Update the request with the quote."""
+    def _quote(self, provider_request: ProviderRequest) -> None:
+        """Update the request with the provider's quote."""
         raise NotImplementedError()
+
+    def _from_amount(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> int:
+        """Amount of the `from` token the transactions spend, without network fees."""
+        from_token = provider_request.params["from"]["token"]
+        if from_token == ZERO_ADDRESS:
+            return sum(int(tx.get("value", 0)) for _, tx in txs)
+
+        # A bridge service either takes an approved amount or is sent it.
+        total = 0
+        for _, tx in txs:
+            if not same_address(tx.get("to", ""), from_token):
+                continue
+            data = tx.get("data", "").lower()
+            try:
+                if data.startswith(ERC20_APPROVE_SELECTOR):
+                    total += int(data[-64:], 16)
+                elif data.startswith(ERC20_TRANSFER_SELECTOR):
+                    total += int(data[10 + 64 : 10 + 64 + 64], 16)
+            except Exception as e:
+                raise RuntimeError("Malformed ERC20 transaction.") from e
+        return total
+
+    def _check_reply(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> None:
+        """Raise ReplyRefusedError unless the quote and its transactions match the request."""
+        limit = provider_request.max_from_amount
+        if limit is None:  # a first quote sets the limit
+            return
+        spent = self._from_amount(provider_request, txs)
+        require(spent <= int(limit), f"it spends {spent}, more than the {limit} shown")
+
+    def _matching_txs(
+        self, provider_request: ProviderRequest
+    ) -> t.List[t.Tuple[str, t.Dict]]:
+        """Transactions of the quote, once they are known to match the request."""
+        txs = self._get_txs(provider_request)
+        if self._is_zero(provider_request):
+            return txs
+        try:
+            self._check_reply(provider_request, txs)
+        except Exception as e:  # pylint: disable=broad-except
+            # Anything but a refusal means that the reply could not be read.
+            reason = (
+                str(e) if isinstance(e, ReplyRefusedError) else f"unreadable: {e!r}"
+            )
+            self.logger.error(
+                f"[PROVIDER] Refused the quote of {provider_request.provider_id} "
+                f"for {provider_request.id}: {reason}"
+            )
+            raise ReplyRefusedError(reason) from e
+        return txs
 
     @abstractmethod
     def _get_txs(
@@ -324,11 +468,12 @@ class Provider(ABC):
     ) -> t.List[t.Tuple[str, t.Dict]]:
         """Get the sorted list of transactions to execute the quote.
 
-        Public so an external sender (e.g. a gas-abstracted UserOperation)
-        can batch them instead of sending each through ``execute``.
+        Raises ReplyRefusedError if they don't match the request. Public so an
+        external sender (e.g. a gas-abstracted UserOperation) can batch them
+        instead of sending each through ``execute``.
         """
         self._validate(provider_request)
-        return self._get_txs(provider_request)
+        return self._matching_txs(provider_request)
 
     def record_external_execution(
         self, provider_request: ProviderRequest, from_tx_hash: str
@@ -409,7 +554,6 @@ class Provider(ABC):
 
         total_native = BigInt(0)
         total_gas_fees = BigInt(0)
-        total_token = BigInt(0)
 
         for tx_label, tx in txs:
             self.logger.debug(
@@ -430,30 +574,6 @@ class Provider(ABC):
                 f"[PROVIDER] {from_ledger_api.api.eth.get_block('latest').baseFeePerGas=}"
             )
 
-            # TODO Move the requirements logic to be implemented by each provider.
-            #
-            # The following code parses the required ERC20 token amount. The typical case is that the bridge
-            # transactions fall into one of these cases:
-            #     a. ERC20.approve + Bridge.deposit (bridge-specific tx), or
-            #     b. ERC20.transfer
-            #
-            # Thus, the logic below assumes that there is only either an ERC20.approve OR ERC20.transfer (but not both).
-            # However, since the set of transactions is bridge-dependent, this might not always be the case, and
-            # is suggested that the requirements() logic be implemented per-provider.
-            if tx.get("to", "").lower() == from_token.lower():
-                data = tx.get("data", "").lower()
-                try:
-                    if data.startswith(ERC20_APPROVE_SELECTOR):
-                        amount_hex = data[-64:]
-                        amount = BigInt(amount_hex, 16)
-                        total_token += amount
-                    elif data.startswith(ERC20_TRANSFER_SELECTOR):
-                        amount_hex = data[10 + 64 : 10 + 64 + 64]
-                        amount = BigInt(amount_hex, 16)
-                        total_token += amount
-                except Exception as e:
-                    raise RuntimeError("Malformed ERC20 transaction.") from e
-
         self.logger.info(
             f"[PROVIDER] Total gas fees for request {provider_request.id}: {total_gas_fees} native units."
         )
@@ -469,7 +589,9 @@ class Provider(ABC):
         )
 
         if from_token != ZERO_ADDRESS:
-            result[from_chain][from_address][from_token] = total_token
+            result[from_chain][from_address][from_token] = BigInt(
+                self._from_amount(provider_request, txs)
+            )
 
         return result
 
@@ -485,7 +607,11 @@ class Provider(ABC):
             return
 
         self._check_executable(provider_request)
-        txs = self._get_txs(provider_request)
+        try:
+            txs = self._matching_txs(provider_request)
+        except ReplyRefusedError:  # logged where it is raised
+            self._fail_unsent(provider_request, MESSAGE_EXECUTION_FAILED_QUOTE_FAILED)
+            return
 
         if not txs:
             self.logger.info(

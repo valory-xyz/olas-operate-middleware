@@ -1014,7 +1014,7 @@ class TestQuoteBundleFallback:
         mgr = _make_bare_manager()
 
         # Primary relay provider fails
-        def relay_quote(req: ProviderRequest) -> None:
+        def relay_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1026,7 +1026,7 @@ class TestQuoteBundleFallback:
             status=ProviderRequestStatus.CREATED,
         )
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=60,
@@ -1060,7 +1060,7 @@ class TestQuoteBundleFallback:
         """A Relay ``RATE_LIMITED`` quote skips the live test even after Mayan answers."""
         mgr = _make_bare_manager()
 
-        def relay_quote(req: ProviderRequest) -> None:
+        def relay_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
             req.quote_data = QuoteData(
                 eta=None,
@@ -1074,7 +1074,7 @@ class TestQuoteBundleFallback:
 
         mgr._providers[RELAY_PROVIDER_ID].quote.side_effect = relay_quote
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
 
         mayan_mock = mgr._providers[MAYAN_PROVIDER_ID]
@@ -1107,7 +1107,7 @@ class TestQuoteBundleFallback:
         """Primary and all fallbacks fail → final status is QUOTE_FAILED."""
         mgr = _make_bare_manager()
 
-        def always_fail(req: ProviderRequest) -> None:
+        def always_fail(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1138,7 +1138,7 @@ class TestQuoteBundleFallback:
         """Primary fails, no fallback_provider_ids → stays QUOTE_FAILED."""
         mgr = _make_bare_manager()
 
-        def fail_quote(req: ProviderRequest) -> None:
+        def fail_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1163,7 +1163,7 @@ class TestQuoteBundleFallback:
         """Primary succeeds → fallback providers never called."""
         mgr = _make_bare_manager()
 
-        def succeed_quote(req: ProviderRequest) -> None:
+        def succeed_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=60,
@@ -1234,7 +1234,7 @@ class TestQuoteBundleFallbackMultiRequest:
 
         call_count = {"relay": 0}
 
-        def relay_quote_alternating(req: ProviderRequest) -> None:
+        def relay_quote_alternating(req: ProviderRequest, **_: t.Any) -> None:
             call_count["relay"] += 1
             if call_count["relay"] == 1:
                 # req[0] succeeds
@@ -1259,7 +1259,7 @@ class TestQuoteBundleFallbackMultiRequest:
             status=ProviderRequestStatus.CREATED,
         )
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=90,
@@ -1306,10 +1306,10 @@ class TestQuoteBundleFallbackMultiRequest:
         native_mock.provider_id = "native-ethereum-to-base"
         mgr._providers["native-ethereum-to-base"] = native_mock
 
-        def always_fail(req: ProviderRequest) -> None:
+        def always_fail(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
-        def mayan_succeed(req: ProviderRequest) -> None:
+        def mayan_succeed(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=120,

@@ -30,6 +30,7 @@ from operate.bridge.providers.provider import (
     ProviderRequest,
     ProviderRequestStatus,
     QuoteData,
+    require,
 )
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
@@ -139,10 +140,8 @@ class BalancerProvider(Provider):
         """Get a human-readable description of the provider."""
         return "Balancer V2 swap provider."
 
-    def quote(self, provider_request: ProviderRequest) -> None:
+    def _quote(self, provider_request: ProviderRequest) -> None:
         """Update the request with the quote."""
-        self._check_quotable(provider_request)
-
         params = provider_request.params
         to_amount = params["to"]["amount"]
         if to_amount == 0:
@@ -176,6 +175,11 @@ class BalancerProvider(Provider):
             provider_request.status = ProviderRequestStatus.QUOTE_FAILED
             return
 
+        max_amount_in = amount_in * (10_000 + SLIPPAGE_BPS) // 10_000
+        if provider_request.max_from_amount is not None:
+            # The slippage may use up what was shown, but not exceed it.
+            max_amount_in = min(max_amount_in, int(provider_request.max_from_amount))
+
         provider_request.quote_data = QuoteData(
             eta=SWAP_ETA,
             elapsed_time=time.time() - start,
@@ -183,11 +187,25 @@ class BalancerProvider(Provider):
             provider_data={
                 "pool_id": pool_id,
                 "amount_in": amount_in,
-                "max_amount_in": amount_in * (10_000 + SLIPPAGE_BPS) // 10_000,
+                "max_amount_in": max_amount_in,
             },
             timestamp=int(time.time()),
         )
         provider_request.status = ProviderRequestStatus.QUOTE_DONE
+
+    def _check_reply(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> None:
+        """Raise ReplyRefusedError unless the price is within the amount shown."""
+        super()._check_reply(provider_request, txs)
+        quote_data = t.cast(QuoteData, provider_request.quote_data)
+        provider_data = t.cast(t.Dict, quote_data.provider_data)
+        amount_in = int(provider_data["amount_in"])
+        max_amount_in = int(provider_data["max_amount_in"])
+        require(
+            amount_in <= max_amount_in,
+            f"the price {amount_in} is above the {max_amount_in} shown",
+        )
 
     def _get_txs(
         self, provider_request: ProviderRequest, *args: t.Any, **kwargs: t.Any

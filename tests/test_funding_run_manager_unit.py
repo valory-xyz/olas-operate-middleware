@@ -45,6 +45,7 @@ from operate.exceptions import (
     BackupOwnerCheckFailedError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
+    ReplyRefusedError,
 )
 from operate.funding_run.manager import (
     FundingRunConflictError,
@@ -145,6 +146,10 @@ class FakeProvider:
         """One deposit tx per request, distinct per destination chain and token."""
         return [("deposit-0", _deposit_tx(request))]
 
+    def shown_limit(self, request: ProviderRequest) -> t.Optional[BigInt]:
+        """The limit saved with the request."""
+        return request.max_from_amount
+
     def quote(self, request: ProviderRequest) -> None:
         """Re-quote in place."""
         self.bridge.quote_count += 1
@@ -226,6 +231,7 @@ class FakeBridge:
         """Start with no quotes, executions or outcomes."""
         self.provider = FakeProvider(self)
         self.quoted: t.List[t.Dict] = []
+        self.limits: t.List[t.Optional[BigInt]] = []
         self.executed: t.List[str] = []
         self.outcomes: t.Dict[str, ProviderRequestStatus] = {}
         self.unconfirmed: t.Set[str] = set()
@@ -234,9 +240,14 @@ class FakeBridge:
         self.output_shortfall = 0
         self.quote_count = 0
 
-    def quote_requests(self, requests_params: t.List[t.Dict]) -> FakeBundle:
+    def quote_requests(
+        self,
+        requests_params: t.List[t.Dict],
+        max_from_amounts: t.Optional[t.List[t.Optional[BigInt]]] = None,
+    ) -> FakeBundle:
         """Quote each request."""
         self.quoted.extend(requests_params)
+        self.limits.extend(max_from_amounts or [None] * len(requests_params))
         return FakeBundle(
             [
                 ProviderRequest(
@@ -2527,6 +2538,30 @@ class TestExecution:
         }
         assert _logged(env, "rpc unreachable")
 
+    @pytest.mark.parametrize("refused", ["payment", "hash"])
+    def test_refusal_when_signing_fails_the_run(
+        self, tmp_path: Path, refused: str
+    ) -> None:
+        """A refused payment or operation hash is a visible failure; nothing is sent."""
+        env = Env(tmp_path)
+        run = _funded(env)
+        refusal = ReplyRefusedError("unknown target")
+        if refused == "hash":
+            env.sender.prepare_batch.side_effect = refusal
+        else:
+            env.bridge.provider.get_txs = MagicMock(  # type: ignore[method-assign]
+                side_effect=refusal
+            )
+
+        env.manager.tick()
+
+        run = env.reload(run)
+        assert run.status == FundingRunStatus.FAILED
+        assert run.error is not None
+        assert run.error["message"] == "Couldn't bridge to Polygon"
+        assert _logged(env, "unknown target")
+        env.sender.submit.assert_not_called()
+
     def test_unexpected_safe_step_error_fails_the_run(self, tmp_path: Path) -> None:
         """An exception from the hidden Safe step surfaces on the last visible step."""
         env = Env(tmp_path)
@@ -2834,6 +2869,46 @@ class TestSweep:
         assert len(calls) == len(run.source_requests)
         assert run.step(STEP_NATIVE).request_ids == [swept.id]
         env.wallet.create_safe_and_transfer_excess.assert_called_once()
+
+    def test_leftover_sweep_is_checked(self, tmp_path: Path) -> None:
+        """The swept leg spends what was received and delivers what was promised."""
+        env = Env(tmp_path)
+        run = _overfunded(env, extra=1_000)
+        promised = _native_leg(run).params["to"]["amount"]
+
+        env.manager.tick()
+
+        swept = _native_leg(env.reload(run))
+        assert swept.params["to"]["min_amount"] == promised
+        assert env.bridge.limits[-1] == swept.params["from"]["amount"]
+
+    def test_requote_keeps_the_amount_shown(self, tmp_path: Path) -> None:
+        """A quote after the deposit is limited to the amount shown before it."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+        for request in run.source_requests:
+            request.max_from_amount = BigInt(7)
+
+        env.manager._reset_requests(  # pylint: disable=protected-access
+            run, run.source_requests
+        )
+
+        assert env.bridge.limits[-len(run.source_requests) :] == [7] * len(
+            run.source_requests
+        )
+
+    @pytest.mark.usefixtures("_buffered")
+    def test_swap_may_use_its_buffer(self, tmp_path: Path) -> None:
+        """A later swap quote may use the swap buffer the user deposits."""
+        quoted, unquoted = MagicMock(), MagicMock(max_from_amount=None)
+        quoted.max_from_amount = BigInt(1_001)
+
+        Env(tmp_path).manager._allow_swap_buffer(  # pylint: disable=protected-access
+            [quoted, unquoted]
+        )
+
+        assert quoted.max_from_amount == 1_001 + 16  # 150 bps, rounded up
+        assert unquoted.max_from_amount is None
 
     def test_no_surplus_no_requote(self, tmp_path: Path) -> None:
         """A deposit of exactly the raw quote is sent as quoted."""
@@ -3351,8 +3426,11 @@ def _fail_source_leg_quotes(env: Env, source_chain: str, message: str) -> None:
     """Make every quote leaving `source_chain` fail while swaps still quote."""
     original = env.bridge.quote_requests
 
-    def _quote(requests_params: t.List[t.Dict]) -> FakeBundle:
-        bundle = original(requests_params)
+    def _quote(
+        requests_params: t.List[t.Dict],
+        max_from_amounts: t.Optional[t.List[t.Optional[BigInt]]] = None,
+    ) -> FakeBundle:
+        bundle = original(requests_params, max_from_amounts)
         for request in bundle.provider_requests:
             if request.params["from"]["chain"] == source_chain:
                 request.status = ProviderRequestStatus.QUOTE_FAILED

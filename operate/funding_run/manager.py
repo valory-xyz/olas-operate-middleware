@@ -866,7 +866,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _reset_requests(self, run: FundingRun, old: t.List[ProviderRequest]) -> None:
         """Replace `old` requests with freshly quoted ones; others are untouched."""
         fresh = self.bridge_manager.quote_requests(
-            [self._unswept_params(run, r) for r in old]
+            [self._unswept_params(run, r) for r in old],
+            [self.bridge_manager.provider_for(r).shown_limit(r) for r in old],
         )
         self._replace_requests(
             run, {o.id: n for o, n in zip(old, fresh.provider_requests)}
@@ -879,6 +880,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         if "amount" in params["from"] and run.unswept_to_amount is not None:
             del params["from"]["amount"]
             params["to"]["amount"] = int(run.unswept_to_amount)
+            params["to"].pop("min_amount", None)
         return params
 
     def _replace_requests(
@@ -1044,6 +1046,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         # requirements() marks a request whose txs cannot be built as failed.
         if self._quote_failed(run, swaps):
             return
+        self._allow_swap_buffer(swaps)
 
         if swaps or native_needed or carrier_needed:
             native_needed += self._destination_overhead(run, len(targets) + 1)
@@ -1162,6 +1165,15 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         run.received_amount = BigInt(self._received(run))
         if run.status == FundingRunStatus.QUOTE_FAILED:
             run.status = FundingRunStatus.AWAITING_DEPOSIT
+
+    @staticmethod
+    def _allow_swap_buffer(swaps: t.List[ProviderRequest]) -> None:
+        """Let a later swap quote use the swap buffer, which the user deposits too."""
+        for request in swaps:
+            if request.max_from_amount is not None:
+                quoted = int(request.max_from_amount)
+                buffer = -(-quoted * FUNDING_RUN_BUFFER_BPS["swap"] // 10_000)
+                request.max_from_amount = BigInt(quoted + buffer)
 
     @staticmethod
     def _buffer(
@@ -1573,12 +1585,15 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         if surplus <= 0:
             return
         params = copy.deepcopy(leg.params)
+        promised = int(leg.params["to"]["amount"])
         params["from"]["amount"] = self._leg_input(leg, token) + surplus
+        params["to"]["min_amount"] = promised
         if token == NATIVE:
             # A 1:1 native bridge sends to.amount; Relay ignores it on exact input.
             params["to"]["amount"] = params["from"]["amount"]
-        (fresh,) = self.bridge_manager.quote_requests([params]).provider_requests
-        promised = int(leg.params["to"]["amount"])
+        (fresh,) = self.bridge_manager.quote_requests(
+            [params], [BigInt(params["from"]["amount"])]
+        ).provider_requests
         if fresh.status != ProviderRequestStatus.QUOTE_DONE:
             reason = fresh.quote_data.message if fresh.quote_data else "quote failed"
         elif self.bridge_manager.provider_for(fresh).min_output(fresh) < promised:

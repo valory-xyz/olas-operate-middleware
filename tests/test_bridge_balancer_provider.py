@@ -92,13 +92,20 @@ def _quote(
     request: ProviderRequest,
     result: t.Optional[t.List[int]] = None,
     error: t.Optional[Exception] = None,
+    shown_to_user: bool = True,
 ) -> MagicMock:
     api = MagicMock()
-    query = api.eth.contract.return_value.functions.queryBatchSwap.return_value
+    contract = api.eth.contract.return_value
+    contract.encode_abi.side_effect = VAULT.encode_abi
+    query = contract.functions.queryBatchSwap.return_value
     query.call.return_value = result or [4_000, -100]
     query.call.side_effect = error
-    with _ledger(api):
-        provider.quote(request)
+    with (
+        _ledger(api),
+        patch(f"{MODULE}.update_tx_with_gas_pricing"),
+        patch(f"{MODULE}.update_tx_with_gas_estimate"),
+    ):
+        provider.quote(request, shown_to_user=shown_to_user)
     return api
 
 
@@ -194,7 +201,7 @@ class TestQuote:
             "amount_in": 4_000,
             "max_amount_in": 4_040,
         }
-        api.eth.contract.assert_called_once_with(address=BALANCER_VAULT, abi=_VAULT_ABI)
+        api.eth.contract.assert_called_with(address=BALANCER_VAULT, abi=_VAULT_ABI)
         api.eth.contract.return_value.functions.queryBatchSwap.assert_called_once_with(
             1,
             [(POOL_ID, 0, 1, 100, b"")],

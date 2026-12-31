@@ -360,7 +360,7 @@ class TestBridgeManagerGetUpdatedBundle:
                 requests_params, force_update=True
             )
 
-        mock_quote.assert_called_once_with(existing_bundle)
+        mock_quote.assert_called_once_with(existing_bundle, shown_to_user=True)
         assert result is existing_bundle
 
     def test_expired_bundle_gets_requoted(self, tmp_path: Path) -> None:
@@ -380,7 +380,7 @@ class TestBridgeManagerGetUpdatedBundle:
                 requests_params, force_update=False
             )
 
-        mock_quote.assert_called_once_with(old_bundle)
+        mock_quote.assert_called_once_with(old_bundle, shown_to_user=True)
         assert result is old_bundle
 
     def test_different_params_creates_new_bundle(self, tmp_path: Path) -> None:
@@ -1086,7 +1086,7 @@ class TestBridgeManagerQuoteBundle:
         ):
             manager.quote_bundle(bundle)
 
-        mock_provider.quote.assert_called_once_with(req)
+        mock_provider.quote.assert_called_once_with(req, shown_to_user=False)
         assert bundle.timestamp == old_ts + 100
 
 
