@@ -56,8 +56,7 @@ from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
 SENTINEL_OWNERS = "0x0000000000000000000000000000000000000001"
-#: Answers of a contract, or an address without code, that lacks the called function;
-#: web3 also raises some RPC errors like this, see `is_rpc_error`.
+#: Answers of an address that lacks the called function (unless `is_rpc_error`).
 NO_SUCH_FUNCTION_ERRORS = (ContractLogicError, BadFunctionCallOutput)
 
 
@@ -623,6 +622,8 @@ def simulate_safe_sub_tx(
         )
         return None
     except ContractLogicError as e:
+        if is_rpc_error(e):
+            raise
         return str(e)
 
 

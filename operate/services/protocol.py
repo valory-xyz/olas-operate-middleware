@@ -208,6 +208,8 @@ class GnosisSafeTransaction:
                     {k: tx[k] for k in ("from", "to", "data", "gas") if k in tx}
                 )
             except ContractLogicError as e:
+                if is_rpc_error(e):
+                    raise
                 raise SafeTransactionWouldRevertError(
                     f"Safe transaction would revert, so it was not sent: {e}"
                 ) from e

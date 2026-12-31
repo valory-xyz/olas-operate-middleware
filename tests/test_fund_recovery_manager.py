@@ -744,6 +744,7 @@ class TestGetMasterSafesFromContracts:
         ):
             assert self._call(errors=errors) == {}
         assert errors == []
+        assert logged.call_args.args[0] == Chain.GNOSIS
         assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
         assert logged.call_args.args[2] == [other_owner]
 
@@ -763,11 +764,16 @@ class TestGetMasterSafesFromContracts:
     def test_a_service_held_by_another_contract_is_no_failed_lookup(
         self, error: Exception
     ) -> None:
-        """A contract that isn't a Safe has no owners to read, and leaves no error."""
+        """A contract that isn't a Safe has no owners to read, and leaves a log line, not an error."""
         errors: t.List[str] = []
-        with patch(f"{_MODULE}.get_owners", side_effect=error):
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
             assert self._call(errors=errors) == {}
         assert errors == []
+        safe = Web3.to_checksum_address(self._MASTER_SAFE)
+        assert f"{safe} on gnosis is no Safe" in logger.info.call_args.args[0]
 
     @pytest.mark.parametrize("error", _NO_GET_OWNERS)
     def test_a_reverting_registry_is_a_failed_lookup(

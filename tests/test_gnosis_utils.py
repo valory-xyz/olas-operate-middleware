@@ -25,11 +25,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from autonomy.chain.exceptions import ChainInteractionError
 from web3 import Web3
-from web3.exceptions import (
-    BadFunctionCallOutput,
-    ContractLogicError,
-    Web3Exception,
-)
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.providers import BaseProvider
 
 from operate.constants import ZERO_ADDRESS
@@ -91,9 +87,8 @@ class TestIsRpcError:
     @staticmethod
     def _raised(error: t.Dict[str, t.Any]) -> ContractLogicError:
         """What web3 raises when a call is answered with this error."""
-        with pytest.raises(Web3Exception) as raised:
+        with pytest.raises(ContractLogicError) as raised:
             Web3(_ErrorProvider(error)).eth.call({"to": ZERO_ADDRESS})
-        assert isinstance(raised.value, ContractLogicError)
         return raised.value
 
     @pytest.mark.parametrize(
@@ -1924,13 +1919,20 @@ class TestSimulateSafeSubTx:
         assert result is not None
         assert "execution reverted" in result
 
-    def test_transport_error_propagates(self) -> None:
-        """Transport-level RPC failures are NOT classified as reverts."""
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("RPC down"),
+            ContractLogicError("rate limit exceeded", data=None),
+        ],
+    )
+    def test_rpc_error_propagates(self, error: Exception) -> None:
+        """RPC failures are NOT classified as reverts, also when web3 raises them like one."""
         mock_ledger = MagicMock()
         mock_ledger.api.to_checksum_address.side_effect = lambda a: a
-        mock_ledger.api.eth.call.side_effect = ConnectionError("RPC down")
+        mock_ledger.api.eth.call.side_effect = error
 
-        with pytest.raises(ConnectionError, match="RPC down"):
+        with pytest.raises(type(error), match=str(error)):
             simulate_safe_sub_tx(
                 ledger_api=mock_ledger,
                 safe="0xSafe",

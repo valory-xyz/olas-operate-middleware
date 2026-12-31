@@ -36,6 +36,7 @@ from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
 from operate.ledger.profiles import EXPLORER_URL, OLAS
 from operate.operate_types import Chain
+from operate.utils.gnosis import is_rpc_error
 
 BALANCER_VAULT = "0xBA12222222228d8Ba445958a75a0704d566BF2C8"
 #: (chain, token out) -> pool id of a pool bought into with native: it is
@@ -269,12 +270,12 @@ class BalancerProvider(Provider):
         for _, tx in txs:
             try:
                 w3.eth.call({key: tx[key] for key in ("from", "to", "data", "value")})
-            except ContractLogicError as e:
-                self.logger.warning(
-                    f"[BALANCER PROVIDER] Swap {provider_request.id} would revert: {e}"
-                )
-                return str(e)
             except Exception as e:  # pylint: disable=broad-except
+                if isinstance(e, ContractLogicError) and not is_rpc_error(e):
+                    self.logger.warning(
+                        f"[BALANCER PROVIDER] Swap {provider_request.id} would revert: {e}"
+                    )
+                    return str(e)
                 self.logger.warning(
                     f"[BALANCER PROVIDER] Cannot simulate swap {provider_request.id}: {e}"
                 )

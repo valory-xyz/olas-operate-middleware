@@ -342,14 +342,21 @@ class TestPrecheck:
 
     def test_revert_is_the_reason(self) -> None:
         """BAL#507 after a price move is reported."""
-        reason, _ = self._precheck(ContractLogicError("BAL#507"))
+        reason, _ = self._precheck(ContractLogicError("execution reverted: BAL#507"))
 
         assert reason is not None
         assert "BAL#507" in reason
 
-    def test_rpc_error_is_not_a_revert(self) -> None:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("rpc down"),
+            ContractLogicError("rate limit exceeded", data=None),
+        ],
+    )
+    def test_rpc_error_is_not_a_revert(self, error: Exception) -> None:
         """An RPC error leaves the decision to the send."""
-        reason, _ = self._precheck(RuntimeError("rpc down"))
+        reason, _ = self._precheck(error)
 
         assert reason is None
 

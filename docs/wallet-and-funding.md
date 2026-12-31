@@ -127,7 +127,8 @@ Two durable properties follow from this model:
   before the batch is sent, so one infeasible asset does not block the
   rest of the operation. Flows that promise exact amounts (such as
   partial withdrawals) instead fail loudly when any requested transfer
-  cannot be included.
+  cannot be included. If the RPC can't check a transfer, nothing in the
+  batch is sent and the operation fails.
 - Only Safe-signed transfers can join a batch. Transfers signed by an
   EOA (the root wallet, or an agent key acting alone) always settle as
   individual transactions, so mixed operations consist of one batched

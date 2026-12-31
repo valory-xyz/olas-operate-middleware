@@ -19,6 +19,7 @@
 
 """Unit tests for operate/services/protocol.py – no blockchain required."""
 
+import typing as t
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -224,16 +225,22 @@ class TestGnosisSafeTransaction:
         assert mock_ledger.api.eth.call.call_args.args[0]["gas"] == 500_000
 
     @pytest.mark.parametrize(
-        "estimated_gas", [0, 100_000], ids=["fallback", "estimated"]
+        ("estimated_gas", "message", "raised"),
+        [
+            (0, "execution reverted: GS013", SafeTransactionWouldRevertError),
+            (0, "rate limit exceeded", ContractLogicError),
+            (100_000, "execution reverted: GS013", None),
+        ],
+        ids=["fallback", "fallback-rpc-error", "estimated"],
     )
     def test_build_sends_nothing_that_would_revert_under_the_fallback(
-        self, estimated_gas: int
+        self, estimated_gas: int, message: str, raised: t.Optional[t.Type[Exception]]
     ) -> None:
-        """A revert under the fallback gas raises from build(); a working estimate is not re-simulated."""
+        """A failed call under the fallback gas raises from build(); a working estimate is not re-simulated."""
         mock_ledger = MagicMock()
         mock_ledger.api.to_checksum_address.return_value = "0x" + "a" * 40
         mock_ledger.api.eth.get_transaction_count.return_value = 0
-        mock_ledger.api.eth.call.side_effect = ContractLogicError("GS013")
+        mock_ledger.api.eth.call.side_effect = ContractLogicError(message)
         safe_tx = GnosisSafeTransaction(
             ledger_api=mock_ledger,
             crypto=MagicMock(),
@@ -263,13 +270,13 @@ class TestGnosisSafeTransaction:
                 "gas": estimated_gas,
             }
 
-            if estimated_gas:
+            if raised is None:
                 assert safe_tx.build()["gas"] == estimated_gas
                 mock_ledger.api.eth.call.assert_not_called()
             else:
-                with pytest.raises(SafeTransactionWouldRevertError):
+                with pytest.raises(raised, match=message):
                     safe_tx.build()
-        if not estimated_gas:
+        if raised is not None:
             assert "value" not in mock_ledger.api.eth.call.call_args.args[0]
 
     def test_settle_raises_the_would_revert_error_unwrapped(self) -> None:

@@ -1558,14 +1558,12 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                         ChainAmounts({chain_str: addresses})
                     )
                     if not_sent:
-                        requested, missing = (
-                            sum(
-                                amount > 0
-                                for a in wallets.values()
-                                for amount in a.values()
-                            )
-                            for wallets in (addresses, not_sent[chain_str])
+                        requested = sum(
+                            amount > 0
+                            for assets in addresses.values()
+                            for amount in assets.values()
                         )
+                        missing = sum(map(len, not_sent[chain_str].values()))
                         incomplete.append(
                             f"requested {requested} transfer(s), "
                             f"executed {requested - missing} on {chain_str}"
