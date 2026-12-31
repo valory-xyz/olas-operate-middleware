@@ -133,8 +133,10 @@ def test_unreadable_block_is_left_out_if_asked_for() -> None:
     with pytest.raises(RuntimeError, match="no such block"):
         _search(rpc, 1000)
     left_out: t.List[int] = []
-    assert _search(rpc, 1000, left_out=left_out) == [900, 1]
+    with patch("operate.utils.event_logs.logger") as logger:
+        assert _search(rpc, 1000, left_out=left_out) == [900, 1]
     assert left_out == [500]
+    assert "no such block" in logger.warning.call_args.args[0]
 
 
 def test_each_unreadable_block_gets_its_own_attempts() -> None:

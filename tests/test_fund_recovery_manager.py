@@ -742,9 +742,11 @@ class TestGetMasterSafesFromContracts:
         with (
             patch(f"{_MODULE}.get_owners", return_value=[other_owner]),
             patch(f"{_MODULE}.log_unexpected_owners") as logged,
+            patch(f"{_MODULE}.logger") as logger,
         ):
             assert self._call(errors=errors) == {}
         assert errors == []
+        assert Chain.GNOSIS.value in logger.warning.call_args.args
         assert logged.call_args.args[0] == Chain.GNOSIS
         assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
         assert logged.call_args.args[2] == [other_owner]

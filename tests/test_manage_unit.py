@@ -692,11 +692,19 @@ class TestGetMechConfigs:
                 return_value=requester,
             ),
         ):
-            return manager.get_mech_configs(
+            result = manager.get_mech_configs(
                 chain=_CHAIN,
                 ledger_api=self._make_ledger_api(),
                 staking_program_id="0x5a4e000000000000000000000000000000000004",
             )
+        for call in sftxb.get_staking_params.call_args_list:
+            assert call.kwargs["staking_contract"].endswith("4")
+        asked = [
+            *activity.get_instance.call_args_list,
+            *requester.get_instance.call_args_list,
+        ]
+        assert {call.kwargs["contract_address"] for call in asked} == {"0xchecker"}
+        return result
 
     def test_custom_contract_known_mech_is_used(self, tmp_path: Path) -> None:
         """A contract outside the table gets the mech or marketplace it names, if known."""
@@ -808,9 +816,9 @@ _RECOVERY_MODULE = "0x7ec0000000000000000000000000000000000003"
 
 @contextmanager
 def _patch_wallet_and_staking(
-    staking_contract: t.Optional[str], owners: t.Sequence[str]
+    staking_contract: t.Optional[str], wallet: str, owners: t.Sequence[str]
 ) -> t.Iterator[None]:
-    """Set the target staking contract, the next new Agent Wallet and its owners."""
+    """Set the target staking contract, the next new Agent Wallet and the owners of `wallet`."""
 
     def _new_wallet(
         chain: Chain, agent: str, service_id: int, **_: t.Any
@@ -833,7 +841,12 @@ def _patch_wallet_and_staking(
         ),
         patch("operate.services.manage.get_asset_balance", return_value=10**30),
         patch("operate.services.manage.new_agent_wallet", side_effect=_new_wallet),
-        patch("operate.services.agent_wallet.get_owners", return_value=list(owners)),
+        patch(
+            "operate.services.agent_wallet.get_owners",
+            side_effect=lambda ledger_api, safe: (
+                list(owners) if safe == wallet else ["0xother"]
+            ),
+        ),
     ):
         yield
 
@@ -1338,7 +1351,7 @@ class TestDeployRecoveryModuleGate:
                 "operate.services.manage.registry_contracts.service_registry.process_receipt",
                 return_value={"events": [{"args": {"serviceId": minted_token}}]},
             ),
-            _patch_wallet_and_staking(staking_contract, owners),
+            _patch_wallet_and_staking(staking_contract, multisig_after, owners),
             patch.dict("os.environ", {}),
         ):
             try:
@@ -2846,6 +2859,7 @@ class TestResolveSafeReuse:
                     service_config_id="sc-test-id",
                     chain=_CHAIN,
                     token_id=42,
+                    saved=None,
                 )
                 sftxb.info.assert_called_once_with(token_id=42)
             except Exception as e:  # pylint: disable=broad-except
@@ -2859,6 +2873,23 @@ class TestResolveSafeReuse:
 
         assert result["reuse"] is False
         result["enable"].assert_not_called()
+
+    def test_another_wallet_than_the_saved_one_stops_the_deploy(
+        self, tmp_path: Path
+    ) -> None:
+        """A saved Agent Wallet is not replaced because the registry reports none."""
+        manager, service, _ = _make_manager_with_service(tmp_path)
+        sftxb = MagicMock()
+        sftxb.info.return_value = {"multisig": ZERO_ADDRESS}
+
+        with (
+            patch("operate.services.manage.new_agent_wallet") as new_wallet,
+            pytest.raises(ReplyRefusedError, match=f"not at {_SERVICE_SAFE}"),
+        ):
+            manager._get_deploy_messages(sftxb, service, _CHAIN, _MASTER_SAFE)
+
+        new_wallet.assert_not_called()
+        sftxb.get_deploy_data_from_safe.assert_not_called()
 
     def test_safe_with_module_is_reused(self, tmp_path: Path) -> None:
         """A Safe that already has the module is reused as is."""
@@ -3309,6 +3340,32 @@ class TestDrain:
         assert stored == ([] if failing else [None])
         on_base = service.chain_configs["base"].chain_data
         assert on_base.initial_funding_due == _INITIAL_FUNDING
+
+    def test_a_withdrawal_keeps_what_was_saved_during_it(self, tmp_path: Path) -> None:
+        """Only what is due on the chain changes in the service file."""
+        manager = _make_manager(tmp_path)
+        service = make_service(tmp_path)
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
+        service.store_confirmed()
+
+        def _other_writer(**_: t.Any) -> None:
+            other = Service.load(service.path)
+            other.name = "New name"
+            other.chain_configs[_CHAIN].chain_data.token = 42
+            other.store_confirmed()
+
+        drain_eoas = t.cast(MagicMock, manager.funding_manager).drain_agents_eoas
+        drain_eoas.side_effect = _other_writer
+        with patch.object(
+            manager, "load", side_effect=lambda **_: Service.load(service.path)
+        ):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        saved = Service.load(service.path)
+        assert saved.name == "New name"
+        assert saved.chain_configs[_CHAIN].chain_data.token == 42
+        assert saved.chain_configs[_CHAIN].chain_data.initial_funding_due is None
 
     def test_a_withdrawal_that_was_not_written_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -4349,6 +4406,9 @@ class TestStakeBatching:
         tx = sftxb.new_tx.return_value
         assert tx.add.call_count == 3
         tx.settle.assert_called_once()
+        sftxb.get_erc20_approval_data.assert_called_once_with(
+            spender=_NEW_SAFE, amount=1000, erc20_contract=_OLAS_TOKEN
+        )
 
     @pytest.mark.parametrize(
         ("changed", "staking_contract"),

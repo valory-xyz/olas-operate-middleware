@@ -1381,7 +1381,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
     def fund_service_initial(self, service: Service, chain: Chain, retry: bool) -> None:
         """Send what is due of the initial funding on `chain`, and save what remains."""
         chain_data = service.chain_configs[chain.value].chain_data
-        current = service.get_initial_funding_amounts()[chain.value]
+        current = {chain_data.multisig, *service.agent_addresses}
         due = {}
         for address, assets in (chain_data.initial_funding_due or {}).items():
             if address in current:
@@ -1532,7 +1532,11 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     raise ValueError(
                         f"Failed to fund from Master Safe: Service {service_config_id} is not configured on {chain_str}."
                     )
-                for address in addresses:
+                for address, assets in addresses.items():
+                    if len({asset.lower() for asset in assets}) < len(assets):
+                        raise ValueError(
+                            f"Failed to fund from Master Safe: Duplicate tokens for address {address} on {chain_str}."
+                        )
                     if not Web3.is_address(address):
                         raise ValueError(
                             f"Failed to fund from Master Safe: Address {address!r} is not a valid Ethereum address."

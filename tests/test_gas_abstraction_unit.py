@@ -378,14 +378,22 @@ class TestUserOpHash:
     def test_user_op_hash_matches_entrypoint(
         self, tmp_path: Path, chain: Chain, delegated: bool
     ) -> None:
-        """Equal before and after the first delegation."""
+        """The local hash equals the EntryPoint's, before and after the first delegation."""
         sender, _ = _sender(tmp_path)
         expected = bytes.fromhex(self.ENTRYPOINT_HASHES[(chain, delegated)])
 
-        with self._entrypoint(return_value=expected):
-            result = sender.user_op_hash(chain, _user_op(chain, delegated), delegated)
+        user_op = _user_op(chain, delegated)
+
+        with self._entrypoint(return_value=expected) as w3_of:
+            result = sender.user_op_hash(chain, user_op, delegated)
 
         assert result == expected
+        w3_of.assert_called_once_with(chain)
+        contract = w3_of.return_value.eth.contract
+        assert contract.call_args.kwargs["address"] == ERC4337_ENTRYPOINT
+        contract.return_value.functions.getUserOpHash.assert_called_once_with(
+            sender.pack_user_operation(user_op)
+        )
 
     def test_user_op_hash_mismatch_is_refused(self, tmp_path: Path) -> None:
         """Another hash than the local one is not signed."""

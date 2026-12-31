@@ -160,6 +160,32 @@ def test_an_asset_is_known_in_any_letter_case(service: Service) -> None:
     assert _due(service) is None
 
 
+def test_what_is_due_is_sent_without_funding_requirements(service: Service) -> None:
+    """The service's own addresses count, not what its requirements list now."""
+    user_params = service.chain_configs["gnosis"].chain_data.user_params
+    user_params.fund_requirements = {}
+
+    assert sorted(_Funding().fund(service, retry=False)) == sorted(
+        [_AGENT_NATIVE, _WALLET_NATIVE, _WALLET_TOKEN]
+    )
+    assert _due(service) is None
+
+
+def test_a_payment_that_lists_a_token_twice_is_refused(service: Service) -> None:
+    """Two spellings of one token can't be told apart afterwards, so nothing is sent."""
+    funding = _Funding()
+    due = _due(service)
+    payment = {_WALLET: {_TOKEN: BigInt(5), _TOKEN.lower(): BigInt(100)}}
+
+    with pytest.raises(ValueError, match=f"Duplicate tokens for address {_WALLET}"):
+        funding.manager.fund_service(
+            service, ChainAmounts({"base": payment, "gnosis": payment})
+        )
+
+    assert funding.sent == []
+    assert _due(service) == due
+
+
 def test_a_wrapped_native_token_that_arrived_is_not_sent_again(
     service: Service,
 ) -> None:

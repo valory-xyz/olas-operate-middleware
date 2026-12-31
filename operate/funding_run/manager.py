@@ -866,17 +866,35 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _reset_requests(self, run: FundingRun, old: t.List[ProviderRequest]) -> None:
         """Replace `old` requests with freshly quoted ones; others are untouched."""
         self._save_unswept_limits(run)
+        limits = [self._unswept_limit(run, r) for r in old]
+        unseen = [
+            r.id
+            for r, limit in zip(old, limits)
+            if limit is None and not self.bridge_manager.provider_for(r).is_zero(r)
+        ]
+        if unseen:
+            # Without a limit, the new quote could spend any amount.
+            self.logger.error(
+                f"[FUNDING RUN] {run.id} isn't quoted again: the amount shown for "
+                f"{', '.join(unseen)} isn't known."
+            )
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried: the amount shown for "
+                f"{', '.join(unseen)} isn't known."
+            )
         fresh = self.bridge_manager.quote_requests(
-            [self._unswept_params(run, r) for r in old],
-            [self._unswept_limit(run, r) for r in old],
+            [self._unswept_params(run, r) for r in old], limits
         )
-        if any(self._limit_depends_on_gas(run, r) for r in old) and any(
-            r.status != ProviderRequestStatus.QUOTE_DONE
+        failed = [
+            f"{r.id}: {r.quote_data.message if r.quote_data else None}"
             for r in fresh.provider_requests
-        ):
+            if r.status != ProviderRequestStatus.QUOTE_DONE
+        ]
+        if failed and any(self._limit_depends_on_gas(run, r) for r in old):
             # Later retries couldn't read the gas of requests without a quote.
             raise FundingRunConflictError(
-                f"Funding run {run.id} can't be retried now: no quote within its limit."
+                f"Funding run {run.id} can't be retried now: no quote for "
+                f"{'; '.join(failed)}"
             )
         self._replace_requests(
             run, {o.id: n for o, n in zip(old, fresh.provider_requests)}
@@ -1046,7 +1064,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _reread_source_amount(self, request: ProviderRequest, token: str) -> int:
         """Source amount of a request that is in use, which a failed read leaves as it was."""
-        reread = copy.deepcopy(request)  # requirements() marks what it can't read
+        reread = copy.deepcopy(request)
         try:
             amount = self._source_amount(reread, token)
         except Exception as e:  # pylint: disable=broad-except
@@ -1852,7 +1870,14 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 or _now()
                 > request.quote_data.timestamp + DEFAULT_BUNDLE_VALIDITY_PERIOD
             ):
-                provider.quote(request)
+                if provider.is_unseen(request):
+                    self.logger.warning(
+                        f"[FUNDING RUN] {run.id}: swap {request.id} isn't quoted "
+                        "again: the amount shown for it isn't known."
+                    )
+                    request.status = ProviderRequestStatus.QUOTE_FAILED
+                else:
+                    provider.quote(request)
             if request.status == ProviderRequestStatus.QUOTE_FAILED:
                 step.status = FundingStepStatus.FAILED
                 step.message = (

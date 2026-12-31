@@ -1932,13 +1932,15 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         skip_owner_check: bool = False,
     ) -> t.Tuple[t.List[t.Dict[str, t.Any]], t.Optional[str]]:
         """Messages that deploy the service, and the address of its Agent Wallet if it is new."""
-        service_id = service.chain_configs[chain].chain_data.token
+        chain_data = service.chain_configs[chain].chain_data
+        service_id = chain_data.token
         new_wallet = None
         if not self._resolve_safe_reuse(
             sftxb=sftxb,
             service_config_id=service.service_config_id,
             chain=chain,
             token_id=service_id,
+            saved=chain_data.multisig,
         ):
             new_wallet = new_agent_wallet(
                 ledger_api=sftxb.ledger_api,
@@ -1960,9 +1962,11 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         service_config_id: str,
         chain: str,
         token_id: int,
+        saved: t.Optional[str],
     ) -> bool:
         """Return whether the deploy reuses the Agent Safe, enabling its recovery module first."""
         service_safe_address = sftxb.info(token_id=token_id)["multisig"]
+        check_same_wallet(Chain(chain), service_safe_address, saved)
         self.logger.info(f"Agent Safe to reuse: {service_safe_address}")
         if service_safe_address == ZERO_ADDRESS:
             return False
@@ -2834,12 +2838,14 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             withdrawal_address=withdrawal_address,
             chain=chain,
         )
-        chain_data = service.chain_configs[chain_str].chain_data
-        if chain_data.initial_funding_due:
-            due, chain_data.initial_funding_due = chain_data.initial_funding_due, None
+        due = service.chain_configs[chain_str].chain_data.initial_funding_due
+        if due:
             try:
-                service.store_confirmed()
-            except OSError:
+                # Loaded again: something else may have saved the service meanwhile.
+                current = self.load(service_config_id=service_config_id)
+                current.chain_configs[chain_str].chain_data.initial_funding_due = None
+                current.store_confirmed()
+            except Exception:  # pylint: disable=broad-except
                 # Everything was withdrawn, so that must not be reported as failed.
                 self.logger.exception(
                     f"Withdrew from {service_config_id} on {chain_str}, but couldn't "

@@ -2923,6 +2923,7 @@ class TestCreateSafeAndTransferExcess:
                 ["0xtx", RuntimeError("fail")],
                 CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED,
             ),
+            (RuntimeError("fail"), CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED),
         ],
     )
     def test_existing_safe_topped_up_to_initial_funds(

@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from web3 import Web3
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import BackupOwnerCheckFailedError, BackupOwnerNotLinkedError
@@ -505,6 +506,25 @@ def test_every_read_logs_unexpected_owners(
         logger.warning.assert_not_called()
     else:
         assert OTHER in logger.warning.call_args.args[0]
+
+
+def test_owners_are_read_on_the_chain_of_each_wallet(
+    wallet: EthereumMasterWallet,
+) -> None:
+    """Each Safe is asked through the RPC of its own chain."""
+    wallet.safes = {Chain.GNOSIS: EXPECTED, Chain.BASE: OTHER}
+    owners = {(Chain.GNOSIS, EXPECTED): [OWNER], (Chain.BASE, OTHER): [OWNER, BACKUP]}
+
+    with (
+        patch(f"{MODULE}.get_default_ledger_api", side_effect=lambda chain: chain),
+        patch(
+            "operate.utils.gnosis.get_owners",
+            side_effect=lambda ledger_api, safe: owners[ledger_api, safe],
+        ),
+    ):
+        read = wallet._safe_owners()  # pylint: disable=protected-access
+
+    assert read == [[OWNER], [OWNER, Web3.to_checksum_address(BACKUP)]]
 
 
 @pytest.mark.parametrize("others", [[BACKUP], [BACKUP, OTHER]])

@@ -224,6 +224,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 - `protocol.py`: Protocol interactions for on-chain service operations
 - `agent_runner.py`: Manages agent_runner binary execution
 - `deployment_runner.py`: Handles service deployment lifecycle
+- `agent_wallet.py`: chooses the address of a new Agent Wallet, and checks the address and owners of a reported one
 - `funding_manager.py`: Manages wallet funding operations with cooldown mechanisms
 - `health_checker.py`: Monitors service health via healthcheck.json
 - `prestart_check.py`: Before a start, when the app asks, checks that the hosts the service's package declares under `deployment.prestart_check` answer; launches no agent runner
@@ -233,6 +234,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 **Wallet Management (`operate/wallet/`)**
 - `master.py`: `MasterWalletManager` handles Master EOA (Externally Owned Account) and Master Safe (Gnosis Safe)
 - `wallet_recovery_manager.py`: Implements wallet recovery with backup owner swaps
+- `operate/utils/safe_address.py`: works out the addresses of new Pearl and Agent Wallets
 - Master EOA is the primary key, Master Safe is a 2-of-2 multisig (Master EOA + backup owner)
 - Agent services create their own Agent Safe funded from Master Safe
 
@@ -282,6 +284,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - `profiles.py`: Chain configs, RPC endpoints, and token addresses
 - `staking_terms.py`: what each staking contract asks for and the mech it uses; see `docs/staking-and-onchain-model.md#staking-terms-and-contracts`
 - Supported chains include Arbitrum One, Base, Celo, Ethereum, Gnosis, Mode, Optimism, Polygon, Robinhood
+- `operate/utils/event_logs.py`: `event_logs`, the search of a contract's logs, newest first, in block ranges an RPC accepts
 
 **Account Management (`operate/account/`)**
 - `user.py`: Password-based authentication via Argon2, with `PASSWORD_HASHER` (`operate/constants.py`), which also derives the seed phrase file's key

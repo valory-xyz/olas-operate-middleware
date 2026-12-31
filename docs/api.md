@@ -1073,12 +1073,14 @@ The endpoint automatically skips Safe creation if one already exists for the cha
 | none | a backup owner of any existing Master Safe | that one |
 | none | any other | `400` `BACKUP_OWNER_NOT_LINKED` |
 | none | none | the backup owner every existing Master Safe shares; `400` `BACKUP_OWNER_NOT_LINKED` if they differ, one has none, or there are no Safes |
-| none | any, but an existing Safe's owners cannot be read, or read as none | `503` `BACKUP_OWNER_CHECK_FAILED`; nothing is created |
+| none | any, but the owners of a Safe on another chain cannot be read, or read as none | `503` `BACKUP_OWNER_CHECK_FAILED`; nothing is created |
 
 A sent or linked backup owner that is not an address, or is the Master EOA, is `400` `BACKUP_OWNER_INVALID`. A refusal is returned before any transaction.
 
+If the owners of this chain's own Safe cannot be read, the answer is `200` with the status `SAFE_CREATION_FAILED` and `safe: null`. Nothing is funded, and the call can be repeated.
+
 **Important note on transactions:**  
-The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) for actions actually executed **during the current request**. If the Safe already exists and is sufficiently funded, no transactions are performed and the fields will be `null` / empty. The client is responsible for tracking transaction hashes across multiple calls if needed (e.g. for confirmation or monitoring).
+The endpoint only returns transaction hashes (`create_tx` and `transfer_txs`) for actions actually executed **during the current request**. If the Safe already exists, has its backup owner and is sufficiently funded, no transactions are performed and the fields will be `null` / empty. Adding a missing backup owner sends a transaction whose hash is not returned. The client is responsible for tracking transaction hashes across multiple calls if needed (e.g. for confirmation or monitoring).
 
 **Request Body:**
 
@@ -2928,7 +2930,15 @@ Funds the agent or service Safe from Master Safe. Fails (409 - Request conflict)
 
 ```json
 {
-  "error": "Failed to fund from Master Safe. Address 0x... is not an agent EOA or service Safe for service service_123."
+  "error": "Failed to fund from Master Safe: Address 0x... is not an agent EOA or service Safe for service service_123."
+}
+```
+
+**Response (Token listed twice for an address, e.g. in another letter case - 400):**
+
+```json
+{
+  "error": "Failed to fund from Master Safe: Duplicate tokens for address 0x... on gnosis."
 }
 ```
 

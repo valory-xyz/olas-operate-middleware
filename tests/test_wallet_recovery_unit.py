@@ -26,7 +26,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
-from operate.constants import KEYS_DIR, WALLETS_DIR
+from operate.constants import KEYS_DIR, WALLETS_DIR, ZERO_ADDRESS
 from operate.operate_types import Chain, LedgerType
 from operate.utils.gnosis import log_unexpected_owners
 from operate.wallet.wallet_recovery_manager import (
@@ -39,6 +39,7 @@ from operate.wallet.wallet_recovery_manager import (
 CHAIN = Chain.GNOSIS
 EOA_ADDR = "0x" + "a" * 40
 SAFE_ADDR = "0x" + "b" * 40
+OTHER_SAFE_ADDR = "0x" + "e" * 40
 BACKUP_ADDR = "0x" + "c" * 40
 NEW_EOA_ADDR = "0x" + "d" * 40
 
@@ -114,7 +115,7 @@ class TestWalletRecoveryStatus:
     """Tests for WalletRecoveryStatus enum."""
 
     def test_str_returns_value(self) -> None:
-        """Test __str__ returns the enum value string (line 64)."""
+        """Test __str__ returns the enum value string."""
         assert str(WalletRecoveryStatus.NOT_PREPARED) == "NOT_PREPARED"
         assert str(WalletRecoveryStatus.PREPARED) == "PREPARED"
         assert str(WalletRecoveryStatus.IN_PROGRESS) == "IN_PROGRESS"
@@ -127,7 +128,7 @@ class TestWalletRecoveryStatus:
 
 
 class TestWalletRecoveryManagerInit:
-    """Tests for WalletRecoveryManager.__init__ (lines 94-106)."""
+    """Tests for WalletRecoveryManager.__init__."""
 
     def test_init_creates_directory_and_data_file(self, tmp_path: Path) -> None:
         """Test that __init__ creates directory and data file when not existing."""
@@ -156,12 +157,12 @@ class TestWalletRecoveryManagerInit:
 
 
 class TestWalletRecoveryManagerStatus:
-    """Tests for WalletRecoveryManager.status (lines 362-395)."""
+    """Tests for WalletRecoveryManager.status."""
 
     def test_status_no_bundle_returns_not_prepared(
         self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
-        """Test status returns NOT_PREPARED info when no bundle exists (lines 364-393)."""
+        """Test status returns NOT_PREPARED info when no bundle exists."""
         manager = _make_manager(tmp_path)
 
         mock_wallet = _make_wallet_mock()
@@ -186,7 +187,7 @@ class TestWalletRecoveryManagerStatus:
         assert logged_owners.call_args.args[3] == [EOA_ADDR]
 
     def test_status_with_bundle_calls_load_bundle(self, tmp_path: Path) -> None:
-        """Test that status delegates to _load_bundle when bundle_id exists (line 395)."""
+        """Test that status delegates to _load_bundle when bundle_id exists."""
         manager = _make_manager(tmp_path)
         manager.data.last_prepared_bundle_id = "eb-some-bundle"
 
@@ -207,10 +208,10 @@ class TestWalletRecoveryManagerStatus:
 
 
 class TestPrepareRecovery:
-    """Tests for WalletRecoveryManager.prepare_recovery (lines 108-190)."""
+    """Tests for WalletRecoveryManager.prepare_recovery."""
 
     def test_raises_when_logged_in(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError when wallet_manager.password does not raise (lines 114-121)."""
+        """Test WalletRecoveryError when wallet_manager.password does not raise."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             return_value="logged_in_pw"
@@ -220,7 +221,7 @@ class TestPrepareRecovery:
             manager.prepare_recovery("new_pass")  # nosec B106
 
     def test_raises_on_empty_new_password(self, tmp_path: Path) -> None:
-        """Test ValueError when new_password is empty (lines 123-124)."""
+        """Test ValueError when new_password is empty."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             side_effect=ValueError("not logged in")
@@ -231,7 +232,7 @@ class TestPrepareRecovery:
             manager.prepare_recovery("")
 
     def test_raises_when_no_backup_owners(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError when safe has no backup owners (lines 136-140)."""
+        """Test WalletRecoveryError when safe has no backup owners."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             side_effect=ValueError("not logged in")
@@ -253,7 +254,7 @@ class TestPrepareRecovery:
                 manager.prepare_recovery("new_pass")  # nosec B106
 
     def test_logs_warning_when_wallet_not_in_owners(self, tmp_path: Path) -> None:
-        """Test that a warning is logged when wallet address is not in safe owners (lines 131-134)."""
+        """Test that a warning is logged when wallet address is not in safe owners."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             side_effect=ValueError("not logged in")
@@ -309,7 +310,7 @@ class TestPrepareRecovery:
     def test_returns_existing_bundle_when_has_pending_swaps(
         self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
-        """Test that an existing in-progress bundle is returned (lines 142-152)."""
+        """Test that an existing in-progress bundle is returned."""
         manager = _make_manager(tmp_path)
         manager.data.last_prepared_bundle_id = "eb-existing-id"
 
@@ -355,7 +356,7 @@ class TestPrepareRecovery:
         assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_creates_new_bundle_with_wallets_and_keys(self, tmp_path: Path) -> None:
-        """Test that prepare_recovery creates a new bundle with wallet and key setup (lines 154-190)."""
+        """Test that prepare_recovery creates a new bundle with wallet and key setup."""
         manager = _make_manager(tmp_path)
 
         type(manager.wallet_manager).password = PropertyMock(
@@ -375,7 +376,7 @@ class TestPrepareRecovery:
         mock_new_wm = MagicMock()
         mock_new_wm.create.return_value = (mock_new_wallet, None)
 
-        # Service with agent_addresses → covers lines 179-183 (new agent key creation loop)
+        # Service with agent_addresses → covers the creation of new agent keys
         mock_service = MagicMock()
         mock_service.service_config_id = "svc-id"
         mock_service.agent_addresses = [EOA_ADDR]
@@ -413,10 +414,10 @@ class TestPrepareRecovery:
 
 
 class TestLoadBundle:
-    """Tests for WalletRecoveryManager._load_bundle (lines 192-288)."""
+    """Tests for WalletRecoveryManager._load_bundle."""
 
     def test_invalid_password_raises(self, tmp_path: Path) -> None:
-        """Test that a wrong password raises ValueError (lines 197-201)."""
+        """Test that a wrong password raises ValueError."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
 
@@ -436,7 +437,7 @@ class TestLoadBundle:
     def test_returns_bundle_dict_prepared(
         self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
-        """Test _load_bundle returns dict with status PREPARED when no safes have new wallet (lines 208-288)."""
+        """Test _load_bundle returns dict with status PREPARED when no safes have new wallet."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
 
@@ -608,10 +609,10 @@ class TestLoadBundle:
 
 
 class TestRecoveryRequirements:
-    """Tests for WalletRecoveryManager.recovery_requirements (lines 290-360)."""
+    """Tests for WalletRecoveryManager.recovery_requirements."""
 
     def test_returns_empty_when_no_bundle(self, tmp_path: Path) -> None:
-        """Test that recovery_requirements returns {} when no bundle (lines 295-297)."""
+        """Test that recovery_requirements returns {} when no bundle."""
         manager = _make_manager(tmp_path)
         result = manager.recovery_requirements()
         assert result == {}
@@ -619,7 +620,7 @@ class TestRecoveryRequirements:
     def test_returns_requirements_with_bundle(
         self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
-        """Test recovery_requirements computes balances and requirements (lines 299-359)."""
+        """Test recovery_requirements computes balances and requirements."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -661,10 +662,49 @@ class TestRecoveryRequirements:
         assert "pending_backup_owner_swaps" in result
         assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
+    def test_requirements_are_read_on_the_chain_of_each_safe(
+        self, tmp_path: Path
+    ) -> None:
+        """Owners and the backup owner's balance come from the RPC of the Safe's chain."""
+        manager = _make_manager(tmp_path)
+        manager.data.last_prepared_bundle_id = "eb-test-id"
+        wallet = _make_wallet_mock(
+            safes={Chain.GNOSIS: SAFE_ADDR, Chain.BASE: OTHER_SAFE_ADDR}
+        )
+        manager.wallet_manager.__iter__ = MagicMock(side_effect=lambda: iter([wallet]))
+        new_wallet = MagicMock(address=NEW_EOA_ADDR, ledger_type=LedgerType.ETHEREUM)
+        owners = {
+            (Chain.GNOSIS, SAFE_ADDR): [EOA_ADDR, BACKUP_ADDR],
+            (Chain.BASE, OTHER_SAFE_ADDR): [EOA_ADDR, BACKUP_ADDR],
+        }
+        balances = {(Chain.GNOSIS, BACKUP_ADDR): 1, (Chain.BASE, BACKUP_ADDR): 2}
+        module = "operate.wallet.wallet_recovery_manager"
+
+        with (
+            patch(f"{module}.MasterWalletManager", return_value=[new_wallet]),
+            patch(f"{module}.get_default_ledger_api", side_effect=lambda chain: chain),
+            patch(
+                "operate.utils.gnosis.get_owners",
+                side_effect=lambda ledger_api, safe: owners[ledger_api, safe],
+            ),
+            patch(
+                f"{module}.get_asset_balance",
+                side_effect=lambda ledger_api, address, **_: (
+                    balances[ledger_api, address]
+                ),
+            ),
+        ):
+            result = manager.recovery_requirements()
+
+        assert result["balances"] == {
+            "gnosis": {BACKUP_ADDR: {ZERO_ADDRESS: 1}},
+            "base": {BACKUP_ADDR: {ZERO_ADDRESS: 2}},
+        }
+
     def test_recovery_requirements_logs_warning_on_unexpected_backup_count(
         self, tmp_path: Path
     ) -> None:
-        """Test warning logged when backup owner count != 1 (lines 320-323)."""
+        """Test warning logged when backup owner count != 1."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -711,10 +751,10 @@ class TestRecoveryRequirements:
 
 
 class TestCompleteRecovery:
-    """Tests for WalletRecoveryManager.complete_recovery (lines 397-510)."""
+    """Tests for WalletRecoveryManager.complete_recovery."""
 
     def test_raises_when_logged_in(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError raised when wallet_manager.password does not raise (lines 408-415)."""
+        """Test WalletRecoveryError raised when wallet_manager.password does not raise."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             return_value="pw"
@@ -724,7 +764,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
     def test_raises_when_no_bundle(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError when no bundle exists (lines 417-420)."""
+        """Test WalletRecoveryError when no bundle exists."""
         manager = _make_manager(tmp_path)
         type(manager.wallet_manager).password = PropertyMock(
             side_effect=ValueError("not logged in")
@@ -734,7 +774,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
     def test_raises_when_new_root_missing(self, tmp_path: Path) -> None:
-        """Test RuntimeError when recovery bundle directory does not exist (lines 429-430)."""
+        """Test RuntimeError when recovery bundle directory does not exist."""
         manager = _make_manager(tmp_path)
         manager.data.last_prepared_bundle_id = "eb-test-id"
         type(manager.wallet_manager).password = PropertyMock(
@@ -745,7 +785,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
     def test_raises_when_old_root_already_exists(self, tmp_path: Path) -> None:
-        """Test RuntimeError when recovery has been executed already (lines 432-435)."""
+        """Test RuntimeError when recovery has been executed already."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -763,7 +803,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
     def test_raises_on_ledger_type_mismatch(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError when ledger types mismatch (lines 442-445)."""
+        """Test WalletRecoveryError when ledger types mismatch."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -797,7 +837,7 @@ class TestCompleteRecovery:
                 manager.complete_recovery()
 
     def test_raises_when_new_wallet_not_in_owners(self, tmp_path: Path) -> None:
-        """Test WalletRecoveryError when new wallet is not an owner of safe (lines 456-459)."""
+        """Test WalletRecoveryError when new wallet is not an owner of safe."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -838,7 +878,7 @@ class TestCompleteRecovery:
     def test_complete_recovery_success(
         self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
-        """Test complete_recovery succeeds with proper setup (lines 476-510)."""
+        """Test complete_recovery succeeds with proper setup."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -969,7 +1009,7 @@ class TestCompleteRecovery:
     def test_complete_recovery_raises_when_owners_inconsistent_flag_true(
         self, tmp_path: Path
     ) -> None:
-        """Test _report_issue raises WalletRecoveryError when raise_if_inconsistent_owners=True (line 406)."""
+        """Test _report_issue raises WalletRecoveryError when raise_if_inconsistent_owners=True."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -1009,7 +1049,7 @@ class TestCompleteRecovery:
                 manager.complete_recovery()  # default raise_if_inconsistent_owners=True
 
     def test_complete_recovery_len_owners_not_two_logged(self, tmp_path: Path) -> None:
-        """Test _report_issue for len(owners) != 2 and len(backup_owners) != 1 (lines 465, 471) with raise=False."""
+        """Test _report_issue for len(owners) != 2 and len(backup_owners) != 1 with raise=False."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -1044,9 +1084,9 @@ class TestCompleteRecovery:
         manager.logger = logger_mock
 
         # 3 owners: new_wallet + EOA_ADDR (old wallet) + BACKUP_ADDR
-        # len(3) != 2 → triggers line 465 (_report_issue for len != 2)
-        # wallet.address (EOA_ADDR) in owners → triggers line 461 (_report_issue for inconsistent)
-        # all_backup_owners = {EOA_ADDR, BACKUP_ADDR} (len=2 != 1) → triggers line 471
+        # len(3) != 2 → _report_issue for len != 2
+        # wallet.address (EOA_ADDR) in owners → _report_issue for inconsistent
+        # all_backup_owners = {EOA_ADDR, BACKUP_ADDR} (len=2 != 1) → _report_issue for the backup owners
         with (
             patch(
                 "operate.wallet.wallet_recovery_manager.MasterWalletManager",
@@ -1064,12 +1104,12 @@ class TestCompleteRecovery:
         ):
             manager.complete_recovery(raise_if_inconsistent_owners=False)
 
-        assert logger_mock.warning.call_count >= 3  # lines 461, 465, 471 all trigger
+        assert logger_mock.warning.call_count >= 3
 
     def test_complete_recovery_exception_in_try_raises_runtime(
         self, tmp_path: Path
     ) -> None:
-        """Test that an exception in the try block is re-raised as RuntimeError (lines 507-508)."""
+        """Test that an exception in the try block is re-raised as RuntimeError."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id
@@ -1118,7 +1158,7 @@ class TestCompleteRecovery:
     def test_complete_recovery_inconsistent_owners_logged_not_raised(
         self, tmp_path: Path
     ) -> None:
-        """Test _report_issue logs warning when raise_if_inconsistent_owners=False (lines 403-406, 461-463)."""
+        """Test _report_issue logs warning when raise_if_inconsistent_owners=False."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
         manager.data.last_prepared_bundle_id = bundle_id

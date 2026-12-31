@@ -50,6 +50,18 @@ from operate.utils import same_address
 
 GAS_ESTIMATE_FALLBACK_ADDRESS = "0x000000000000000000000000000000000000dEaD"
 
+# Any other field of a reply's transaction is unchecked, so it isn't signed.
+_TX_FIELDS = (
+    "from",
+    "to",
+    "data",
+    "value",
+    "chainId",
+    "gas",
+    "maxFeePerGas",
+    "maxPriorityFeePerGas",
+)
+
 # The following constants were determined empirically (+ margin) from the Relay API/Dapp.
 RELAY_DEFAULT_GAS = {
     Chain.ETHEREUM: {
@@ -626,7 +638,7 @@ class RelayProvider(Provider):
         txs: t.List[t.Tuple[str, t.Dict]] = []
         for step in self._response(provider_request).get("steps", []):
             for i, item in enumerate(step["items"]):
-                tx = item["data"].copy()
+                tx = {k: v for k, v in item["data"].items() if k in _TX_FIELDS}
                 tx["to"] = Web3.to_checksum_address(tx["to"])
                 tx["value"] = int(tx.get("value", 0))
                 tx["gas"] = int(tx.get("gas", 1))

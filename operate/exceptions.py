@@ -30,7 +30,7 @@ from operate.operate_types import Chain
 
 
 class ReplyRefusedError(RuntimeError):
-    """An outside reply doesn't match the request; the text is for the logs."""
+    """An outside reply isn't what is expected; the text is for the logs."""
 
 
 class InsufficientFundsException(Exception):

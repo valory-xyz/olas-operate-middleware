@@ -168,6 +168,7 @@ class MasterWallet(LocalResource):
     safe_chains: t.List[Chain]
     ledger_type: LedgerType
     safe_nonce: t.Optional[int] = None
+    canonical_backup_owner: t.Optional[str] = None
 
     _key: str
     _crypto: t.Optional[Crypto] = None
@@ -1305,10 +1306,9 @@ class EthereumMasterWallet(
         if salt is None:
             salt = pearl_wallet_salt(self.address)
         expected = expected_pearl_wallet(chain, self.address, salt)
-        master_only = [self.address]
 
         tx_hash = None
-        allowed = [master_only]
+        allowed = [[self.address]]
         if ledger_api.api.eth.get_code(expected):
             logger.info(f"Safe {expected} already exists on {chain.value}.")
             if backup_owner is not None:
@@ -1464,7 +1464,7 @@ class EthereumMasterWallet(
             else:  # If there are no transfer_txs, the Safe is sufficiently funded.
                 status = CreateSafeStatus.SAFE_CREATED_TRANSFER_COMPLETED
                 message = MSG_SAFE_CREATED_TRANSFER_COMPLETED
-        elif transfer_txs:
+        elif transfer_txs or transfer_errors:
             if transfer_errors:
                 status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED
                 message = MSG_SAFE_EXISTS_TRANSFER_FAILED

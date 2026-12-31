@@ -82,7 +82,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
                 raise RuntimeError(
                     f"Search of {searched} stopped at blocks {start}-{end}: {e}"
                 ) from e
-            logger.warning(f"Left out {searched} in {start}-{end}: {type(e).__name__}")
+            logger.warning(f"Left out {searched} in {start}-{end}: {e!r}")
             left_out.append(start)
             logs = []
         else:

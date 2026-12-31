@@ -323,12 +323,7 @@ class Provider(ABC):
     def quote(
         self, provider_request: ProviderRequest, shown_to_user: bool = False
     ) -> None:
-        """Quote the request; a quote that doesn't match it is a failed quote.
-
-        :param provider_request: the request to quote.
-        :param shown_to_user: the user sees this quote before paying, so it may
-            cost more than the earlier ones. Otherwise it must stay within them.
-        """
+        """Quote the request, within what the user was shown unless this quote is shown too."""
         self._check_quotable(provider_request)
         limit = (
             provider_request.max_from_amount
@@ -341,7 +336,7 @@ class Provider(ABC):
             self._quote(provider_request)
             if (
                 provider_request.status == ProviderRequestStatus.QUOTE_DONE
-                and not self._is_zero(provider_request)
+                and not self.is_zero(provider_request)
             ):
                 txs = self._matching_txs(provider_request)
                 spent = self._from_amount(provider_request, txs)
@@ -371,7 +366,7 @@ class Provider(ABC):
         if (
             provider_request.quote_data is None
             or provider_request.status == ProviderRequestStatus.QUOTE_FAILED
-            or self._is_zero(provider_request)
+            or self.is_zero(provider_request)
         ):
             return None
         saved = self.saved_amount(provider_request)
@@ -382,22 +377,22 @@ class Provider(ABC):
         return (
             provider_request.status
             in (ProviderRequestStatus.QUOTE_DONE, ProviderRequestStatus.QUOTE_FAILED)
-            and not self._is_zero(provider_request)
+            and not self.is_zero(provider_request)
             and self.shown_limit(provider_request) is None
+        )
+
+    @staticmethod
+    def is_zero(provider_request: ProviderRequest) -> bool:
+        """Whether the request moves nothing, so there is no quote to check."""
+        quote_data = provider_request.quote_data
+        return provider_request.params["to"]["amount"] == 0 or (
+            quote_data is not None and quote_data.message == MESSAGE_QUOTE_ZERO
         )
 
     @abstractmethod
     def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the `from` token the saved quote spends, read without an RPC; None if it has none."""
         raise NotImplementedError()
-
-    @staticmethod
-    def _is_zero(provider_request: ProviderRequest) -> bool:
-        """Whether the request moves nothing, so there is no quote to check."""
-        quote_data = provider_request.quote_data
-        return provider_request.params["to"]["amount"] == 0 or (
-            quote_data is not None and quote_data.message == MESSAGE_QUOTE_ZERO
-        )
 
     @abstractmethod
     def _quote(self, provider_request: ProviderRequest) -> None:
@@ -448,7 +443,7 @@ class Provider(ABC):
             raise
         except Exception as e:  # pylint: disable=broad-except
             raise self._refusal(provider_request, e) from e
-        if self._is_zero(provider_request):
+        if self.is_zero(provider_request):
             return txs
         try:
             self._check_reply(provider_request, txs)
@@ -483,12 +478,7 @@ class Provider(ABC):
     def get_txs(
         self, provider_request: ProviderRequest
     ) -> t.List[t.Tuple[str, t.Dict]]:
-        """Get the sorted list of transactions to execute the quote.
-
-        Raises ReplyRefusedError if they don't match the request. Public so an
-        external sender (e.g. a gas-abstracted UserOperation) can batch them
-        instead of sending each through ``execute``.
-        """
+        """Sorted transactions for a sender other than ``execute``; refused if they don't match the request."""
         self._validate(provider_request)
         return self._matching_txs(provider_request)
 
@@ -628,6 +618,14 @@ class Provider(ABC):
             txs = self._matching_txs(provider_request)
         except ReplyRefusedError:  # logged where it is raised
             self._fail_unsent(provider_request, MESSAGE_EXECUTION_FAILED_QUOTE_FAILED)
+            return
+        except RuntimeError as e:
+            self.logger.error(
+                f"[PROVIDER] Failed to build txs for request "
+                f"{provider_request.id}: {e}",
+                exc_info=True,
+            )
+            self._fail_unsent(provider_request, f"{MESSAGE_EXECUTION_FAILED} {e}")
             return
 
         if not txs:

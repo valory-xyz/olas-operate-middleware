@@ -373,8 +373,8 @@ class BridgeManager:
     ) -> ProviderRequestBundle:
         """Create and quote a bundle without caching it.
 
-        ``max_from_amounts`` limits each request to what the user was already
-        shown for it; without it, these quotes are the first ones shown.
+        ``max_from_amounts`` is the most of the ``from`` token each request may
+        spend; without it, these quotes are the first ones shown.
 
         Unlike ``bridge_refill_requirements``, this never touches
         ``last_requested_bundle``, so callers with their own persistence (the
@@ -394,7 +394,11 @@ class BridgeManager:
         self.logger.info("[BRIDGE MANAGER] Creating new bridge request bundle.")
 
         provider_requests = []
-        limits = max_from_amounts or [None] * len(requests_params)
+        limits = (
+            [None] * len(requests_params)
+            if max_from_amounts is None
+            else max_from_amounts
+        )
         for params, max_from_amount in zip(requests_params, limits, strict=True):
             provider_chain = self._build_provider_chain(params)
             primary_id = provider_chain[0]

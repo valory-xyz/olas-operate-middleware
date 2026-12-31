@@ -182,8 +182,12 @@ def _check(
     owners: t.Sequence[str] = (_AGENT,),
     first_block: int = 0,
 ) -> None:
+
+    def _owners(ledger_api: t.Any, safe: str) -> t.List[str]:
+        return list(owners) if safe == reported else [_OTHER_AGENT]
+
     with (
-        patch.object(agent_wallet, "get_owners", return_value=list(owners)),
+        patch.object(agent_wallet, "get_owners", side_effect=_owners),
         patch.dict(SERVICE_REGISTRY_START_BLOCKS, {_CHAIN: first_block}),
     ):
         check_unsaved_wallet(

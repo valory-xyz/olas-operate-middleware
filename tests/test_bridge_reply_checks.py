@@ -158,10 +158,11 @@ def _relay_quote(
     name: str,
     edit: t.Optional[Edit] = None,
     limit: t.Optional[int] = None,
+    params: t.Optional[t.Dict] = None,
 ) -> ProviderRequest:
-    """Quote the recorded request, answered by the (edited) recorded reply."""
+    """Quote the recorded or given request, answered by the (edited) recorded reply."""
     relay = _relay(manager)
-    request = relay.create_request(copy.deepcopy(QUOTES[name]["params"]))
+    request = relay.create_request(copy.deepcopy(params or QUOTES[name]["params"]))
     request.max_from_amount = None if limit is None else BigInt(limit)
     with _reply(_response(name, edit)):
         relay.quote(request)
@@ -180,6 +181,10 @@ def _assert_refused(
 
 def _payment(response: Reply) -> t.Dict[str, t.Any]:
     return response["steps"][-1]["items"][0]["data"]
+
+
+def _approval(response: Reply) -> t.Dict[str, t.Any]:
+    return response["steps"][0]["items"][0]["data"]
 
 
 def _order(response: Reply) -> t.Dict[str, t.Any]:
@@ -211,7 +216,7 @@ def _pay(target: str, approve: bool = False) -> Edit:
     def _edit(response: Reply) -> None:
         _payment(response)["to"] = target
         if approve:
-            approval = response["steps"][0]["items"][0]["data"]
+            approval = _approval(response)
             approval["data"] = (
                 approval["data"][:34] + target[2:] + approval["data"][74:]
             )
@@ -267,13 +272,40 @@ def test_relay_accepts_reply_without_approval(
     assert len(_relay(manager).get_txs(request)) == transactions
 
 
+def test_relay_accepts_the_sender_in_any_case(manager: BridgeManager) -> None:
+    """The letter case of an address means nothing."""
+
+    def _edit(response: Reply) -> None:
+        _payment(response)["from"] = _payment(response)["from"].lower()
+
+    request = _relay_quote(manager, "bridge_native", _edit)
+
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+
+
+def test_relay_transactions_have_only_checked_fields(manager: BridgeManager) -> None:
+    """Any other field of the reply is left out of what is signed."""
+
+    def _edit(response: Reply) -> None:
+        for data in (_approval(response), _payment(response)):
+            data.update(foo=1, accessList=[{"address": OTHER, "storageKeys": []}])
+
+    request = _relay_quote(manager, "bridge_token", _edit)
+
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+    expected = {"from", "to", "data", "value", "chainId", "nonce"}
+    expected |= {"gas", "maxFeePerGas", "maxPriorityFeePerGas"}
+    for _, tx in _relay(manager).get_txs(request):
+        assert set(tx) == expected
+
+
 def test_relay_swap_without_approval_gets_one(manager: BridgeManager) -> None:
     """Pearl approves exactly the stated input, so the swap can't take more."""
     request = _relay_quote(manager, "swap_token", lambda r: r["steps"].pop(0))
 
     (_, approval), (_, payment) = _relay(manager).get_txs(request)
 
-    recorded = QUOTES["swap_token"]["response"]["steps"][0]["items"][0]["data"]
+    recorded = _approval(QUOTES["swap_token"]["response"])
     assert approval["to"] == QUOTES["swap_token"]["params"]["from"]["token"]
     assert approval["data"] == recorded["data"].lower()
     assert approval["from"] == payment["from"]
@@ -317,7 +349,7 @@ def test_relay_refuses_a_swap_without_a_stated_input(
         ),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update(
+            lambda r: _approval(r).update(
                 data="0x095ea7b3"
                 + encode(["address", "uint256"], [OTHER, _spent("bridge_token")]).hex()
             ),
@@ -343,7 +375,7 @@ def test_relay_refuses_a_swap_without_a_stated_input(
         ("bridge_token", _pay(_OTHER_PROXY, approve=True), "unknown target"),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update(to=OTHER),
+            lambda r: _approval(r).update(to=OTHER),
             "approves another token",
         ),
         (
@@ -353,7 +385,7 @@ def test_relay_refuses_a_swap_without_a_stated_input(
         ),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update(chainId=10),
+            lambda r: _approval(r).update(chainId=10),
             "it is for chain 10",
         ),
     ],
@@ -398,7 +430,7 @@ def _add_step(position: int) -> Edit:
         ("bridge_native", lambda r: r["steps"].clear(), "no payment"),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update(
+            lambda r: _approval(r).update(
                 data="0xa9059cbb"
                 + encode(["address", "uint256"], [OTHER, _spent("bridge_token")]).hex()
             ),
@@ -406,7 +438,7 @@ def _add_step(position: int) -> Edit:
         ),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update(value="1"),
+            lambda r: _approval(r).update(value="1"),
             "the approval sends native",
         ),
         (
@@ -426,7 +458,7 @@ def _add_step(position: int) -> Edit:
         ),
         (
             "bridge_token",
-            lambda r: r["steps"][0]["items"][0]["data"].update({"from": OTHER}),
+            lambda r: _approval(r).update({"from": OTHER}),
             "another sender",
         ),
         ("bridge_native", lambda r: _payment(r).pop("chainId"), "unreadable"),
@@ -551,9 +583,9 @@ def test_relay_accepts_refund_to_recipient_on_its_own_chain(
         order["output"]["payments"][0]["recipient"] = SAFE
         order["inputs"][0]["refunds"][0]["recipient"] = SAFE
 
-    request = _relay(manager).create_request(params)
-    with _reply(_response("swap_with_order", _with_order(_change))):
-        _relay(manager).quote(request)
+    request = _relay_quote(
+        manager, "swap_with_order", _with_order(_change), params=params
+    )
 
     assert request.status == ProviderRequestStatus.QUOTE_DONE
 
@@ -965,6 +997,27 @@ def test_new_quote_above_amount_shown_is_refused(
     assert request.max_from_amount == 2 * shown
 
 
+def test_refused_quote_that_is_shown_keeps_the_limit(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed quote shows no amount, so the earlier one still counts."""
+    request = _relay_quote(manager, "bridge_native")
+
+    with _reply(_response("bridge_native", lambda r: r.pop("protocol"))):
+        _relay(manager).quote(request, shown_to_user=True)
+
+    _assert_refused(request, caplog, "it has no order")
+    assert request.max_from_amount == _spent("bridge_native")
+
+
+def test_every_request_needs_its_own_limit(manager: BridgeManager) -> None:
+    """An empty list of limits isn't the same as none."""
+    with pytest.raises(ValueError, match="shorter"), _reply({}):
+        manager._create_quoted_bundle(  # pylint: disable=protected-access
+            [QUOTES["bridge_native"]["params"]], []
+        )
+
+
 @contextmanager
 def _no_balances(manager: BridgeManager) -> t.Iterator[None]:
     """Leave out what a bundle needs and what the user has."""
@@ -1091,6 +1144,58 @@ def test_next_provider_is_not_asked_for_an_unseen_request(
     assert request.provider_id == RELAY_PROVIDER_ID
     assert request.status == ProviderRequestStatus.QUOTE_FAILED
     mayan_api.assert_not_called()
+
+
+def test_requests_after_an_unseen_one_are_quoted(manager: BridgeManager) -> None:
+    """Only the request without an amount shown stays failed."""
+    unseen = _relay(manager).create_request(
+        copy.deepcopy(MAYAN_QUOTES["bridge_native"]["params"])
+    )
+    unseen.status = ProviderRequestStatus.QUOTE_DONE
+    seen = _relay_quote(manager, "bridge_native")
+    seen.status = ProviderRequestStatus.QUOTE_FAILED
+
+    with _reply(_response("bridge_native")):
+        manager.quote_bundle(MagicMock(provider_requests=[unseen, seen]))
+
+    assert unseen.status == ProviderRequestStatus.QUOTE_FAILED
+    assert seen.status == ProviderRequestStatus.QUOTE_DONE
+
+
+def test_sent_request_is_saved_if_the_next_one_cannot_be_built(
+    manager: BridgeManager,
+) -> None:
+    """A failed gas read fails only its own request, and the hash of the first is kept."""
+    params = QUOTES["bridge_native"]["params"]
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    with (
+        _reply(_response("bridge_native")),
+        _no_balances(manager),
+        patch(f"{PROVIDERS}.provider.TxSettler") as settler,
+    ):
+        manager.bridge_refill_requirements(
+            [copy.deepcopy(params), copy.deepcopy(params)]
+        )
+        bundle = manager.data.last_requested_bundle
+        assert bundle is not None
+        settler.return_value.transact.return_value.tx_hash = "0x12"
+        with patch(
+            f"{PROVIDERS}.relay_provider.update_tx_with_gas_pricing",
+            side_effect=[None, RuntimeError("no gas price")],
+        ):
+            manager.execute_bundle(bundle.id)
+
+    assert bundle.path is not None
+    saved = t.cast(ProviderRequestBundle, ProviderRequestBundle.load(bundle.path))
+    first, second = saved.provider_requests
+    assert first.status == ProviderRequestStatus.EXECUTION_PENDING
+    assert first.execution_data is not None
+    assert first.execution_data.from_tx_hash == "0x12"
+    assert second.status == ProviderRequestStatus.EXECUTION_FAILED
+    assert second.execution_data is not None
+    assert second.execution_data.from_tx_hash is None
+    assert second.execution_data.message == "Execution failed: no gas price"
 
 
 def test_expired_bundle_skips_a_request_for_nothing(manager: BridgeManager) -> None:
@@ -1262,15 +1367,26 @@ def test_exact_input_delivers_what_was_promised(
     manager: BridgeManager, promised: int, accepted: bool
 ) -> None:
     """A swept leg may deliver less than its input, but not less than promised."""
-    relay = _relay(manager)
     params = copy.deepcopy(QUOTES["bridge_native"]["params"])
     params["to"]["min_amount"] = params["to"]["amount"] + promised
     params["to"]["amount"] *= 2
     params["from"]["amount"] = _spent("bridge_native")
-    request = relay.create_request(params)
 
-    with _reply(_response("bridge_native")):
-        relay.quote(request)
+    request = _relay_quote(manager, "bridge_native", params=params)
+
+    assert (request.status == ProviderRequestStatus.QUOTE_DONE) is accepted
+
+
+@pytest.mark.parametrize(("extra", "accepted"), [(0, True), (1, False)])
+def test_exact_input_without_a_minimum_delivers_the_requested_amount(
+    manager: BridgeManager, extra: int, accepted: bool
+) -> None:
+    """A sweep saved by an older version has no minimum of its own."""
+    params = copy.deepcopy(QUOTES["bridge_native"]["params"])
+    params["to"]["amount"] += extra
+    params["from"]["amount"] = _spent("bridge_native")
+
+    request = _relay_quote(manager, "bridge_native", params=params)
 
     assert (request.status == ProviderRequestStatus.QUOTE_DONE) is accepted
 
@@ -1283,10 +1399,8 @@ def test_exact_input_needs_a_positive_minimum(
     params = copy.deepcopy(QUOTES["bridge_native"]["params"])
     params["to"]["min_amount"] = minimum
     params["from"]["amount"] = _spent("bridge_native")
-    request = _relay(manager).create_request(params)
 
-    with _reply(_response("bridge_native")):
-        _relay(manager).quote(request)
+    request = _relay_quote(manager, "bridge_native", params=params)
 
     _assert_refused(request, caplog, f"minimum is {minimum}")
 
@@ -1298,10 +1412,8 @@ def test_minimum_needs_an_exact_input(
     params = copy.deepcopy(QUOTES["bridge_native"]["params"])
     params["to"]["min_amount"] = 1
     params["to"]["amount"] += 1
-    request = _relay(manager).create_request(params)
 
-    with _reply(_response("bridge_native")):
-        _relay(manager).quote(request)
+    request = _relay_quote(manager, "bridge_native", params=params)
 
     _assert_refused(request, caplog, "delivers less than requested")
 

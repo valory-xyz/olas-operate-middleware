@@ -443,7 +443,7 @@ class TestCreateSafe:
     """Tests for create_safe."""
 
     def test_creates_safe_and_returns_address_and_tx_hash(self) -> None:
-        """Test that create_safe returns (safe_address, tx_hash)."""
+        """The address comes from the creation's event."""
         mock_ledger = MagicMock()
         mock_crypto = MagicMock()
         mock_crypto.address = "0xCryptoAddress"

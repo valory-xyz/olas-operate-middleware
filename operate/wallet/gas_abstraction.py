@@ -83,7 +83,6 @@ USER_OPERATION_EVENT_TOPIC = Web3.to_hex(
 )
 LOG_BLOCK_CHUNK_SIZE = 5000
 
-# Name and version of EntryPoint v0.8's EIP-712 domain.
 ENTRYPOINT_DOMAIN = {"name": "ERC4337", "version": "1"}
 _PACKED_USER_OPERATION = [
     {"name": "sender", "type": "address"},
