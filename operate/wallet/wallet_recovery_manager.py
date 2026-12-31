@@ -42,7 +42,11 @@ from operate.operate_types import ChainAmounts
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.manage import ServiceManager
-from operate.utils.gnosis import get_asset_balance, get_owners
+from operate.utils.gnosis import (
+    get_asset_balance,
+    get_owners,
+    log_unexpected_owners,
+)
 from operate.wallet.master import MasterWalletManager
 
 RECOVERY_BUNDLE_PREFIX = "eb-"
@@ -126,6 +130,9 @@ class WalletRecoveryManager:
             for chain, safe in wallet.safes.items():
                 ledger_api = get_default_ledger_api(chain)
                 owners = get_owners(ledger_api=ledger_api, safe=safe)
+                log_unexpected_owners(
+                    chain, safe, owners, [wallet.address], wallet.canonical_backup_owner
+                )
 
                 if wallet.address not in owners:
                     self.logger.warning(
@@ -225,6 +232,13 @@ class WalletRecoveryManager:
                 chain_str = chain.value
                 ledger_api = get_default_ledger_api(chain)
                 owners = get_owners(ledger_api=ledger_api, safe=safe)
+                log_unexpected_owners(
+                    chain,
+                    safe,
+                    owners,
+                    [wallet.address, new_wallet.address],
+                    wallet.canonical_backup_owner,
+                )
                 backup_owners = list(set(owners) - {wallet.address, new_wallet.address})
                 backup_owner_sets.add(frozenset(backup_owners))
 
@@ -314,6 +328,13 @@ class WalletRecoveryManager:
 
                 ledger_api = get_default_ledger_api(chain)
                 owners = get_owners(ledger_api=ledger_api, safe=safe)
+                log_unexpected_owners(
+                    chain,
+                    safe,
+                    owners,
+                    [wallet.address, new_wallet.address],
+                    wallet.canonical_backup_owner,
+                )
                 backup_owners = set(owners) - {wallet.address} - {new_wallet.address}
 
                 if len(backup_owners) != 1:
@@ -367,6 +388,13 @@ class WalletRecoveryManager:
                 for chain, safe in wallet.safes.items():
                     ledger_api = get_default_ledger_api(chain)
                     owners = get_owners(ledger_api=ledger_api, safe=safe)
+                    log_unexpected_owners(
+                        chain,
+                        safe,
+                        owners,
+                        [wallet.address],
+                        wallet.canonical_backup_owner,
+                    )
                     backup_owners = list(set(owners) - {wallet.address})
                     backup_owner_sets.add(frozenset(backup_owners))
 
@@ -452,6 +480,13 @@ class WalletRecoveryManager:
             for chain, safe in wallet.safes.items():
                 ledger_api = get_default_ledger_api(chain)
                 owners = get_owners(ledger_api=ledger_api, safe=safe)
+                log_unexpected_owners(
+                    chain,
+                    safe,
+                    owners,
+                    [wallet.address, new_wallet.address],
+                    wallet.canonical_backup_owner,
+                )
                 if new_wallet.address not in owners:
                     raise WalletRecoveryError(
                         f"Incorrect owners. Wallet {new_wallet.address} is not an owner of Safe {safe} on {chain}."

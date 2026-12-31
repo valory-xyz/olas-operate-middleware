@@ -76,6 +76,7 @@ from operate.services.service import NON_EXISTENT_MULTISIG
 from operate.utils.gnosis import (
     get_asset_balance,
     get_owners,
+    log_unexpected_owners,
 )
 from operate.wallet.master import EthereumMasterWallet, MasterWalletManager
 
@@ -425,6 +426,9 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             # Verify that the recovery EOA is actually an owner of this safe.
             try:
                 owners = get_owners(ledger_api=ledger_api, safe=master_safe_cs)
+                log_unexpected_owners(
+                    chain, master_safe_cs, owners, [eoa_address], None
+                )
                 if eoa_address.lower() not in [o.lower() for o in owners]:
                     logger.warning(
                         "Resolved MasterSafe %s for service %s does not have EOA %s "

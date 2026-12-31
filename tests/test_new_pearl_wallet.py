@@ -1,0 +1,289 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+"""Tests of the checks on a new Pearl Wallet, and on the owners of existing ones."""
+
+import typing as t
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from operate.operate_types import Chain
+from operate.utils.gnosis import log_unexpected_owners
+from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
+from operate.wallet.master import CreateSafeStatus, EthereumMasterWallet
+
+MODULE = "operate.wallet.master"
+OWNER = "0x587b16aC5f8FCC0B180826b0BA6fCb55a1AbC615"
+BACKUP = "0x" + "c" * 40
+OTHER = "0x" + "9" * 40
+# What the Safe factory answered for OWNER with `pearl_wallet_salt(OWNER)`.
+EXPECTED = "0xDC984EE3C736B2032e3f419626fcF92Ac1C3a719"
+CREATE_TX = "0x" + "1" * 64
+
+
+class FakeChain:
+    """The Safes on a chain, as the wallet's RPC reports them."""
+
+    def __init__(self) -> None:
+        """Start with no Safe."""
+        self.owners: t.Dict[str, t.List[str]] = {}
+        self.created: t.List[int] = []
+        self.reported: t.Optional[str] = None
+        self.read_error: t.Optional[Exception] = None
+        self.ledger_api = MagicMock()
+        self.ledger_api.api.eth.get_code.side_effect = lambda address: (
+            b"\x01" if address in self.owners else b""
+        )
+
+    def create_safe(
+        self, ledger_api: t.Any, crypto: t.Any, salt_nonce: int
+    ) -> t.Tuple[str, str]:
+        """Create a Safe owned by the Master EOA."""
+        self.created.append(salt_nonce)
+        safe = expected_pearl_wallet(Chain.GNOSIS, OWNER, salt_nonce)
+        self.owners.setdefault(safe, [OWNER])
+        return self.reported or safe.lower(), CREATE_TX
+
+    def get_owners(self, ledger_api: t.Any, safe: str) -> t.List[str]:
+        """Owners of a Safe."""
+        if self.read_error is not None:
+            raise self.read_error
+        return list(self.owners.get(safe, []))
+
+    def add_owner(
+        self, ledger_api: t.Any, crypto: t.Any, safe: str, owner: str
+    ) -> None:
+        """Add the backup owner."""
+        self.owners[safe].append(owner)
+
+
+@pytest.fixture(name="chain")
+def chain_() -> t.Iterator[FakeChain]:
+    """Every chain is the same fake one."""
+    chain = FakeChain()
+    with (
+        patch(f"{MODULE}.get_default_ledger_api", return_value=chain.ledger_api),
+        patch(f"{MODULE}.create_gnosis_safe", side_effect=chain.create_safe),
+        patch(f"{MODULE}.get_owners", side_effect=chain.get_owners),
+        patch(f"{MODULE}.add_owner", side_effect=chain.add_owner),
+        patch(f"{MODULE}.get_assets_balances", return_value={OWNER: {}}),
+    ):
+        yield chain
+
+
+@pytest.fixture(name="wallet")
+def wallet_(tmp_path: Path) -> EthereumMasterWallet:
+    """A wallet without Safes."""
+    wallet = EthereumMasterWallet(path=tmp_path, address=OWNER, safe_chains=[])
+    wallet._crypto = MagicMock()  # pylint: disable=protected-access
+    wallet.canonical_backup_owner = BACKUP
+    wallet.store()
+    return wallet
+
+
+def _saved(wallet: EthereumMasterWallet) -> EthereumMasterWallet:
+    return EthereumMasterWallet.load(wallet.path)
+
+
+def _assert_nothing_saved(wallet: EthereumMasterWallet) -> None:
+    for state in (wallet, _saved(wallet)):
+        assert state.safes == {}
+        assert state.safe_chains == []
+        assert state.safe_nonce is None
+
+
+def test_number_and_address_do_not_change() -> None:
+    """A Retry after an update works out the same address."""
+    salt = pearl_wallet_salt(OWNER)
+
+    assert pearl_wallet_salt(OWNER.lower()) == salt
+    assert {expected_pearl_wallet(chain, OWNER, salt) for chain in Chain} == {EXPECTED}
+
+
+def test_new_wallet_is_verified_then_saved(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """The address is saved after its owners were read; the backup owner follows."""
+    saved_when_read = []
+
+    def _get_owners(ledger_api: t.Any, safe: str) -> t.List[str]:
+        saved_when_read.append(dict(_saved(wallet).safes))
+        return chain.get_owners(ledger_api, safe)
+
+    with patch(f"{MODULE}.get_owners", side_effect=_get_owners):
+        assert wallet.create_safe(Chain.GNOSIS) == CREATE_TX
+
+    assert saved_when_read == [{}]
+    assert _saved(wallet).safes == {Chain.GNOSIS: EXPECTED}
+    assert _saved(wallet).safe_nonce == pearl_wallet_salt(OWNER)
+    assert chain.owners[EXPECTED] == [OWNER, BACKUP]
+
+
+def test_new_wallet_refuses_other_address(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """A wallet reported elsewhere is neither saved nor funded."""
+    chain.reported = OTHER
+
+    with patch.object(wallet, "transfer") as transfer:
+        result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+    transfer.assert_not_called()
+    _assert_nothing_saved(wallet)
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["created", "already-there"])
+@pytest.mark.parametrize(
+    ("owners", "error"),
+    [
+        ([OTHER], None),
+        ([OWNER, OTHER], None),
+        ([BACKUP], None),
+        ([OWNER, BACKUP, OTHER], None),
+        ([], None),
+        ([OWNER], ConnectionError("rpc down")),
+    ],
+)
+def test_new_wallet_refuses_owners(
+    chain: FakeChain,
+    wallet: EthereumMasterWallet,
+    exists: bool,
+    owners: t.List[str],
+    error: t.Optional[Exception],
+) -> None:
+    """A wallet with other owners, or unreadable ones, is neither saved nor funded."""
+    chain.owners[EXPECTED] = owners
+    chain.read_error = error
+    if not exists:
+        chain.ledger_api.api.eth.get_code.side_effect = lambda _: b""
+
+    with patch.object(wallet, "transfer") as transfer:
+        result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+    assert bool(chain.created) is not exists
+    transfer.assert_not_called()
+    _assert_nothing_saved(wallet)
+
+
+def test_new_wallet_has_no_backup_owner_yet(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """A wallet that was just created is owned by the main key alone."""
+    chain.owners[EXPECTED] = [OWNER, BACKUP]
+    chain.ledger_api.api.eth.get_code.side_effect = lambda _: b""
+
+    with pytest.raises(RuntimeError, match="unexpected owners"):
+        wallet.create_safe(Chain.GNOSIS)
+
+    _assert_nothing_saved(wallet)
+
+
+@pytest.mark.parametrize("owners", [[OWNER], [OWNER.lower(), BACKUP]])
+def test_retry_uses_existing_wallet(
+    chain: FakeChain, wallet: EthereumMasterWallet, owners: t.List[str]
+) -> None:
+    """Pearl stopped before saving: Retry finds the wallet and creates no second one."""
+    with patch.object(wallet, "store", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            wallet.create_safe(Chain.GNOSIS)
+    chain.owners[EXPECTED] = list(owners)
+
+    restarted = _saved(wallet)
+    restarted._crypto = MagicMock()  # pylint: disable=protected-access
+    assert restarted.create_safe(Chain.GNOSIS) is None
+
+    assert len(chain.created) == 1
+    assert restarted.safes == {Chain.GNOSIS: EXPECTED}
+    assert len(chain.owners[EXPECTED]) == 2
+    assert chain.owners[EXPECTED][1] == BACKUP
+
+
+@pytest.mark.parametrize("saved_number", [0, 12345])
+def test_saved_number_is_kept(
+    chain: FakeChain, wallet: EthereumMasterWallet, saved_number: int
+) -> None:
+    """A number saved before keeps the wallet at one address on every chain."""
+    wallet.safe_nonce = saved_number
+
+    wallet.create_safe(Chain.GNOSIS)
+
+    assert chain.created == [saved_number]
+    assert wallet.safes[Chain.GNOSIS] == expected_pearl_wallet(
+        Chain.GNOSIS, OWNER, saved_number
+    )
+    assert _saved(wallet).safe_nonce == saved_number
+
+
+@pytest.mark.parametrize(
+    ("owners", "backup", "logged"),
+    [
+        ([OWNER, BACKUP], BACKUP, None),
+        ([OWNER.lower(), BACKUP.upper().replace("X", "x")], BACKUP, None),
+        ([OWNER], BACKUP, None),
+        ([OWNER, OTHER], BACKUP, OTHER),
+        ([OWNER, BACKUP, OTHER], BACKUP, OTHER),
+        ([OWNER, OTHER], None, None),
+        ([OWNER, BACKUP, OTHER], None, f"{BACKUP}, {OTHER}"),
+    ],
+)
+def test_unexpected_owner_is_logged(
+    owners: t.List[str], backup: t.Optional[str], logged: t.Optional[str]
+) -> None:
+    """An owner other than the main key and the backup wallet is logged."""
+    with patch("operate.utils.gnosis.logger") as logger:
+        log_unexpected_owners(Chain.GNOSIS, EXPECTED, owners, [OWNER], backup)
+
+    if logged is None:
+        logger.warning.assert_not_called()
+    else:
+        assert logger.warning.call_args.args[0].endswith(f"owners: {logged}.")
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda wallet: wallet.backup_owner_status(),
+        lambda wallet: wallet.sync_backup_owner(),
+        lambda wallet: wallet.update_backup_owner(Chain.GNOSIS, BACKUP),
+        lambda wallet: wallet.extended_json,
+        lambda wallet: wallet._safe_owners(),  # pylint: disable=protected-access
+    ],
+    ids=["status", "sync", "update", "extended-json", "safe-owners"],
+)
+def test_every_read_logs_unexpected_owners(
+    chain: FakeChain,
+    wallet: EthereumMasterWallet,
+    read: t.Callable[[EthereumMasterWallet], t.Any],
+) -> None:
+    """Every read of an existing wallet's owners logs, and none is blocked."""
+    wallet.safes = {Chain.GNOSIS: EXPECTED}
+    wallet.safe_chains = [Chain.GNOSIS]
+    chain.owners[EXPECTED] = [OWNER, OTHER]
+
+    with (
+        patch("operate.utils.gnosis.logger") as logger,
+        patch(f"{MODULE}.swap_owner"),
+        patch.object(wallet, "get_balance", return_value=0),
+    ):
+        read(wallet)
+
+    assert OTHER in logger.warning.call_args.args[0]

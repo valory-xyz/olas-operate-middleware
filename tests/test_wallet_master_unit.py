@@ -48,6 +48,7 @@ from operate.funding_run.manager import LOCK_TIMEOUT
 from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, LedgerType
 from operate.utils.gnosis import BatchResult, Transfer
+from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
 from operate.wallet.master import (
     CreateSafeStatus,
     EthereumMasterWallet,
@@ -64,6 +65,19 @@ EOA_ADDR = "0x" + "a" * 40  # valid lowercase 40-hex-char Ethereum address
 SAFE_ADDR = "0x" + "b" * 40
 BACKUP_ADDR = "0x" + "c" * 40
 TOKEN_ADDR = "0x" + "d" * 40
+
+
+#: The Pearl Wallet of EOA_ADDR, the same on every chain.
+EXPECTED_SAFE = expected_pearl_wallet(
+    Chain.GNOSIS, EOA_ADDR, pearl_wallet_salt(EOA_ADDR)
+)
+
+
+def _no_wallet_yet() -> MagicMock:
+    """A ledger API whose chain has nothing at the expected address."""
+    ledger_api = MagicMock()
+    ledger_api.api.eth.get_code.return_value = b""
+    return ledger_api
 
 
 def _make_wallet(
@@ -846,20 +860,21 @@ class TestCreateSafe:
         """Test that a new safe is created for a new chain."""
         wallet = _make_wallet(tmp_path)
         wallet._crypto = MagicMock()  # pylint: disable=protected-access
-        mock_api = MagicMock()
+        mock_api = _no_wallet_yet()
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ) as mock_create,
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "store"),
         ):
             result = wallet.create_safe(Chain.GNOSIS)
         mock_create.assert_called_once()
         assert result == "0xtxhash"
         assert Chain.GNOSIS in wallet.safes
-        assert wallet.safes[Chain.GNOSIS] == SAFE_ADDR
+        assert wallet.safes[Chain.GNOSIS] == EXPECTED_SAFE
 
     def test_backup_owner_triggers_add_owner(self, tmp_path: Path) -> None:
         """Test that providing backup_owner calls add_owner."""
@@ -1435,13 +1450,14 @@ class TestCreateSafeWithNoneSafes:
         )
         wallet._crypto = MagicMock()  # pylint: disable=protected-access
 
-        mock_api = MagicMock()
+        mock_api = _no_wallet_yet()
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "store"),
         ):
             wallet.create_safe(Chain.GNOSIS)
@@ -1890,7 +1906,7 @@ class TestCreateSafeAutoAppliesCanonical:
         wallet = _make_wallet(tmp_path, safes={}, safe_chains=[])
         wallet.canonical_backup_owner = BACKUP_ADDR
 
-        mock_ledger_api = MagicMock()
+        mock_ledger_api = _no_wallet_yet()
         mock_crypto = MagicMock()
         wallet._crypto = mock_crypto  # pylint: disable=protected-access
 
@@ -1901,8 +1917,9 @@ class TestCreateSafeAutoAppliesCanonical:
             ),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 1, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
             patch.object(wallet, "store"),
         ):
@@ -1912,7 +1929,7 @@ class TestCreateSafeAutoAppliesCanonical:
         mock_add_owner.assert_called_once_with(
             ledger_api=mock_ledger_api,
             crypto=mock_crypto,
-            safe=SAFE_ADDR,
+            safe=EXPECTED_SAFE,
             owner=BACKUP_ADDR,
         )
 
@@ -1924,7 +1941,7 @@ class TestCreateSafeAutoAppliesCanonical:
         wallet.canonical_backup_owner = BACKUP_ADDR
         explicit_owner = "0x" + "9" * 40
 
-        mock_ledger_api = MagicMock()
+        mock_ledger_api = _no_wallet_yet()
         mock_crypto = MagicMock()
         wallet._crypto = mock_crypto  # pylint: disable=protected-access
 
@@ -1935,8 +1952,9 @@ class TestCreateSafeAutoAppliesCanonical:
             ),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 1, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
             patch.object(wallet, "store"),
         ):
@@ -1945,7 +1963,7 @@ class TestCreateSafeAutoAppliesCanonical:
         mock_add_owner.assert_called_once_with(
             ledger_api=mock_ledger_api,
             crypto=mock_crypto,
-            safe=SAFE_ADDR,
+            safe=EXPECTED_SAFE,
             owner=explicit_owner,
         )
 

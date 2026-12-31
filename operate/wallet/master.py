@@ -59,6 +59,7 @@ from operate.exceptions import (
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
     InsufficientFundsException,
+    ReplyRefusedError,
 )
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
@@ -94,6 +95,7 @@ from operate.utils.gnosis import (
     get_asset_balance,
     get_assets_balances,
     get_owners,
+    log_unexpected_owners,
     remove_owner,
     swap_owner,
 )
@@ -102,6 +104,7 @@ from operate.utils.gnosis import (
     transfer_batch_from_safe,
     transfer_erc20_from_safe,
 )
+from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
 
 logger = setup_logger(name="master_wallet")
 
@@ -1278,20 +1281,17 @@ class EthereumMasterWallet(
         if self.safes is None:
             self.safes = {}
 
-        if chain not in self.safe_chains and chain not in self.safes:
-            safe, self.safe_nonce, tx_hash = create_gnosis_safe(
-                ledger_api=ledger_api,
-                crypto=self.crypto,
-                salt_nonce=self.safe_nonce,
-            )
-            self.safe_chains.append(chain)
-            self.safes[chain] = safe
-            self.store()
-
         # Prefer explicitly provided backup_owner; fall back to canonical
         effective_backup_owner = (
             backup_owner if backup_owner is not None else self.canonical_backup_owner
         )
+        if chain not in self.safe_chains and chain not in self.safes:
+            tx_hash, has_backup_owner = self._create_verified_safe(
+                chain, ledger_api, effective_backup_owner
+            )
+            if has_backup_owner:
+                return tx_hash
+
         if effective_backup_owner is not None:
             add_owner(
                 ledger_api=ledger_api,
@@ -1301,6 +1301,62 @@ class EthereumMasterWallet(
             )
 
         return tx_hash
+
+    def _create_verified_safe(
+        self, chain: Chain, ledger_api: LedgerApi, backup_owner: t.Optional[str]
+    ) -> t.Tuple[t.Optional[str], bool]:
+        """Save the Safe at the expected address, creating it unless it is there.
+
+        Its owners are read before it is saved. Returns the creation tx hash, if
+        any, and whether the Safe already has the backup owner.
+        """
+        salt = self.safe_nonce
+        if salt is None:
+            salt = pearl_wallet_salt(self.address)
+        expected = expected_pearl_wallet(chain, self.address, salt)
+        master_only, with_backup = {self.address.lower()}, {self.address.lower()}
+        if backup_owner is not None:
+            with_backup.add(backup_owner.lower())
+
+        tx_hash = None
+        allowed = [master_only]
+        if ledger_api.api.eth.get_code(expected):
+            logger.info(f"Safe {expected} already exists on {chain.value}.")
+            allowed.append(with_backup)
+        else:
+            safe, tx_hash = create_gnosis_safe(
+                ledger_api=ledger_api, crypto=self.crypto, salt_nonce=salt
+            )
+            if safe.lower() != expected.lower():
+                raise ReplyRefusedError(
+                    f"The new Safe on {chain.value} is reported at {safe}, not at {expected}."
+                )
+        owners = {
+            owner.lower() for owner in get_owners(ledger_api=ledger_api, safe=expected)
+        }
+        if owners not in allowed:
+            raise ReplyRefusedError(
+                f"Safe {expected} on {chain.value} has unexpected owners: {sorted(owners)}."
+            )
+
+        self.safe_nonce = salt
+        self.safe_chains.append(chain)
+        self.safes[chain] = expected
+        self.store()
+        return tx_hash, backup_owner is not None and owners == with_backup
+
+    def _owners_on(
+        self, chain: Chain, ledger_api: t.Optional[LedgerApi] = None
+    ) -> t.List[str]:
+        """Owners of the Safe on `chain`; unexpected ones are logged."""
+        safe = self.safes[chain]
+        owners = get_owners(
+            ledger_api=ledger_api or self.ledger_api(chain=chain), safe=safe
+        )
+        log_unexpected_owners(
+            chain, safe, owners, [self.address], self.canonical_backup_owner
+        )
+        return owners
 
     def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals
         self,
@@ -1498,7 +1554,7 @@ class EthereumMasterWallet(
         if chain not in self.safes:
             raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
         safe = t.cast(str, self.safes[chain])
-        owners = get_owners(ledger_api=ledger_api, safe=safe)
+        owners = self._owners_on(chain, ledger_api)
 
         if len(owners) > 2:
             raise RuntimeError(
@@ -1567,9 +1623,8 @@ class EthereumMasterWallet(
 
         results = []
         all_succeeded = True
-        for chain, safe in self.safes.items():
-            ledger_api = self.ledger_api(chain=chain)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+        for chain in self.safes:
+            owners = self._owners_on(chain)
             current_owners = [o for o in owners if o != self.address]
 
             if self.canonical_backup_owner in current_owners:
@@ -1625,10 +1680,7 @@ class EthereumMasterWallet(
         for chain, safe in (self.safes or {}).items():
             try:
                 owners = [
-                    Web3.to_checksum_address(owner)
-                    for owner in get_owners(
-                        ledger_api=self.ledger_api(chain=chain), safe=safe
-                    )
+                    Web3.to_checksum_address(owner) for owner in self._owners_on(chain)
                 ]
             except Exception as e:  # pylint: disable=broad-except
                 raise BackupOwnerCheckFailedError(
@@ -1696,8 +1748,7 @@ class EthereumMasterWallet(
                 continue
 
             safe = self.safes[chain]
-            ledger_api = self.ledger_api(chain=chain)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+            owners = self._owners_on(chain)
             backup_owners = [o for o in owners if o != self.address]
             current_backup = backup_owners[0] if backup_owners else None
 
@@ -1730,15 +1781,13 @@ class EthereumMasterWallet(
     @property
     def extended_json(self) -> t.Dict:
         """Get JSON representation with extended information (e.g., safe owners)."""
-        rpc = None
         wallet_json = self.json
 
         balances: t.Dict[str, t.Dict[str, t.Dict[str, BigInt]]] = {}
         owner_sets = set()
         for chain, safe in self.safes.items():
             chain_str = chain.value
-            ledger_api = self.ledger_api(chain=chain, rpc=rpc)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+            owners = self._owners_on(chain)
 
             if self.address in owners:
                 owners.remove(self.address)
@@ -1791,10 +1840,13 @@ class EthereumMasterWallet(
     @classmethod
     def _infer_canonical_backup_owner(cls, data: t.Dict) -> t.Optional[str]:
         """Infer a shared backup owner when every Safe matches the same topology."""
-        safe_owners = [
-            get_owners(ledger_api=get_default_ledger_api(chain=Chain(chain)), safe=safe)
-            for chain, safe in data["safes"].items()
-        ]
+        safe_owners = []
+        for chain, safe in data["safes"].items():
+            owners = get_owners(
+                ledger_api=get_default_ledger_api(chain=Chain(chain)), safe=safe
+            )
+            log_unexpected_owners(Chain(chain), safe, owners, [data["address"]], None)
+            safe_owners.append(owners)
         return _shared_backup_owner(data["address"], safe_owners)
 
     @classmethod

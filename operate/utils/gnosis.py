@@ -21,7 +21,6 @@
 
 import binascii
 import itertools
-import secrets
 import typing as t
 from enum import Enum
 
@@ -51,6 +50,7 @@ from operate.ledger import (
 from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
+from operate.utils.safe_address import SAFE_PROXY_FACTORY
 
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
@@ -211,18 +211,12 @@ def skill_input_hex_to_payload(payload: str) -> dict:
     return tx_params
 
 
-def _get_nonce() -> int:
-    """Generate a nonce for the Safe deployment."""
-    return secrets.SystemRandom().randint(0, 2**256 - 1)
-
-
 def create_safe(
     ledger_api: LedgerApi,
     crypto: Crypto,
-    salt_nonce: t.Optional[int] = None,
-) -> t.Tuple[str, int, str]:
-    """Create gnosis safe."""
-    salt_nonce = salt_nonce or _get_nonce()
+    salt_nonce: int,
+) -> t.Tuple[str, str]:
+    """Create a Safe owned by `crypto`; returns the address it reports and the tx hash."""
 
     def _build() -> t.Dict:
         tx = registry_contracts.gnosis_safe.get_deploy_transaction(
@@ -258,12 +252,12 @@ def create_safe(
     (event,) = tx_settler.get_events(
         contract=registry_contracts.gnosis_safe_proxy_factory.get_instance(
             ledger_api=ledger_api,
-            contract_address="0xa6b71e26c5e0845f74c812102ca7114b6a896ab2",
+            contract_address=SAFE_PROXY_FACTORY,
         ),
         event_name="ProxyCreation",
     )
     safe_address = event["args"]["proxy"]
-    return safe_address, salt_nonce, tx_settler.tx_hash
+    return safe_address, tx_settler.tx_hash
 
 
 def get_owners(ledger_api: LedgerApi, safe: str) -> t.List[str]:
@@ -272,6 +266,27 @@ def get_owners(ledger_api: LedgerApi, safe: str) -> t.List[str]:
         ledger_api=ledger_api,
         contract_address=safe,
     ).get("owners", [])
+
+
+def log_unexpected_owners(
+    chain: Chain,
+    safe: str,
+    owners: t.Iterable[str],
+    master_eoas: t.Iterable[str],
+    backup_owner: t.Optional[str],
+) -> None:
+    """Log the owners of a Pearl Wallet other than its main key and backup wallet.
+
+    Without a linked backup wallet, a single other owner is taken to be it.
+    """
+    known = {address.lower() for address in master_eoas}
+    if backup_owner is not None:
+        known.add(backup_owner.lower())
+    others = [owner for owner in owners if owner.lower() not in known]
+    if len(others) > (1 if backup_owner is None else 0):
+        logger.warning(
+            f"Pearl Wallet {safe} on {chain.value} has unexpected owners: {', '.join(others)}."
+        )
 
 
 def send_safe_txs(

@@ -38,7 +38,6 @@ from operate.utils.gnosis import (
     SafeOperation,
     Transfer,
     _ERC20_TRANSFER_GAS_FALLBACK,
-    _get_nonce,
     add_owner,
     create_safe,
     drain_eoa,
@@ -179,25 +178,6 @@ class TestHashPayloadRoundtrip:
         decoded = skill_input_hex_to_payload(payload)
         assert decoded["gas_token"] == ZERO_ADDRESS
         assert decoded["refund_receiver"] == ZERO_ADDRESS
-
-
-class TestGetNonce:
-    """Tests for _get_nonce helper."""
-
-    def test_returns_integer(self) -> None:
-        """Test that _get_nonce returns an integer."""
-        nonce = _get_nonce()
-        assert isinstance(nonce, int)
-
-    def test_within_valid_range(self) -> None:
-        """Test that the nonce is within [0, 2**256 - 1]."""
-        nonce = _get_nonce()
-        assert 0 <= nonce <= 2**256 - 1
-
-    def test_multiple_calls_produce_different_values(self) -> None:
-        """Test that repeated calls likely produce distinct nonces."""
-        nonces = {_get_nonce() for _ in range(5)}
-        assert len(nonces) > 1  # probability of collision is negligible
 
 
 class TestGetPrevOwner:
@@ -382,8 +362,8 @@ class TestGetOwners:
 class TestCreateSafe:
     """Tests for create_safe."""
 
-    def test_creates_safe_and_returns_address_nonce_and_tx_hash(self) -> None:
-        """Test that create_safe returns (safe_address, salt_nonce, tx_hash)."""
+    def test_creates_safe_and_returns_address_and_tx_hash(self) -> None:
+        """Test that create_safe returns (safe_address, tx_hash)."""
         mock_ledger = MagicMock()
         mock_crypto = MagicMock()
         mock_crypto.address = "0xCryptoAddress"
@@ -399,35 +379,10 @@ class TestCreateSafe:
             patch("operate.utils.gnosis.TxSettler", mock_txsettler_cls),
             patch("operate.utils.gnosis.Chain.from_id"),
         ):
-            safe_address, salt_nonce, tx_hash = create_safe(
+            safe_address, tx_hash = create_safe(
                 mock_ledger, mock_crypto, salt_nonce=12345
             )
 
-        assert safe_address == "0xNewSafe"
-        assert salt_nonce == 12345
-        assert tx_hash == "0xtxhash"
-
-    def test_creates_safe_generates_nonce_when_not_provided(self) -> None:
-        """Test that create_safe auto-generates a salt_nonce when none is given."""
-        mock_ledger = MagicMock()
-        mock_crypto = MagicMock()
-        mock_crypto.address = "0xCryptoAddress"
-
-        mock_txsettler_cls = MagicMock()
-        settler = (
-            mock_txsettler_cls.return_value.transact.return_value.settle.return_value
-        )
-        settler.tx_hash = "0xtxhash"
-        settler.get_events.return_value = [{"args": {"proxy": "0xNewSafe"}}]
-
-        with (
-            patch("operate.utils.gnosis.TxSettler", mock_txsettler_cls),
-            patch("operate.utils.gnosis.Chain.from_id"),
-            patch("operate.utils.gnosis._get_nonce", return_value=99999),
-        ):
-            safe_address, salt_nonce, tx_hash = create_safe(mock_ledger, mock_crypto)
-
-        assert salt_nonce == 99999
         assert safe_address == "0xNewSafe"
         assert tx_hash == "0xtxhash"
 
@@ -1640,14 +1595,11 @@ class TestCreateSafeBuildClosure:
                 mock_proxy_instance
             )
 
-            safe_addr, salt_nonce, tx_hash = create_safe(
-                mock_ledger, mock_crypto, salt_nonce=42
-            )
+            safe_addr, tx_hash = create_safe(mock_ledger, mock_crypto, salt_nonce=42)
 
         # The _build() closure should have been called
         mock_contracts.gnosis_safe.get_deploy_transaction.assert_called_once()
         assert safe_addr == "0xNewSafe"
-        assert salt_nonce == 42
         assert tx_hash == "0xcreatetxhash"
 
 
