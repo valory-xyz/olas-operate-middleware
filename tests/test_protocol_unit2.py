@@ -1633,15 +1633,16 @@ class TestGetDeployDataFromSafe:
         return mock_smi, MagicMock()
 
     @pytest.mark.parametrize(
-        ("reuse_multisig", "wrapper", "payload"),
+        ("new_wallet_salt", "wrapper", "payload"),
         [
-            (False, "0xSafeWithRecovery", "new_safe_payload"),
-            (True, "0xRecoveryModule", "reuse_payload"),
+            (5, "0xSafeWithRecovery", "new_safe_payload"),
+            (0, "0xSafeWithRecovery", "zero_payload"),
+            (None, "0xRecoveryModule", "reuse_payload"),
         ],
-        ids=["new-safe", "reuse"],
+        ids=["new-safe", "new-safe-number-0", "reuse"],
     )
     def test_deploys_through_the_wrapper_and_payload_of_its_branch(
-        self, reuse_multisig: bool, wrapper: str, payload: str
+        self, new_wallet_salt: t.Optional[int], wrapper: str, payload: str
     ) -> None:
         """Each branch deploys with its own recovery-module wrapper and payload."""
         builder = _make_eth_safe_tx_builder()
@@ -1674,7 +1675,7 @@ class TestGetDeployDataFromSafe:
             ),
             patch(
                 "operate.services.protocol.agent_wallet_payload",
-                side_effect={5: "new_safe_payload"}.get,
+                side_effect={5: "new_safe_payload", 0: "zero_payload"}.get,
             ),
             patch(
                 "operate.services.protocol.get_reuse_multisig_with_recovery_from_safe_payload",
@@ -1688,8 +1689,7 @@ class TestGetDeployDataFromSafe:
             result = builder.get_deploy_data_from_safe(
                 service_id=1,
                 master_safe=_MASTER_SAFE,
-                reuse_multisig=reuse_multisig,
-                new_wallet_salt=5,
+                new_wallet_salt=new_wallet_salt,
             )
 
         assert mock_smi.encode_abi.call_args.kwargs == {
@@ -1704,13 +1704,6 @@ class TestGetDeployDataFromSafe:
                 "value": 0,
             }
         ]
-
-    def test_new_safe_raises_without_a_number(self) -> None:
-        """A new Safe is not created at an address nobody worked out."""
-        with pytest.raises(ValueError, match="needs a number"):
-            _make_eth_safe_tx_builder().get_deploy_data_from_safe(
-                service_id=1, master_safe=_MASTER_SAFE
-            )
 
     def test_reuse_multisig_with_recovery_forwards_skip_owner_check(self) -> None:
         """skip_owner_check is forwarded to the recovery payload builder."""
@@ -1748,7 +1741,7 @@ class TestGetDeployDataFromSafe:
             builder.get_deploy_data_from_safe(
                 service_id=1,
                 master_safe=_MASTER_SAFE,
-                reuse_multisig=True,
+                new_wallet_salt=None,
                 skip_owner_check=True,
             )
 
@@ -1789,7 +1782,7 @@ class TestGetDeployDataFromSafe:
                 builder.get_deploy_data_from_safe(
                     service_id=1,
                     master_safe=_MASTER_SAFE,
-                    reuse_multisig=True,
+                    new_wallet_salt=None,
                 )
 
 

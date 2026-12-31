@@ -295,8 +295,8 @@ class OnChainData(LocalResource):
     token: int
     multisig: str
     user_params: OnChainUserParams
-    # True from saving a new Agent Wallet until its initial funding went through.
-    initial_funding_pending: t.Optional[bool] = None
+    # Initial funding still to be sent, by address and asset. Not part of the HTTP API.
+    initial_funding_due: t.Optional[t.Dict[str, t.Dict[str, BigInt]]] = None
 
 
 @dataclass

@@ -35,7 +35,7 @@ from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 from operate.services.funding_manager import FundingInProgressError, FundingManager
-from operate.utils.gnosis import BatchResult
+from operate.utils.gnosis import BatchResult, Transfer
 
 
 def _mirror_batch(**kwargs):  # type: ignore[no-untyped-def]
@@ -586,13 +586,13 @@ class TestFundChainAmounts:
         manager = _make_manager(wallet_manager=mock_wallet_manager)
         amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
 
-        assert manager.fund_chain_amounts(amounts, require_all=False) is False
-        mock_result.sent = [MagicMock()]
-        assert manager.fund_chain_amounts(amounts, require_all=False) is True
+        assert manager.fund_chain_amounts(amounts, require_all=False) == amounts
+        mock_result.sent = [Transfer(EOA_ADDR.upper(), ZERO_ADDRESS, 100)]
+        assert manager.fund_chain_amounts(amounts, require_all=False) == {}
 
 
 # ---------------------------------------------------------------------------
-# compute_service_initial_shortfalls / fund_service_initial / topup_service_initial
+# compute_service_initial_shortfalls / topup_service_initial
 # ---------------------------------------------------------------------------
 
 
@@ -614,20 +614,6 @@ class TestDelegatingMethods:
         # balance 50 < threshold 200 → shortfall = max(200 - 50, 0) = 150
         assert result["gnosis"][EOA_ADDR][ZERO_ADDRESS] == BigInt(150)
 
-    def test_fund_service_initial_calls_fund_chain_amounts(self) -> None:
-        """Test fund_service_initial calls fund_chain_amounts with initial amounts."""
-        manager = _make_manager()
-        mock_service = MagicMock()
-        initial_amounts = ChainAmounts(
-            {"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}}
-        )
-        mock_service.get_initial_funding_amounts.return_value = initial_amounts
-
-        with patch.object(manager, "fund_chain_amounts") as mock_fund:
-            assert manager.fund_service_initial(mock_service) is mock_fund.return_value
-
-        mock_fund.assert_called_once_with(initial_amounts)
-
     def test_topup_service_initial_calls_fund_chain_amounts(self) -> None:
         """Test topup_service_initial computes shortfalls then calls fund_chain_amounts."""
         manager = _make_manager()
@@ -640,7 +626,7 @@ class TestDelegatingMethods:
         mock_service.get_balances.return_value = balances
 
         with patch.object(manager, "fund_chain_amounts") as mock_fund:
-            assert manager.topup_service_initial(mock_service) is mock_fund.return_value
+            manager.topup_service_initial(mock_service)
 
         # Shortfall is 150 (200-50), fund_chain_amounts should be called with it
         call_amounts = mock_fund.call_args[0][0]

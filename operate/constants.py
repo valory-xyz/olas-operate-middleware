@@ -171,5 +171,3 @@ MSG_SAFE_EXISTS_TRANSFER_FAILED = (
     "Safe already exists but some funding transactions failed."
 )
 MSG_SAFE_EXISTS_AND_FUNDED = "Safe already exists and is sufficiently funded."
-
-POLY_SAFE_SERVICE_NAMES: frozenset[str] = frozenset()

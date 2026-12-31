@@ -931,9 +931,8 @@ class _ChainUtil:
             rpc=self.rpc,
         )
 
-    @cached_property
-    def service_manager_address(self) -> str:
-        """Get service manager contract address."""
+    def check_service_manager(self) -> None:
+        """Refuse a service manager that isn't the expected one."""
         reported = ContractConfigs.service_manager.contracts[self.chain_type]
         expected = SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
         if not same_address(reported, expected):
@@ -941,7 +940,12 @@ class _ChainUtil:
                 f"The service manager on {self.chain_type.value} is reported at "
                 f"{reported}, not at {expected}."
             )
-        return expected
+
+    @cached_property
+    def service_manager_address(self) -> str:
+        """Get service manager contract address."""
+        self.check_service_manager()
+        return SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
 
     @property
     def service_manager_instance(self) -> Contract:  # pragma: no cover
@@ -1593,17 +1597,16 @@ class EthSafeTxBuilder(_ChainUtil):
         self,
         service_id: int,
         master_safe: str,
-        reuse_multisig: bool = False,
+        new_wallet_salt: t.Optional[int],
         skip_owner_check: bool = False,
-        new_wallet_salt: t.Optional[int] = None,
     ) -> t.List[t.Dict[str, t.Any]]:
         """Get the deploy data instructions for a safe.
 
         Every deploy goes through the recovery module: a reused Safe must have it
         enabled, and a new Safe is created with it. `new_wallet_salt` sets the
-        address of a new Safe.
+        address of a new Safe; None reuses the current one.
         """
-        if reuse_multisig:
+        if new_wallet_salt is None:
             (
                 _deployment_payload,
                 error,
@@ -1619,8 +1622,6 @@ class EthSafeTxBuilder(_ChainUtil):
             deployment_payload = _deployment_payload
             wrapper_contract = RECOVERY_MODULE_CONTRACT
         else:
-            if new_wallet_salt is None:
-                raise ValueError("A new Agent Wallet needs a number.")
             deployment_payload = agent_wallet_payload(new_wallet_salt)
             wrapper_contract = SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT
 

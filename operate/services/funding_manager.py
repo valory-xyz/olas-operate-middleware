@@ -1375,9 +1375,38 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 targets[asset] += int(amount)
         return DestinationTargets(dict(targets), eoa_used)
 
-    def fund_service_initial(self, service: Service) -> bool:
-        """Fund service initially; whether all of it was sent"""
-        return self.fund_chain_amounts(service.get_initial_funding_amounts())
+    def fund_service_initial(self, service: Service, chain: Chain, retry: bool) -> None:
+        """Send what is still due of the initial funding on `chain`, and save what remains.
+
+        A `retry` leaves out what already arrived: an earlier run may have stopped
+        before it saved that.
+        """
+        chain_data = service.chain_configs[chain.value].chain_data
+        # A replaced agent key gets nothing.
+        current = service.get_initial_funding_amounts()[chain.value]
+        due = {
+            address: assets
+            for address, assets in (chain_data.initial_funding_due or {}).items()
+            if address in current
+        }
+        amounts = ChainAmounts({chain.value: due})
+        if retry:
+            amounts = self._compute_shortfalls(
+                balances=service.get_balances(chain=chain),
+                thresholds=amounts,
+                topups=amounts,
+            )
+        unsent = self.fund_chain_amounts(amounts).get(chain.value, {})
+        chain_data.initial_funding_due = {
+            address: {asset: due[address][asset] for asset in assets}
+            for address, assets in unsent.items()
+        } or None
+        service.store()
+        if unsent:
+            self.logger.error(
+                f"Initial funding of {service.service_config_id} on {chain.value} is "
+                f"incomplete; the next deployment sends the rest: {unsent}."
+            )
 
     def compute_service_initial_shortfalls(self, service: Service) -> ChainAmounts:
         """Compute service initial shortfalls"""
@@ -1389,22 +1418,21 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             topups=initial_funding_amounts,
         )
 
-    def topup_service_initial(self, service: Service) -> bool:
-        """Fund service enough to reach initial funding amounts; whether all of it was sent"""
+    def topup_service_initial(self, service: Service) -> None:
+        """Fund service enough to reach initial funding amounts"""
         service_initial_shortfalls = self.compute_service_initial_shortfalls(service)
-        return self.fund_chain_amounts(service_initial_shortfalls)
+        self.fund_chain_amounts(service_initial_shortfalls)
 
     def fund_chain_amounts(
         self, amounts: ChainAmounts, require_all: bool = False
-    ) -> bool:
-        """Fund chain amounts; whether every requested transfer was sent.
+    ) -> ChainAmounts:
+        """Fund chain amounts; returns those that weren't sent.
 
-        When ``require_all`` is True, raises ``ValueError`` if the Master Safe
-        batch pre-filter drops any of the requested transfers (e.g. due to
-        insufficient balance), so callers receive an explicit error rather than
-        a silent no-op.
+        The Master Safe batch drops transfers it can't make (e.g. due to
+        insufficient balance). With ``require_all`` that raises ``ValueError``.
+        Amounts of zero or less are skipped and not returned.
         """
-        all_sent = True
+        unsent = ChainAmounts()
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)
             wallet = self.wallet_manager.load(chain.ledger_type)
@@ -1428,14 +1456,16 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
             # All transfers of a chain land in one MultiSend Safe tx.
             result = wallet.transfer_batch(chain=chain, transfers=transfers)
-            if len(result.sent) != len(transfers):
-                all_sent = False
-                if require_all:
-                    raise ValueError(
-                        f"Failed to fund from Master Safe: requested {len(transfers)} "
-                        f"transfer(s), executed {len(result.sent)} on {chain.value}."
-                    )
-        return all_sent
+            if require_all and len(result.sent) != len(transfers):
+                raise ValueError(
+                    f"Failed to fund from Master Safe: requested {len(transfers)} "
+                    f"transfer(s), executed {len(result.sent)} on {chain.value}."
+                )
+            sent = {(to.lower(), asset.lower()) for to, asset, _ in result.sent}
+            for to, asset, amount in transfers:
+                if (to.lower(), asset.lower()) not in sent:
+                    unsent.setdefault(chain_str, {}).setdefault(to, {})[asset] = amount
+        return unsent
 
     def fund_service(self, service: Service, amounts: ChainAmounts) -> None:
         """Fund service-related wallets."""
