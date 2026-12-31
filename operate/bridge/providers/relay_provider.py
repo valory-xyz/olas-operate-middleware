@@ -385,7 +385,7 @@ class RelayProvider(Provider):
     def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the `from` token the saved quote spends."""
         quote_data = provider_request.quote_data
-        if quote_data is None or not (quote_data.provider_data or {}).get("response"):
+        if quote_data is None or not quote_data.provider_data:
             return None
         txs = self._reply_txs(provider_request)
         return self._from_amount(provider_request, txs) or None
@@ -416,8 +416,8 @@ class RelayProvider(Provider):
         )
         for approval in approvals:
             self._check_approval(approval, from_["token"], amount, payment["to"])
-        # Only an approval, or a deposit's own data, limits what a payment takes.
         require(amount > 0, "the amount it spends is unknown")
+        # Only an approval, or a deposit's own data, limits what a token payment takes.
         require(
             is_native or is_deposit or payment["to"].lower() in contracts.spenders,
             f"{payment['to']} can't take the token",

@@ -377,6 +377,15 @@ class Provider(ABC):
         saved = self._saved_amount(provider_request)
         return None if saved is None else BigInt(saved)
 
+    def is_unseen(self, provider_request: ProviderRequest) -> bool:
+        """Whether the request was quoted, but no amount of it was shown to the user."""
+        return (
+            provider_request.status
+            in (ProviderRequestStatus.QUOTE_DONE, ProviderRequestStatus.QUOTE_FAILED)
+            and not self._is_zero(provider_request)
+            and self.shown_limit(provider_request) is None
+        )
+
     @abstractmethod
     def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the `from` token the saved quote spends, read without an RPC; None if it has none."""

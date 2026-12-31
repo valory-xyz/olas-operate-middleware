@@ -888,6 +888,8 @@ def _make_bare_manager(
     mgr._providers[MAYAN_PROVIDER_ID] = MagicMock(
         provider_id=MAYAN_PROVIDER_ID,
     )
+    for provider in mgr._providers.values():
+        t.cast(MagicMock, provider).is_unseen.return_value = False
     return mgr
 
 

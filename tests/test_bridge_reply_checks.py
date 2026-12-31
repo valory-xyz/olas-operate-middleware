@@ -49,7 +49,13 @@ from operate.bridge.providers.provider import (
 from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
-from operate.ledger.profiles import OLAS, RELAY_CONTRACTS, SERVICE_MANAGERS, USDC
+from operate.ledger.profiles import (
+    OLAS,
+    RELAY_CONTRACTS,
+    RELAY_SWAP_FIRST_TOKENS,
+    SERVICE_MANAGERS,
+    USDC,
+)
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 
@@ -246,15 +252,18 @@ def test_relay_accepts_matching_swap(manager: BridgeManager, name: str) -> None:
     assert request.max_from_amount == _spent(name)
 
 
-@pytest.mark.parametrize("name", ["bridge_token", "swap_token"])
+@pytest.mark.parametrize(
+    ("name", "transactions"), [("bridge_token", 1), ("swap_token", 2)]
+)
 def test_relay_accepts_reply_without_approval(
-    manager: BridgeManager, name: str
+    manager: BridgeManager, name: str, transactions: int
 ) -> None:
-    """Relay leaves out the approval while an earlier one covers the payment."""
+    """Relay leaves out an approval that exists; only a swap gets it added, as its limit."""
     request = _relay_quote(manager, name, lambda r: r["steps"].pop(0))
 
     assert request.status == ProviderRequestStatus.QUOTE_DONE
     assert request.max_from_amount == _spent(name)
+    assert len(_relay(manager).get_txs(request)) == transactions
 
 
 def test_relay_swap_without_approval_gets_one(manager: BridgeManager) -> None:
@@ -341,6 +350,11 @@ def test_relay_refuses_a_swap_without_a_stated_input(
             lambda r: _payment(r).update(chainId=10),
             "it is for chain 10",
         ),
+        (
+            "bridge_token",
+            lambda r: r["steps"][0]["items"][0]["data"].update(chainId=10),
+            "it is for chain 10",
+        ),
     ],
 )
 def test_relay_refuses_unknown_target(
@@ -409,6 +423,11 @@ def _add_step(position: int) -> Edit:
             lambda r: _payment(r).update({"from": OTHER}),
             "another sender",
         ),
+        (
+            "bridge_token",
+            lambda r: r["steps"][0]["items"][0]["data"].update({"from": OTHER}),
+            "another sender",
+        ),
         ("bridge_native", lambda r: _payment(r).pop("chainId"), "unreadable"),
         ("bridge_native", lambda r: _payment(r).pop("to"), "unreadable"),
         ("bridge_native", lambda r: _payment(r).update(to="0x1"), "unreadable"),
@@ -445,6 +464,10 @@ def test_relay_refuses_unexpected_transaction(
         ),
         (
             lambda o: o["inputs"][0]["refunds"][-1].update(recipient=OTHER),
+            "refunds another address",
+        ),
+        (
+            lambda o: o["inputs"][0]["refunds"][0].update(recipient=OTHER),
             "refunds another address",
         ),
         (lambda o: o["inputs"][0]["refunds"].clear(), "no refund address"),
@@ -620,6 +643,10 @@ def test_relay_refuses_unreadable_order(
             "currencyIn is another token",
         ),
         (
+            lambda r: r["details"]["currencyIn"]["currency"].update(chainId=10),
+            "currencyIn is another token",
+        ),
+        (
             lambda r: r["details"]["currencyIn"].update(amount="1"),
             "takes another amount",
         ),
@@ -649,6 +676,22 @@ def test_relay_lists_every_supported_chain() -> None:
         addresses = {contracts.depository, *contracts.swap_contracts}
         addresses |= contracts.spenders
         assert all(address == address.lower() for address in addresses)
+
+
+def test_relay_swaps_only_these_tokens_first() -> None:
+    """OLAS on every chain, and the native coin only on Gnosis and Polygon."""
+    native = ZERO_ADDRESS
+    assert RELAY_SWAP_FIRST_TOKENS == {
+        Chain.ARBITRUM_ONE: {"0x064f8b858c2a603e1b106a2039f5446d32dc81c1"},
+        Chain.BASE: {"0x54330d28ca3357f294334bdc454a032e7f353416"},
+        Chain.CELO: {"0xacffae8e57ec6e394eb1b41939a8cf7892dbdc51"},
+        Chain.ETHEREUM: {"0x0001a500a6b18995b03f44bb040a5ffc28e45cb0"},
+        Chain.GNOSIS: {"0xce11e14225575945b8e6dc0d4f2dd4c570f79d9f", native},
+        Chain.MODE: {"0xcfd1d50ce23c46d3cf6407487b2f8934e96dc8f9"},
+        Chain.OPTIMISM: {"0xfc2e6e6bcbd49ccf3a5f029c79984372dcbfe527"},
+        Chain.POLYGON: {"0xfef5d947472e72efbb2e388c730b7428406f2f95", native},
+        Chain.ROBINHOOD: {"0x092963938debd8013a2e545b3549f8a5ec0d2286"},
+    }
 
 
 # Mayan
@@ -963,6 +1006,65 @@ def test_expired_bundle_sends_nothing_the_user_has_not_seen(
     assert manager.data.last_requested_bundle is not None
     (request,) = manager.data.last_requested_bundle.provider_requests
     assert request.max_from_amount == _spent("bridge_native")
+
+
+def test_saved_quote_without_a_known_amount_is_shown_before_it_is_sent(
+    manager: BridgeManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A quote whose amount can't be read isn't quoted again and sent unseen."""
+    name = "bridge_swap_first_olas"
+    params = QUOTES[name]["params"]
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    wallet.safes[Chain(params["to"]["chain"])] = params["to"]["address"]
+    with _reply(_response(name)):
+        bundle_id = _requirements(manager, params)["id"]
+    bundle = manager.data.last_requested_bundle
+    assert bundle is not None
+    bundle.timestamp = 0
+    (request,) = bundle.provider_requests
+    assert request.quote_data is not None
+    assert request.quote_data.provider_data is not None
+    saved = request.quote_data.provider_data["response"]
+    saved["steps"].pop(0)
+    saved["details"]["currencyIn"].pop("amount")
+    request.max_from_amount = None
+    assert _relay(manager).shown_limit(request) is None
+
+    with (
+        _reply(_response(name)),
+        _no_balances(manager),
+        patch(f"{PROVIDERS}.provider.TxSettler") as settler,
+    ):
+        manager.execute_bundle(bundle_id)
+        assert request.status == ProviderRequestStatus.EXECUTION_FAILED
+        settler.assert_not_called()
+        assert f"{request.id} ({RELAY_PROVIDER_ID}) isn't quoted again" in caplog.text
+
+        _requirements(manager, params)
+    assert manager.data.last_requested_bundle is not None
+    (request,) = manager.data.last_requested_bundle.provider_requests
+    assert request.max_from_amount == _spent(name)
+
+
+def test_refresh_quotes_a_failed_request_again(manager: BridgeManager) -> None:
+    """A bridge service that works again is used once the user refreshes."""
+    params = QUOTES["bridge_native"]["params"]
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    with _reply(_response("bridge_native", lambda r: r.pop("protocol"))):
+        _requirements(manager, params)
+    bundle = manager.data.last_requested_bundle
+    assert bundle is not None
+    (request,) = bundle.provider_requests
+    assert request.status == ProviderRequestStatus.QUOTE_FAILED
+
+    with _reply(_response("bridge_native")):
+        _requirements(manager, params, force_update=True)
+
+    assert manager.data.last_requested_bundle is bundle
+    assert bundle.provider_requests == [request]
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
 
 
 def test_failed_request_with_an_amount_shown_is_quoted_again(

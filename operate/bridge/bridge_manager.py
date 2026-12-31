@@ -617,12 +617,13 @@ class BridgeManager:
         """
         for i, provider_request in enumerate(bundle.provider_requests):
             provider = self._providers[provider_request.provider_id]
-            if (
-                not shown_to_user
-                and provider_request.status == ProviderRequestStatus.QUOTE_FAILED
-                and provider.shown_limit(provider_request) is None
-            ):
-                # The user hasn't seen an amount for it, so it stays failed.
+            if not shown_to_user and provider.is_unseen(provider_request):
+                self.logger.warning(
+                    f"[BRIDGE MANAGER] Request {provider_request.id} "
+                    f"({provider_request.provider_id}) isn't quoted again: the user "
+                    "hasn't seen an amount for it."
+                )
+                provider_request.status = ProviderRequestStatus.QUOTE_FAILED
                 continue
             provider.quote(provider_request, shown_to_user=shown_to_user)
 
