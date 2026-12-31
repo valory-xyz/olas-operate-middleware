@@ -27,10 +27,12 @@ from aea.helpers.logging import setup_logger
 logger = setup_logger(name="operate.utils.event_logs")
 
 _MAX_BLOCKS = 100_000
-# Smallest range worth going on with: a longer history would take days.
+# With a smaller range, searching a whole chain takes too many requests.
 _MIN_BLOCKS = 500
 _SUCCESSES_TO_GROW = 5
 _ATTEMPTS = 5
+_MAX_UNREADABLE_IN_A_ROW = 5
+_REQUESTS_PER_PROGRESS_LOG = 100
 _WAIT_SECONDS = 1
 
 
@@ -42,12 +44,19 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     last_block: int,
     skip_unreadable: bool = False,
 ) -> t.Iterator[t.Any]:
-    """Logs of `contract`, newest first; `skip_unreadable` leaves out a few unreadable blocks."""
+    """Logs of `contract`, newest first.
+
+    `skip_unreadable` leaves out any number of unreadable blocks, unless five come
+    in a row.
+    """
     min_size = 1 if skip_unreadable else _MIN_BLOCKS
     end, size = last_block, _MAX_BLOCKS
-    successes = attempts = skipped = 0
+    successes = attempts = skipped = requests = 0
     while end >= first_block:
         start = max(first_block, end - size + 1)
+        requests += 1
+        if requests % _REQUESTS_PER_PROGRESS_LOG == 0:
+            logger.info(f"Searching {contract} logs: {start}, down to {first_block}")
         try:
             logs = eth.get_logs(
                 {
@@ -69,8 +78,10 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
                 time.sleep(_WAIT_SECONDS)
                 continue
             skipped += 1
-            if not skip_unreadable or skipped == _ATTEMPTS:
-                raise
+            if not skip_unreadable or skipped == _MAX_UNREADABLE_IN_A_ROW:
+                raise RuntimeError(
+                    f"Search of {contract} logs stopped at blocks {start}-{end}: {e}"
+                ) from e
             logger.warning(
                 f"Left out {contract} logs in {start}-{end}: {type(e).__name__}"
             )

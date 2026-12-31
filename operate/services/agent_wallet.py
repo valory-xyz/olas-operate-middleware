@@ -21,6 +21,7 @@
 
 import typing as t
 
+from aea.helpers.logging import setup_logger
 from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.service import DEFAULT_FALLBACK_HANDLER
 from web3 import Web3
@@ -33,6 +34,8 @@ from operate.utils import same_address
 from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import check_owners, get_owners
 from operate.utils.safe_address import agent_wallet_salt, expected_agent_wallet
+
+logger = setup_logger(name="operate.services.agent_wallet")
 
 MAX_WALLET_INDEXES = 10
 
@@ -133,6 +136,12 @@ def _deployments(
     ledger_api: LedgerApi, chain: Chain, service_id: int, wallet: str
 ) -> t.Iterator[t.Any]:
     """Hashes of the transactions that deployed the service with `wallet`, newest first."""
+    first_block = SERVICE_REGISTRY_START_BLOCKS[chain]
+    last_block = ledger_api.api.eth.block_number
+    logger.info(
+        f"Searching the creation of {wallet} for service {service_id} on "
+        f"{chain.value} in blocks {first_block}-{last_block}."
+    )
     logs = event_logs(
         eth=ledger_api.api.eth,
         contract=CONTRACTS[chain]["service_registry"],
@@ -141,8 +150,8 @@ def _deployments(
             f"0x{service_id:064x}",
             f"0x{wallet[2:].lower():0>64}",
         ],
-        first_block=SERVICE_REGISTRY_START_BLOCKS.get(chain, 0),
-        last_block=ledger_api.api.eth.block_number,
+        first_block=first_block,
+        last_block=last_block,
     )
     for log in logs:
         yield log["transactionHash"]

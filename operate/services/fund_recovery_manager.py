@@ -204,27 +204,23 @@ def _enumerate_services_minted_to_owned_safes(
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
     """
+    mints: t.Set[t.Tuple[str, int]] = set()
     try:
         w3 = ledger_api.api
-        logs = event_logs(
+        for log in event_logs(
             eth=w3.eth,
             contract=Web3.to_checksum_address(service_registry_address),
             topics=[TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
             first_block=SERVICE_REGISTRY_START_BLOCKS[chain],
             last_block=w3.eth.block_number,
             skip_unreadable=True,
-        )
-        mints = {
-            (
-                Web3.to_checksum_address(bytes(log["topics"][2])[-20:]),
-                int.from_bytes(log["topics"][3], "big"),
-            )
-            for log in logs
-            if len(log["topics"]) >= 4
-        }
+        ):
+            if len(log["topics"]) >= 4:
+                recipient = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
+                mints.add((recipient, int.from_bytes(log["topics"][3], "big")))
     except Exception as exc:  # pylint: disable=broad-except
-        logger.warning(f"Service enumeration failed on {chain.value}: {exc}")
-        return []
+        # Those already read are still used.
+        logger.warning(f"Service enumeration is incomplete on {chain.value}: {exc}")
 
     owned_by_eoa: t.Dict[str, bool] = {}
     service_ids: t.List[int] = []

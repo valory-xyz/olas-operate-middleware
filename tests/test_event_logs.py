@@ -93,12 +93,12 @@ def test_few_requests_fail_with_a_limited_range() -> None:
 @pytest.mark.parametrize(
     ("max_range", "skip_unreadable"), [(0, False), (10, False), (0, True)]
 )
-def test_search_that_cannot_be_finished_raises_the_error_of_the_rpc(
+def test_search_that_cannot_be_finished_reports_the_error_of_the_rpc(
     max_range: int, skip_unreadable: bool
 ) -> None:
     """An RPC that gives no logs, or only of a few blocks, isn't asked forever."""
     rpc = _FakeRpc([3], max_range=max_range)
-    with pytest.raises(ValueError, match="range too large"):
+    with pytest.raises(RuntimeError, match="stopped at blocks .*range too large"):
         _search(rpc, skip_unreadable=skip_unreadable)
     assert len(rpc.requests) < 50
 
@@ -108,7 +108,7 @@ def test_unreadable_block_is_left_out_if_asked_for() -> None:
     rpc = _FakeRpc([1, 500, 900])
     rpc.unreadable = {500}
 
-    with pytest.raises(ValueError, match="no such block"):
+    with pytest.raises(RuntimeError, match="no such block"):
         _search(rpc, 1000)
     assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
 
@@ -121,3 +121,30 @@ def test_each_unreadable_block_gets_its_own_attempts() -> None:
     assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
     for block in rpc.unreadable:
         assert rpc.requests.count((block, block)) >= 5
+
+
+@pytest.mark.parametrize(("in_a_row", "found"), [(4, [900, 1]), (5, None)])
+def test_search_stops_at_the_fifth_unreadable_block_in_a_row(
+    in_a_row: int, found: t.Optional[t.List[int]]
+) -> None:
+    """An RPC without old blocks isn't asked for each of them."""
+    rpc = _FakeRpc([1, 900])
+    rpc.unreadable = set(range(500, 500 + in_a_row))
+
+    if found is None:
+        with pytest.raises(RuntimeError, match="stopped at blocks 500-500"):
+            _search(rpc, 1000, skip_unreadable=True)
+    else:
+        assert _search(rpc, 1000, skip_unreadable=True) == found
+
+
+def test_long_search_logs_its_progress() -> None:
+    """A search of many requests says how far it is."""
+    with patch("operate.utils.event_logs.logger") as logger:
+        _search(_FakeRpc([]), 1_000_000)
+        logger.info.assert_not_called()
+
+        rpc = _FakeRpc([], max_range=10_000)
+        _search(rpc)
+
+    assert logger.info.call_count == len(rpc.requests) // 100 > 5

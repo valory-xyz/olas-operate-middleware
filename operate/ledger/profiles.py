@@ -392,6 +392,9 @@ SERVICE_MANAGERS: t.Dict[Chain, str] = {
 
 #: Pinned because some default RPCs aren't archive nodes, so `eth_getCode` can't find them.
 SERVICE_REGISTRY_START_BLOCKS: t.Dict[Chain, int] = {
+    Chain.ARBITRUM_ONE: 174_008_819,
+    Chain.CELO: 24_205_712,
+    Chain.ETHEREUM: 15_178_299,
     Chain.GNOSIS: 27_871_084,
     Chain.POLYGON: 41_783_952,
     Chain.BASE: 10_827_380,

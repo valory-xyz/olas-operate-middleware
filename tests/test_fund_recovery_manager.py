@@ -285,6 +285,38 @@ class TestEnumerateServicesMintedToOwnedSafes:
             )
         assert result == [7]
 
+    def test_mints_read_before_the_search_stops_are_kept(self) -> None:
+        """An RPC without old blocks still gives the newer mints, and that is logged."""
+        ledger = self._ledger([])
+        ledger.api.eth.block_number += 100_000
+        head = ledger.api.eth.block_number
+        oldest = head - 1_000
+
+        def _get_logs(request: t.Dict[str, t.Any]) -> t.List[dict]:
+            start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+            if start < oldest:
+                raise ConnectionError("pruned")
+            return [_mint_log(self._OWNED_SAFE, 7)] if start <= head - 5 <= end else []
+
+        ledger.api.eth.get_logs.side_effect = _get_logs
+        with (
+            patch("operate.utils.event_logs.time.sleep"),
+            patch(f"{_MODULE}.get_owners", side_effect=self._owners),
+            patch(f"{_MODULE}.logger") as mock_logger,
+        ):
+            result = _enumerate_services_minted_to_owned_safes(
+                ledger_api=ledger,
+                chain=Chain.POLYGON,
+                service_registry_address=_SERVICE_REGISTRY,
+                eoa_address=_TEST_EOA_ADDRESS,
+            )
+
+        assert result == [7]
+        message = mock_logger.warning.call_args.args[0]
+        last_tried = oldest - 5
+        assert "incomplete on polygon" in message
+        assert f"stopped at blocks {last_tried}-{last_tried}" in message
+
     def test_sweeps_mints_from_pinned_registry_deployment_block(self) -> None:
         """The sweep filters on mints and starts at the pinned deployment block."""
         ledger = self._ledger([])
@@ -296,6 +328,8 @@ class TestEnumerateServicesMintedToOwnedSafes:
         )
         params = ledger.api.eth.get_logs.call_args.args[0]
         assert params["fromBlock"] == hex(41_783_952)
+        assert params["toBlock"] == hex(ledger.api.eth.block_number)
+        assert params["address"] == Web3.to_checksum_address(_SERVICE_REGISTRY)
         assert params["topics"] == [
             Web3.keccak(text="Transfer(address,address,uint256)").to_0x_hex(),
             "0x" + "0" * 64,

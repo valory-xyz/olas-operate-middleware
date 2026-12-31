@@ -25,7 +25,11 @@ import pytest
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
-from operate.ledger.profiles import CONTRACTS, SERVICE_REGISTRY_START_BLOCKS
+from operate.ledger.profiles import (
+    CONTRACTS,
+    SERVICE_MANAGERS,
+    SERVICE_REGISTRY_START_BLOCKS,
+)
 from operate.operate_types import Chain
 from operate.services import agent_wallet
 from operate.services.agent_wallet import (
@@ -281,5 +285,17 @@ def test_creation_search_ends_at_the_first_block_of_the_registry() -> None:
 def test_creation_search_reports_an_rpc_that_gives_no_logs() -> None:
     """An RPC that refuses even one block fails the check with its own error."""
     with patch("operate.utils.event_logs.time.sleep"):
-        with pytest.raises(ValueError, match="range too large"):
+        with pytest.raises(RuntimeError, match="range too large"):
             _check(_FakeLogs({}, max_range=0))
+
+
+def test_creation_search_covers_every_chain_and_is_logged() -> None:
+    """No chain is searched from its first block, and the log names what is searched."""
+    assert set(SERVICE_REGISTRY_START_BLOCKS) == set(SERVICE_MANAGERS)
+
+    with patch.object(agent_wallet, "logger") as logger:
+        _check(_FakeLogs({200_000: _deployment(_OLD_NUMBER)}), first_block=1_000)
+
+    message = logger.info.call_args.args[0]
+    for part in (_OLD_WALLET, str(_SERVICE_ID), _CHAIN.value, "1000-250000"):
+        assert part in message
