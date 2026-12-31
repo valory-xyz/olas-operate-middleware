@@ -265,7 +265,7 @@ def create_safe(
     with wrap_gas_spike_as_insufficient_funds(
         chain.value, "create Safe", ledger_api=ledger_api, signer_address=crypto.address
     ):
-        tx_settler = (
+        tx_settler = settled(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -278,8 +278,6 @@ def create_safe(
                 ),  # TODO: remove after safe creation failure is recoverable
                 tx_builder=_build,
             )
-            .transact()
-            .settle()
         )
     (event,) = tx_settler.get_events(
         contract=registry_contracts.gnosis_safe_proxy_factory.get_instance(

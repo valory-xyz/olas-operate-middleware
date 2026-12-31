@@ -2446,7 +2446,7 @@ class TestTransferFromEoaDrainModeRetry:
         }
 
         with (
-            patch.object(wallet, "get_balance", return_value=1_000_000),
+            patch.object(wallet, "get_balance", return_value=10**18 + 1),
             patch(
                 "operate.wallet.master.estimate_transfer_tx_fee", return_value=100_000
             ),
@@ -2455,15 +2455,13 @@ class TestTransferFromEoaDrainModeRetry:
         ):
             with pytest.raises(InsufficientFundsException):
                 wallet._transfer_from_eoa(  # pylint: disable=protected-access
-                    SAFE_ADDR, 1_000_000, Chain.GNOSIS
+                    SAFE_ADDR, 10**18 + 1, Chain.GNOSIS
                 )
 
-        assert len(amounts_seen) == 3
-        # With balance=1_000_000, fee=100_000:
-        # attempt 1: 1_000_000 - 100_000*1.10 = 890_000
-        # attempt 2: 1_000_000 - 100_000*1.50 = 850_000
-        # attempt 3: 1_000_000 - 100_000*1.90 = 810_000
-        assert amounts_seen[0] > amounts_seen[1] > amounts_seen[2]
+        # The fee of 100_000 times 1.1, 1.5 and 1.9 is kept, to the last unit.
+        assert amounts_seen == [
+            10**18 + 1 - kept for kept in (110_000, 150_000, 190_000)
+        ]
 
     def test_drain_tx_estimates_gas_against_value_zero_copy(
         self, tmp_path: Path

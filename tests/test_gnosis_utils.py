@@ -466,6 +466,19 @@ class TestCreateSafe:
         assert safe_address == "0xNewSafe"
         assert tx_hash == "0xtxhash"
 
+    def test_a_reverted_creation_raises(self) -> None:
+        """The error names the transaction."""
+        with (
+            patch(
+                "operate.utils.gnosis.TxSettler",
+                _calling_txsettler_cls(tx_receipt={"status": 0}),
+            ),
+            patch("operate.utils.gnosis.Chain.from_id"),
+            patch("operate.utils.gnosis.registry_contracts"),
+            pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"),
+        ):
+            create_safe(MagicMock(), MagicMock(), salt_nonce=1)
+
 
 class TestCreateSafeGasSpike:
     """Tests that create_safe translates gas-spike errors into InsufficientFundsException."""
