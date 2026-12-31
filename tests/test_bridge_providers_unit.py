@@ -172,7 +172,7 @@ class _ConcreteProvider(Provider):
     def _quote(self, provider_request: ProviderRequest) -> None:
         """Stub quote."""
 
-    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the saved quote."""
         return None
 
@@ -295,10 +295,10 @@ class TestProviderBase:
             Provider._quote(provider, req)  # pylint: disable=protected-access
 
     def test_abstract_saved_amount_raises_not_implemented(self) -> None:
-        """Provider._saved_amount() abstract body raises NotImplementedError."""
+        """Provider.saved_amount() abstract body raises NotImplementedError."""
         provider = _ConcreteProvider()
         with pytest.raises(NotImplementedError):
-            Provider._saved_amount(provider, _make_request())
+            Provider.saved_amount(provider, _make_request())
 
     def test_abstract_get_txs_raises_not_implemented(self) -> None:
         """Provider._get_txs() abstract body raises NotImplementedError (line 242)."""

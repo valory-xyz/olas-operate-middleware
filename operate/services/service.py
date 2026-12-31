@@ -1839,29 +1839,29 @@ class Service(LocalResource):
     def get_balances(
         self,
         unify_wrapped_native_tokens: bool = True,
-        chain: t.Optional[Chain] = None,
+        only_chain: t.Optional[Chain] = None,
     ) -> ChainAmounts:
         """Get balances of the agent addresses and service safe.
 
         :param unify_wrapped_native_tokens: Whether to consider wrapped native tokens as native tokens.
-        :param chain: The only chain to read, instead of all of them.
+        :param only_chain: The only chain to read, instead of all of them.
         """
         initial_funding_amounts = self.get_initial_funding_amounts()
-        if chain is not None:
+        if only_chain is not None:
             initial_funding_amounts = ChainAmounts(
-                {chain.value: initial_funding_amounts[chain.value]}
+                {only_chain.value: initial_funding_amounts[only_chain.value]}
             )
 
         # Create ledger APIs using service's custom RPCs from chain_configs
         ledger_apis = {}
         for chain_str in initial_funding_amounts.keys():
-            chain_ = Chain.from_string(chain_str)
+            chain = Chain.from_string(chain_str)
             if chain_str in self.chain_configs:
                 rpc = self.chain_configs[chain_str].ledger_config.rpc
-                ledger_apis[chain_str] = make_chain_ledger_api(chain_, rpc=rpc)
+                ledger_apis[chain_str] = make_chain_ledger_api(chain, rpc=rpc)
             else:
                 # Fallback to default if chain_config doesn't exist (shouldn't happen)
-                ledger_apis[chain_str] = get_default_ledger_api(chain_)
+                ledger_apis[chain_str] = get_default_ledger_api(chain)
 
         absolute_balances = ChainAmounts(
             {
@@ -1882,14 +1882,14 @@ class Service(LocalResource):
         )
         if unify_wrapped_native_tokens:
             for chain_str, addresses in absolute_balances.items():
-                chain_ = Chain.from_string(chain_str)
-                wrapped_asset = WRAPPED_NATIVE_ASSET[chain_]
+                chain = Chain.from_string(chain_str)
+                wrapped_asset = WRAPPED_NATIVE_ASSET[chain]
                 for address, assets in addresses.items():
                     if ZERO_ADDRESS in assets or wrapped_asset in assets:
                         if ZERO_ADDRESS not in assets:
                             assets[ZERO_ADDRESS] = 0
 
-                    if is_native_erc20_face(chain_, wrapped_asset):
+                    if is_native_erc20_face(chain, wrapped_asset):
                         if wrapped_asset in assets:
                             assets[ZERO_ADDRESS] = max(
                                 assets[ZERO_ADDRESS], assets.pop(wrapped_asset)

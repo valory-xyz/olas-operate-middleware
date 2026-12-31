@@ -445,7 +445,6 @@ class WalletRecoveryManager:
         root = self.path.parent  # .operate root
         wallets_path = root / WALLETS_DIR
         new_root = self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR
-        new_wallets_path = new_root / WALLETS_DIR
         new_keys_path = new_root / KEYS_DIR
         old_root = self.path / bundle_id / RECOVERY_OLD_OBJECTS_DIR
 
@@ -507,9 +506,7 @@ class WalletRecoveryManager:
             for file in root.glob(f"{USER_JSON}*"):
                 shutil.move(file, old_root / file.name)
 
-            shutil.copytree(
-                new_wallets_path, root / new_wallets_path.name, dirs_exist_ok=True
-            )
+            shutil.copytree(new_wallet_manager.path, wallets_path, dirs_exist_ok=True)
             for file in new_root.glob(f"{USER_JSON}*"):
                 shutil.copy2(file, root / file.name)
             for file in new_keys_path.iterdir():

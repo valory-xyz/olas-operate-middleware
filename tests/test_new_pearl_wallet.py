@@ -261,12 +261,71 @@ def test_retry_adds_a_missing_backup_owner(
     transfer.assert_called_once()
 
 
-def test_saved_wallet_with_unreadable_owners_is_not_funded(
+def test_given_backup_owner_is_added_though_the_other_wallets_share_none(
     chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """Which of several backup owners is meant follows from the given one."""
+    wallet.create_safe(Chain.GNOSIS)
+    wallet.canonical_backup_owner = None
+    wallet.safes[Chain.BASE] = "0x" + "5" * 40
+    wallet.safes[Chain.POLYGON] = "0x" + "6" * 40
+    chain.owners = {
+        EXPECTED: [OWNER],
+        wallet.safes[Chain.BASE]: [OWNER, BACKUP],
+        wallet.safes[Chain.POLYGON]: [OWNER, OTHER],
+    }
+
+    wallet.create_safe_and_transfer_excess(Chain.GNOSIS, BACKUP)
+
+    assert [owner.lower() for owner in chain.owners[EXPECTED]] == [
+        OWNER.lower(),
+        BACKUP,
+    ]
+
+
+def test_existing_wallet_without_a_known_backup_owner_is_accepted(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """The main key alone is fine if no backup owner is linked or given."""
+    wallet.canonical_backup_owner = None
+    chain.owners[EXPECTED] = [OWNER]
+
+    assert wallet.create_safe(Chain.GNOSIS) is None
+
+    assert _saved(wallet).safes == {Chain.GNOSIS: EXPECTED}
+    assert chain.owners[EXPECTED] == [OWNER]
+
+
+def test_existing_wallet_with_an_unknown_second_owner_is_refused(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """Without a linked or given backup owner, any second owner is unexpected."""
+    wallet.canonical_backup_owner = None
+    chain.owners[EXPECTED] = [OWNER, OTHER]
+
+    with pytest.raises(RuntimeError, match="unexpected owners"):
+        wallet.create_safe(Chain.GNOSIS)
+
+    _assert_nothing_saved(wallet)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ConnectionError("rpc down"), "rpc down"),
+        (None, f"Read no owners for Safe {EXPECTED}"),
+    ],
+)
+def test_saved_wallet_with_unreadable_owners_is_not_funded(
+    chain: FakeChain,
+    wallet: EthereumMasterWallet,
+    error: t.Optional[Exception],
+    reason: str,
 ) -> None:
     """Without its owners, Pearl can't tell whether the backup owner is there."""
     wallet.create_safe(Chain.GNOSIS)
-    chain.read_error = ConnectionError("rpc down")
+    chain.read_error = error
+    chain.owners[EXPECTED] = []
 
     with (
         patch.object(wallet, "transfer") as transfer,
@@ -277,7 +336,7 @@ def test_saved_wallet_with_unreadable_owners_is_not_funded(
     assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
     transfer.assert_not_called()
     assert "Safe on gnosis" in logger.error.call_args.args[0]
-    assert "rpc down" in logger.error.call_args.args[0]
+    assert reason in logger.error.call_args.args[0]
 
 
 def test_saved_wallet_refuses_a_backup_owner_that_is_not_linked(
@@ -304,10 +363,13 @@ def test_saved_wallet_without_a_shared_backup_owner_is_left_as_it_is(
     wallet.safes[Chain.BASE] = other_safe
     wallet.canonical_backup_owner = None
 
-    result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+    with patch(f"{MODULE}.logger") as logger:
+        result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
 
     assert result["status"] != CreateSafeStatus.SAFE_CREATION_FAILED
     assert chain.owners[EXPECTED] == [OWNER]
+    message = logger.warning.call_args.args[0]
+    assert f"{EXPECTED} on gnosis stays without a backup owner" in message
 
 
 def test_unreadable_other_wallet_is_not_a_failed_creation(

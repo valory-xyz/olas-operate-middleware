@@ -21,7 +21,7 @@
 import json
 import logging
 import typing as t
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
@@ -718,10 +718,16 @@ class TestGetMechConfigs:
         ids=["unknown-mech", "unknown-marketplace", "none-named"],
     )
     def test_custom_contract_unknown_mech_uses_default(
-        self, tmp_path: Path, agent_mech: t.Any, marketplace: t.Any
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        agent_mech: t.Any,
+        marketplace: t.Any,
     ) -> None:
         """A mech or marketplace Pearl doesn't know is replaced by the default mech."""
         result = self._custom_contract_mech(tmp_path, agent_mech, marketplace)
+        if isinstance(agent_mech, Exception):
+            assert "contract 0x5a4e000000000000000000000000000000000004" in caplog.text
 
         assert not result.use_mech_marketplace
         assert result.mech_marketplace_address == ZERO_ADDRESS
@@ -3201,9 +3207,34 @@ class TestDrain:
             withdrawal_address="0xWithdrawal",
             chain=Chain.GNOSIS,
         )
-        chain_data = mock_service.chain_configs[_CHAIN].chain_data
-        assert chain_data.initial_funding_due is None
-        mock_service.store.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        "failing", [None, "drain_service_safe", "drain_agents_eoas"]
+    )
+    def test_withdrawal_clears_what_is_due_on_its_chain(
+        self, tmp_path: Path, failing: t.Optional[str]
+    ) -> None:
+        """Only after everything was withdrawn, and only on the chain it was withdrawn from."""
+        manager = _make_manager(tmp_path)
+        service = _make_mock_service()
+        service.chain_configs = {_CHAIN: MagicMock(), "base": MagicMock()}
+        for config in service.chain_configs.values():
+            config.chain_data.initial_funding_due = _DUE
+        if failing is not None:
+            getattr(manager.funding_manager, failing).side_effect = RuntimeError("no")
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            pytest.raises(RuntimeError) if failing else nullcontext(),
+        ):
+            manager.drain("sc-1", _CHAIN, "0xWithdrawal")
+
+        due = {
+            chain: config.chain_data.initial_funding_due
+            for chain, config in service.chain_configs.items()
+        }
+        assert due == {_CHAIN: _DUE if failing else None, "base": _DUE}
+        assert service.store.called is (failing is None)
 
     def test_drain_acquires_withdrawal_lock(self, tmp_path: Path) -> None:
         """drain() holds the per-(service, chain) withdrawal lock while draining.

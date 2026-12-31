@@ -1368,6 +1368,8 @@ class EthereumMasterWallet(
     def _lacks_backup_owner(self, chain: Chain, ledger_api: LedgerApi) -> bool:
         """Whether the Master EOA is the only owner of the Safe on `chain`."""
         owners = self._owners_on(chain, ledger_api)
+        if not owners:  # get_owners returns [] when the read finds none
+            raise RuntimeError(f"Read no owners for Safe {self.safes[chain]}.")
         return len(owners) == 1 and same_address(owners[0], self.address)
 
     def _missing_backup_owner(
@@ -1375,14 +1377,21 @@ class EthereumMasterWallet(
     ) -> t.Optional[str]:
         """The backup owner that the saved Safe on `chain` still has to get, if any."""
         known = backup_owner or self.canonical_backup_owner
-        has_other_safes = len(self.safes) > 1
-        if not (known or has_other_safes) or not self._lacks_backup_owner(
-            chain, ledger_api
-        ):
+        if not known and len(self.safes) == 1:  # no other Safe can show one
             return None
-        return known or _shared_backup_owner(
+        if not self._lacks_backup_owner(chain, ledger_api):
+            return None
+        if known:
+            return known
+        shared = _shared_backup_owner(
             Web3.to_checksum_address(self.address), self._safe_owners(without=chain)
         )
+        if shared is None:
+            logger.warning(
+                f"Safe {self.safes[chain]} on {chain.value} stays without a backup "
+                "owner: none is linked, and the other Safes don't share one."
+            )
+        return shared
 
     def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals,too-many-statements
         self,
@@ -1704,7 +1713,7 @@ class EthereumMasterWallet(
         return checksummed
 
     def _safe_owners(self, without: t.Optional[Chain] = None) -> t.List[t.List[str]]:
-        """Checksummed owners of each existing Safe; raise if any cannot be read."""
+        """Checksummed owners of each Safe but the one on `without`; raise if any cannot be read."""
         safe_owners = []
         for chain, safe in (self.safes or {}).items():
             if chain == without:

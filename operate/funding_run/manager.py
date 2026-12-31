@@ -904,6 +904,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             - int(run.usdc_gas_cap or 0)
             - self._kept_amount(run)
         )
+        if run.source_token == NATIVE:
+            left -= self._native_gas(run)
         return BigInt(left if shown is None else min(left, shown))
 
     def _replace_requests(
@@ -1385,6 +1387,11 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 self.logger.info(
                     f"[FUNDING RUN] {run.id} deposit received; processing."
                 )
+            elif run.status == FundingRunStatus.AWAITING_DEPOSIT:
+                self.logger.info(
+                    f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
+                    f"{self._raw_required(run)}, above the {run.received_amount} received."
+                )
         self._store(run)
 
     @staticmethod
@@ -1610,10 +1617,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         )
         if token == NATIVE:
             # Leaves the quoted gas once more, in case gas costs more at send time.
-            surplus -= sum(
-                self._source_amount(r, NATIVE) - self._leg_input(r, NATIVE)
-                for r in run.source_requests
-            )
+            surplus -= self._native_gas(run)
         if surplus <= 0:
             return
         params = copy.deepcopy(leg.params)
@@ -1644,20 +1648,33 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         """Source-token amount that the current source requests and what is kept need."""
         return (
             int(run.usdc_gas_cap or 0)
-            + self._kept_amount(run)
+            + self._kept_amount(run, with_swap_buffer=True)
             + sum(self._source_amount(r, run.source_token) for r in run.source_requests)
         )
 
-    def _kept_amount(self, run: FundingRun) -> int:
+    def _kept_amount(self, run: FundingRun, with_swap_buffer: bool = False) -> int:
         """Source-token amount a same-chain run needs as it is, for its targets and swaps."""
         if run.source_chain != run.destination_chain:
             return 0
-        token = run.source_token
-        return int(run.net_targets.get(token, 0)) + sum(
-            self._source_amount(r, token)
-            for r in run.swap_requests
-            if r.params["from"]["token"] == token
-        )
+        kept = int(run.net_targets.get(run.source_token, 0))
+        for request in run.swap_requests:
+            if request.params["from"]["token"] != run.source_token:
+                continue
+            # Not requirements(): its RPC calls can turn a good quote into a failed one.
+            provider = self.bridge_manager.provider_for(request)
+            amount = int(provider.saved_amount(request) or 0)
+            if with_swap_buffer:
+                amount = max(amount, int(provider.shown_limit(request) or 0))
+            kept += amount
+        return kept
+
+    def _native_gas(self, run: FundingRun) -> int:
+        """Gas that the source requests of a native run pay on top of their input."""
+        gas = 0
+        for request in run.source_requests:
+            saved = self.bridge_manager.provider_for(request).saved_amount(request)
+            gas += max(0, self._source_amount(request, NATIVE) - int(saved or 0))
+        return gas
 
     def _leg_input(self, request: ProviderRequest, token: str) -> int:
         """Source-token amount a request spends, without the gas it pays."""

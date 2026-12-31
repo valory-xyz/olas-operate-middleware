@@ -144,6 +144,7 @@ def _deployments(
     )
     logs = event_logs(
         eth=ledger_api.api.eth,
+        chain=chain,
         contract=CONTRACTS[chain]["service_registry"],
         topics=[
             _WALLET_CREATED_TOPIC,

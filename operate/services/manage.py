@@ -564,8 +564,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             return marketplace_mech(marketplace)
         except (*_NO_SUCH_FUNCTION, KeyError) as e:
             self.logger.warning(
-                f"No known mech for the staking contract on {chain} "
-                f"({marketplace=}), using the default one: {type(e).__name__}"
+                f"No known mech for the staking contract {staking_contract} on {chain} "
+                f"({activity_checker=}, {marketplace=}), using the default one: "
+                f"{type(e).__name__}"
             )
             return DIRECT_MECH
 

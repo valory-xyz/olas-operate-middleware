@@ -24,6 +24,8 @@ import typing as t
 
 from aea.helpers.logging import setup_logger
 
+from operate.operate_types import Chain
+
 logger = setup_logger(name="operate.utils.event_logs")
 
 _MAX_BLOCKS = 100_000
@@ -38,6 +40,7 @@ _WAIT_SECONDS = 1
 
 def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     eth: t.Any,
+    chain: Chain,
     contract: str,
     topics: t.Sequence[t.Optional[str]],
     first_block: int,
@@ -45,6 +48,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     skip_unreadable: bool = False,
 ) -> t.Iterator[t.Any]:
     """Logs of `contract`, newest first; `skip_unreadable` leaves out unreadable blocks unless too many come in a row."""
+    searched = f"{contract} logs on {chain.value}"
     min_size = 1 if skip_unreadable else _MIN_BLOCKS
     end, size = last_block, _MAX_BLOCKS
     successes = attempts = skipped = requests = 0
@@ -52,7 +56,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
         start = max(first_block, end - size + 1)
         requests += 1
         if requests % _REQUESTS_PER_PROGRESS_LOG == 0:
-            logger.info(f"Searching {contract} logs: {start}, down to {first_block}")
+            logger.info(f"Searching {searched}: {start}, down to {first_block}")
         try:
             logs = eth.get_logs(
                 {
@@ -64,7 +68,7 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
             )
         except Exception as e:  # pylint: disable=broad-except
             # RPCs word their range limits differently, so any failure halves the range.
-            logger.debug(f"No logs of {contract} in {start}-{end}: {type(e).__name__}")
+            logger.debug(f"No {searched} in {start}-{end}: {type(e).__name__}")
             successes = 0
             if size > min_size:
                 size = max(min_size, size // 2)
@@ -76,11 +80,9 @@ def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
             skipped += 1
             if not skip_unreadable or skipped == _MAX_UNREADABLE_IN_A_ROW:
                 raise RuntimeError(
-                    f"Search of {contract} logs stopped at blocks {start}-{end}: {e}"
+                    f"Search of {searched} stopped at blocks {start}-{end}: {e}"
                 ) from e
-            logger.warning(
-                f"Left out {contract} logs in {start}-{end}: {type(e).__name__}"
-            )
+            logger.warning(f"Left out {searched} in {start}-{end}: {type(e).__name__}")
             logs = []
         else:
             successes += 1

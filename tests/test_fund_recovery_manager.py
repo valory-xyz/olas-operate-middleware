@@ -299,6 +299,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             return [_mint_log(self._OWNED_SAFE, 7)] if start <= head - 5 <= end else []
 
         ledger.api.eth.get_logs.side_effect = _get_logs
+        errors: t.List[str] = []
         with (
             patch("operate.utils.event_logs.time.sleep"),
             patch(f"{_MODULE}.get_owners", side_effect=self._owners),
@@ -309,9 +310,11 @@ class TestEnumerateServicesMintedToOwnedSafes:
                 chain=Chain.POLYGON,
                 service_registry_address=_SERVICE_REGISTRY,
                 eoa_address=_TEST_EOA_ADDRESS,
+                errors=errors,
             )
 
         assert result == [7]
+        assert errors == ["chain=137 service search incomplete"]
         message = mock_logger.warning.call_args.args[0]
         last_tried = oldest - 5
         assert "incomplete on polygon" in message
@@ -1505,6 +1508,26 @@ class TestFundRecoveryManagerExecute:
         assert result.success is True
         assert result.errors == []
         assert result.partial_failure is False
+
+    def test_execute_reports_an_incomplete_service_search(self) -> None:
+        """Without the subgraph and old logs, a Safe may be missing, so it is no full success."""
+        manager = _make_manager()
+        _, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
+        down = ConnectionError("down")
+        with (
+            patch(f"{_MODULE}.KeysManager"),
+            patch(f"{_MODULE}.MasterWalletManager", return_value=mock_wm_instance),
+            patch(f"{_MODULE}.FundingManager"),
+            patch(f"{_MODULE}.ServiceManager", return_value=mock_sm_instance),
+            patch(f"{_MODULE}.StakingManager"),
+            patch(f"{_MODULE}.RECOVERY_CHAINS", [Chain.GNOSIS]),
+            patch(f"{_MODULE}._fetch_services_from_subgraph", side_effect=down),
+            patch(f"{_MODULE}.event_logs", side_effect=RuntimeError("stopped")),
+        ):
+            result = manager.execute(_TEST_MNEMONIC, _DEST_ADDR)
+
+        assert result.success is False
+        assert result.errors == ["chain=100 service search incomplete"]
 
 
 # ---------------------------------------------------------------------------

@@ -160,13 +160,12 @@ def _relay_mismatches(w3: Web3, chain: Chain) -> t.List[str]:
         Web3.to_checksum_address(address)
         for address in relay.spenders - {relay.depository}
     }
-    routers = {
-        Web3.to_checksum_address(address)
-        for address in relay.swap_contracts - relay.spenders
+    swap_contracts = {
+        Web3.to_checksum_address(address) for address in relay.swap_contracts
     }
     mismatches = [
         f"{address} has no code"
-        for address in {depository, *proxies, *routers}
+        for address in {depository, *proxies, *swap_contracts}
         if not w3.eth.get_code(address)
     ]
     stated = _read(w3, [depository], {"allocator": "address"})

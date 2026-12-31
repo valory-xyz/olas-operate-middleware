@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from operate.operate_types import Chain
 from operate.utils.event_logs import event_logs
 
 _HEAD = 9_000_000
@@ -53,7 +54,9 @@ class _FakeRpc:
 
 
 def _search(rpc: _FakeRpc, last_block: int = _HEAD, **kwargs: t.Any) -> t.List[int]:
-    return list(event_logs(rpc, "0xRegistry", [None], 0, last_block, **kwargs))
+    return list(
+        event_logs(rpc, Chain.POLYGON, "0xRegistry", [None], 0, last_block, **kwargs)
+    )
 
 
 @pytest.fixture(name="sleep", autouse=True)
@@ -98,7 +101,9 @@ def test_search_that_cannot_be_finished_reports_the_error_of_the_rpc(
 ) -> None:
     """An RPC that gives no logs, or only of a few blocks, isn't asked forever."""
     rpc = _FakeRpc([3], max_range=max_range)
-    with pytest.raises(RuntimeError, match="stopped at blocks .*range too large"):
+    with pytest.raises(
+        RuntimeError, match="on polygon stopped at blocks .*range too large"
+    ):
         _search(rpc, skip_unreadable=skip_unreadable)
     assert len(rpc.requests) < 50
 
@@ -148,3 +153,7 @@ def test_long_search_logs_its_progress() -> None:
         _search(rpc)
 
     assert logger.info.call_count == len(rpc.requests) // 100 > 5
+    start, _ = rpc.requests[99]
+    logger.info.assert_any_call(
+        f"Searching 0xRegistry logs on polygon: {start}, down to 0"
+    )

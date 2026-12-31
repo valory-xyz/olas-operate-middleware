@@ -196,6 +196,7 @@ def _enumerate_services_minted_to_owned_safes(
     chain: Chain,
     service_registry_address: str,
     eoa_address: str,
+    errors: t.Optional[t.List[str]] = None,
 ) -> t.List[int]:
     """
     Enumerate IDs of services minted to a Safe owned by *eoa_address*.
@@ -203,12 +204,14 @@ def _enumerate_services_minted_to_owned_safes(
     Pearl mints the service NFT to the Master Safe and moves it to the staking
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
+    A sweep that stops early keeps what it found and adds an entry to *errors*.
     """
     mints: t.Set[t.Tuple[str, int]] = set()
     try:
         w3 = ledger_api.api
         for log in event_logs(
             eth=w3.eth,
+            chain=chain,
             contract=Web3.to_checksum_address(service_registry_address),
             topics=[TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
             first_block=SERVICE_REGISTRY_START_BLOCKS[chain],
@@ -219,8 +222,9 @@ def _enumerate_services_minted_to_owned_safes(
                 recipient = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
                 mints.add((recipient, int.from_bytes(log["topics"][3], "big")))
     except Exception as exc:  # pylint: disable=broad-except
-        # Those already read are still used.
         logger.warning(f"Service enumeration is incomplete on {chain.value}: {exc}")
+        if errors is not None:
+            errors.append(f"chain={chain.id} service search incomplete")
 
     owned_by_eoa: t.Dict[str, bool] = {}
     service_ids: t.List[int] = []
@@ -303,6 +307,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     service_registry_address: str,
     eoa_address: str,
     subgraph_url: t.Optional[str],
+    errors: t.Optional[t.List[str]] = None,
 ) -> t.Dict[str, t.List[int]]:
     """Discover MasterSafe addresses for *eoa_address* and the service IDs under each.
 
@@ -313,7 +318,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     (handles both staked and non-staked cases) and
     ``StakingManager.service_info`` (staked branch).
 
-    Only safes where *eoa_address* is a confirmed owner are returned.
+    Only safes where *eoa_address* is a confirmed owner are returned. An
+    incomplete search for services adds an entry to *errors*.
     """
     safe_services: t.Dict[str, t.List[int]] = {}
 
@@ -338,6 +344,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             chain=chain,
             service_registry_address=service_registry_address,
             eoa_address=eoa_address,
+            errors=errors,
         )
 
     # ── 2. MasterSafe resolution per service ID ─────────────────────────────
@@ -843,6 +850,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                 service_registry_address=service_registry_addr,
                                 eoa_address=eoa_address,
                                 subgraph_url=SUBGRAPH_URLS.get(chain),
+                                errors=errors,
                             )
                             if service_registry_addr
                             else {}

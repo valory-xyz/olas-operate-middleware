@@ -482,7 +482,7 @@ class NativeBridgeProvider(Provider):
         )
         provider_request.status = ProviderRequestStatus.QUOTE_DONE
 
-    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the `from` token the saved quote spends: a native bridge is 1:1."""
         return int(provider_request.params["to"]["amount"])
 

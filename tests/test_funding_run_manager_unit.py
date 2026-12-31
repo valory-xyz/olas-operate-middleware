@@ -147,6 +147,11 @@ class FakeProvider:
         """One deposit tx per request, distinct per destination chain and token."""
         return [("deposit-0", _deposit_tx(request))]
 
+    def saved_amount(self, request: ProviderRequest) -> int:
+        """1:1, without gas."""
+        to = request.params["to"]
+        return int(request.params["from"].get("amount", to["amount"]))
+
     def shown_limit(self, request: ProviderRequest) -> t.Optional[BigInt]:
         """The limit saved with the request."""
         return request.max_from_amount
@@ -3131,8 +3136,8 @@ class TestSweep:
     @pytest.mark.parametrize("own_limit", [None, 5], ids=["swept", "lower"])
     @pytest.mark.parametrize(
         ("source_chain", "source_token"),
-        [("base", BASE_USDC), ("polygon", POLYGON_USDC)],
-        ids=["bridge", "same-chain"],
+        [("base", BASE_USDC), ("polygon", POLYGON_USDC), ("base", NATIVE)],
+        ids=["bridge", "same-chain", "native"],
     )
     def test_retry_works_out_the_limit_of_a_run_swept_before_it_was_saved(
         self,
@@ -3150,8 +3155,11 @@ class TestSweep:
         for request in run.source_requests:
             amount = BigInt(request.params["to"]["amount"])
             request.max_from_amount = shown[_output(request.params)] = amount
+        for request in run.swap_requests:  # with its buffer, which the leg didn't get
+            request.max_from_amount = BigInt(request.params["to"]["amount"] + 5)
         run.store()
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
+        env.bridge.fail_execute = True
         env.manager.tick()
         run = env.reload(run)
         leg = _native_leg(run)
@@ -3198,9 +3206,10 @@ class TestSweep:
             leg.params["to"]["amount"] + swept
         )
 
+    @pytest.mark.parametrize("swap_buffer", [0, 5])
     @pytest.mark.parametrize("change", [0, 300])
     def test_sweep_leaves_what_a_same_chain_run_keeps(
-        self, tmp_path: Path, change: int
+        self, tmp_path: Path, change: int, swap_buffer: int
     ) -> None:
         """The requested USDC and the input of the swaps stay, even if the leg costs more."""
         env = Env(tmp_path)
@@ -3213,9 +3222,19 @@ class TestSweep:
         )
         leg = _native_leg(run)
         leg.params["to"]["amount"] += change
+        (swap,) = run.swap_requests
+        swap.max_from_amount = BigInt(40 + swap_buffer)
         run.store()
+        requirements = env.bridge.provider.requirements
 
-        env.manager.tick()
+        def _requirements(request: ProviderRequest) -> t.Dict:
+            assert request.id != swap.id, "an RPC error would fail the swap's quote"
+            return requirements(request)
+
+        with patch.object(
+            env.bridge.provider, "requirements", side_effect=_requirements
+        ):
+            env.manager.tick()
 
         run = env.reload(run)
         left = (
@@ -3223,7 +3242,7 @@ class TestSweep:
             - _native_leg(run).params["from"]["amount"]
             - int(run.usdc_gas_cap or 0)
         )
-        assert left == 500 + 40
+        assert left == 500 + 40 + swap_buffer
 
     def test_swap_of_another_token_is_not_kept(self, tmp_path: Path) -> None:
         """What a swap takes of another token isn't part of the source token's balance."""
@@ -3262,7 +3281,8 @@ class TestSweep:
             env.manager.tick()
             run = env.reload(run)
             assert run.status == FundingRunStatus.AWAITING_DEPOSIT
-        assert not _logged(env, "keeps waiting")
+        raw_now = _required(run) - int(run.buffer_amount or 0)
+        assert _logged(env, f"the last quote is {raw_now}, above the {raw} received.")
 
     @pytest.mark.usefixtures("_buffered")
     @pytest.mark.parametrize("stale", [False, True])

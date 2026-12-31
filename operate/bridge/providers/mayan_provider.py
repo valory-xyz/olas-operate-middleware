@@ -478,7 +478,7 @@ class MayanProvider(Provider):
             f"Mayan rejected route: {body.get('msg') or code} (code={code})"
         )
 
-    def _saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
         """Amount of the `from` token the saved quote spends."""
         quote_data = provider_request.quote_data
         if quote_data is None or not quote_data.provider_data:
