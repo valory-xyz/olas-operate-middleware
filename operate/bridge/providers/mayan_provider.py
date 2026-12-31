@@ -40,12 +40,12 @@ from operate.bridge.providers.provider import (
     ProviderRequestStatus,
     QuoteData,
     require,
-    same_address,
 )
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
 from operate.ledger.profiles import WRAPPED_NATIVE_ASSET, get_asset_decimals
 from operate.operate_types import Chain
+from operate.utils import same_address
 
 MAYAN_QUOTE_API_URL = "https://price-api.mayan.finance/v3/quote"
 MAYAN_EXPLORER_API_URL = "https://explorer-api.mayan.finance/v3/swap/trx"

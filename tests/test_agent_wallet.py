@@ -25,7 +25,7 @@ import pytest
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
-from operate.ledger.profiles import CONTRACTS
+from operate.ledger.profiles import CONTRACTS, SERVICE_REGISTRY_START_BLOCKS
 from operate.operate_types import Chain
 from operate.services import agent_wallet
 from operate.services.agent_wallet import (
@@ -173,9 +173,15 @@ class _FakeLogs:
 
 
 def _check(
-    logs: _FakeLogs, reported: str = _OLD_WALLET, owners: t.Sequence[str] = (_AGENT,)
+    logs: _FakeLogs,
+    reported: str = _OLD_WALLET,
+    owners: t.Sequence[str] = (_AGENT,),
+    first_block: int = 0,
 ) -> None:
-    with patch.object(agent_wallet, "get_owners", return_value=list(owners)):
+    with (
+        patch.object(agent_wallet, "get_owners", return_value=list(owners)),
+        patch.dict(SERVICE_REGISTRY_START_BLOCKS, {_CHAIN: first_block}),
+    ):
         check_unsaved_wallet(
             ledger_api=MagicMock(api=logs),
             chain=_CHAIN,
@@ -252,9 +258,9 @@ def test_unsaved_agent_wallet_owners(owners: t.List[str], accepted: bool) -> Non
         _check(_FakeLogs({}), reported=_wallet_at(0), owners=owners)
 
 
-def test_creation_search_adapts_to_the_block_range_of_the_rpc() -> None:
-    """A refused range is halved, and every block is still covered."""
-    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000, max_range=10_000)
+def test_creation_search_asks_for_the_wallet_of_the_service() -> None:
+    """The search looks at the registry's logs for this service and wallet only."""
+    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)})
     _check(logs)
     request = logs.requests[0]
     assert request["address"] == CONTRACTS[_CHAIN]["service_registry"]
@@ -264,15 +270,16 @@ def test_creation_search_adapts_to_the_block_range_of_the_rpc() -> None:
     ]
 
 
-def test_creation_search_stops_at_its_limit() -> None:
-    """A search that would take too many requests ends in a refusal."""
-    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000_000)
-    with pytest.raises(ReplyRefusedError, match="stopped at block 10000000,"):
-        _check(logs)
-    assert len(logs.requests) == 500
+def test_creation_search_ends_at_the_first_block_of_the_registry() -> None:
+    """Blocks from before the registry aren't searched."""
+    logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000)
+    with pytest.raises(ReplyRefusedError, match="No creation found"):
+        _check(logs, first_block=6)
+    assert [request["fromBlock"] for request in logs.requests] == [hex(6)]
 
 
 def test_creation_search_reports_an_rpc_that_gives_no_logs() -> None:
-    """An RPC that refuses even one block fails the check."""
-    with pytest.raises(ValueError, match="range too large"):
-        _check(_FakeLogs({}, max_range=0))
+    """An RPC that refuses even one block fails the check with its own error."""
+    with patch("operate.utils.event_logs.time.sleep"):
+        with pytest.raises(ValueError, match="range too large"):
+            _check(_FakeLogs({}, max_range=0))

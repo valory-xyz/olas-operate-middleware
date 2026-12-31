@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for operate.utils.event_logs."""
+
+import typing as t
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from operate.utils.event_logs import event_logs
+
+_HEAD = 9_000_000
+
+
+class _FakeRpc:
+    """An RPC with a log in each given block, which limits the block range of a request."""
+
+    def __init__(self, blocks: t.Sequence[int], max_range: int = 100_000) -> None:
+        self.blocks = blocks
+        self.max_range = max_range
+        self.failures: t.List[Exception] = []
+        self.unreadable: t.Set[int] = set()
+        self.requests: t.List[t.Tuple[int, int]] = []
+
+    def get_logs(self, request: t.Dict[str, t.Any]) -> t.List[int]:
+        """Logs in the order of an RPC, oldest first."""
+        start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+        self.requests.append((start, end))
+        if self.failures:
+            raise self.failures.pop()
+        if end - start + 1 > self.max_range:
+            raise ValueError("range too large")
+        if any(start <= block <= end for block in self.unreadable):
+            raise ValueError("no such block")
+        return [block for block in sorted(self.blocks) if start <= block <= end]
+
+
+def _search(rpc: _FakeRpc, last_block: int = _HEAD, **kwargs: t.Any) -> t.List[int]:
+    return list(event_logs(rpc, "0xRegistry", [None], 0, last_block, **kwargs))
+
+
+@pytest.fixture(name="sleep", autouse=True)
+def sleep_() -> t.Iterator[MagicMock]:
+    """The waits between failing requests."""
+    with patch("operate.utils.event_logs.time.sleep") as sleep:
+        yield sleep
+
+
+@pytest.mark.parametrize("max_range", [100_000, 10_000])
+def test_every_block_is_covered_newest_first(max_range: int, sleep: MagicMock) -> None:
+    """Whatever range the RPC allows, all logs are found, and no block range is skipped."""
+    blocks = [0, 5, 6, 4_000_000, _HEAD]
+    assert _search(_FakeRpc(blocks, max_range)) == sorted(blocks, reverse=True)
+    sleep.assert_not_called()
+
+
+def test_range_grows_again_after_an_outage(sleep: MagicMock) -> None:
+    """Failures in a row don't leave the search with a small range."""
+    rpc = _FakeRpc([3])
+    rpc.failures = [ConnectionError("rpc down")] * 12
+
+    assert _search(rpc) == [3]
+
+    assert len(rpc.requests) < 150
+    assert sleep.call_count == 5
+
+
+def test_no_logs_at_all_raises_the_error_of_the_rpc() -> None:
+    """A search that can't be finished isn't an empty result."""
+    with pytest.raises(ValueError, match="range too large"):
+        _search(_FakeRpc([3], max_range=0))
+
+
+def test_unreadable_block_is_left_out_if_asked_for() -> None:
+    """One block that can't be read doesn't hide the others."""
+    rpc = _FakeRpc([1, 500, 900])
+    rpc.unreadable = {500}
+
+    with pytest.raises(ValueError, match="no such block"):
+        _search(rpc, 1000)
+    assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]

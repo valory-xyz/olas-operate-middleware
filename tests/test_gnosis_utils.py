@@ -1598,7 +1598,9 @@ class TestCreateSafeBuildClosure:
             safe_addr, tx_hash = create_safe(mock_ledger, mock_crypto, salt_nonce=42)
 
         # The _build() closure should have been called
-        mock_contracts.gnosis_safe.get_deploy_transaction.assert_called_once()
+        deploy = mock_contracts.gnosis_safe.get_deploy_transaction
+        deploy.assert_called_once()
+        assert deploy.call_args.kwargs["salt_nonce"] == 42
         assert safe_addr == "0xNewSafe"
         assert tx_hash == "0xcreatetxhash"
 

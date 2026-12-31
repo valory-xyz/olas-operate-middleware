@@ -48,6 +48,7 @@ from operate.ledger import (
 from operate.operate_types import Chain, ChainAmounts
 from operate.resource import LocalResource
 from operate.serialization import BigInt
+from operate.utils import same_address
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.wallet.master import MasterWalletManager
 
@@ -131,11 +132,6 @@ def require(condition: bool, reason: str) -> None:
     """Refuse a reply for `reason` unless the condition holds."""
     if not condition:
         raise ReplyRefusedError(reason)
-
-
-def same_address(first: str, second: str) -> bool:
-    """Whether two addresses are equal, ignoring letter case."""
-    return first.lower() == second.lower()
 
 
 class Provider(ABC):

@@ -21,27 +21,24 @@
 
 import typing as t
 
-from aea.helpers.logging import setup_logger
 from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.service import DEFAULT_FALLBACK_HANDLER
 from web3 import Web3
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
-from operate.ledger.profiles import CONTRACTS
+from operate.ledger.profiles import CONTRACTS, SERVICE_REGISTRY_START_BLOCKS
 from operate.operate_types import Chain
-from operate.utils.gnosis import get_owners
+from operate.utils import same_address
+from operate.utils.event_logs import event_logs
+from operate.utils.gnosis import check_owners, get_owners
 from operate.utils.safe_address import agent_wallet_salt, expected_agent_wallet
-
-logger = setup_logger(name="operate.services.agent_wallet")
 
 MAX_WALLET_INDEXES = 10
 
 _WALLET_CREATED_TOPIC = (
     "0x" + Web3.keccak(text="CreateMultisigWithAgents(uint256,address)").hex()[-64:]
 )
-_LOG_CHUNK_BLOCKS = 100_000
-_MAX_LOG_REQUESTS = 500
 
 
 class NewAgentWallet(t.NamedTuple):
@@ -76,7 +73,7 @@ def check_same_wallet(chain: Chain, reported: str, known: t.Optional[str]) -> No
     """Refuse a reported Agent Wallet other than the known one, if there is one."""
     if known is None or known == ZERO_ADDRESS:
         return
-    if reported.lower() != known.lower():
+    if not same_address(reported, known):
         raise ReplyRefusedError(
             f"The Agent Wallet on {chain.value} is reported at {reported}, not at {known}."
         )
@@ -86,11 +83,8 @@ def check_wallet_owners(
     ledger_api: LedgerApi, chain: Chain, wallet: str, allowed: t.Sequence[t.List[str]]
 ) -> None:
     """Refuse an Agent Wallet whose owners are none of the allowed sets."""
-    owners = {owner.lower() for owner in get_owners(ledger_api=ledger_api, safe=wallet)}
-    if owners not in [{owner.lower() for owner in owners_} for owners_ in allowed]:
-        raise ReplyRefusedError(
-            f"Agent Wallet {wallet} on {chain.value} has unexpected owners: {sorted(owners)}."
-        )
+    owners = get_owners(ledger_api=ledger_api, safe=wallet)
+    check_owners(chain, wallet, owners, allowed)
 
 
 def check_unsaved_wallet(  # pylint: disable=too-many-arguments
@@ -120,7 +114,7 @@ def _has_creation(
     for tx_hash in _deployments(ledger_api, chain, service_id, wallet):
         data = bytes(ledger_api.api.eth.get_transaction(tx_hash)["input"])
         for salt in _salts(data):
-            if expected_agent_wallet(chain, agent, salt).lower() == wallet.lower():
+            if same_address(expected_agent_wallet(chain, agent, salt), wallet):
                 return True
     return False
 
@@ -139,37 +133,16 @@ def _deployments(
     ledger_api: LedgerApi, chain: Chain, service_id: int, wallet: str
 ) -> t.Iterator[t.Any]:
     """Hashes of the transactions that deployed the service with `wallet`, newest first."""
-    topics = [
-        _WALLET_CREATED_TOPIC,
-        f"0x{service_id:064x}",
-        f"0x{wallet[2:].lower():0>64}",
-    ]
-    end, size = ledger_api.api.eth.block_number, _LOG_CHUNK_BLOCKS
-    for _ in range(_MAX_LOG_REQUESTS):
-        if end < 0:
-            return
-        start = max(0, end - size + 1)
-        try:
-            logs = ledger_api.api.eth.get_logs(
-                {
-                    "address": CONTRACTS[chain]["service_registry"],
-                    "topics": topics,
-                    "fromBlock": hex(start),
-                    "toBlock": hex(end),
-                }
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            # RPCs limit the block range differently, so go on with a smaller one.
-            if size == 1:
-                raise
-            logger.debug(f"No logs of {size} blocks on {chain.value}: {e!r}")
-            size //= 2
-            continue
-        for log in reversed(logs):
-            yield log["transactionHash"]
-        end = start - 1
-    raise ReplyRefusedError(
-        f"The search for the creation of the Agent Wallet {wallet} of service "
-        f"{service_id} on {chain.value} stopped at block {end}, "
-        f"after {_MAX_LOG_REQUESTS} requests."
+    logs = event_logs(
+        eth=ledger_api.api.eth,
+        contract=CONTRACTS[chain]["service_registry"],
+        topics=[
+            _WALLET_CREATED_TOPIC,
+            f"0x{service_id:064x}",
+            f"0x{wallet[2:].lower():0>64}",
+        ],
+        first_block=SERVICE_REGISTRY_START_BLOCKS.get(chain, 0),
+        last_block=ledger_api.api.eth.block_number,
     )
+    for log in logs:
+        yield log["transactionHash"]

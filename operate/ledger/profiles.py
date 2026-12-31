@@ -390,6 +390,17 @@ SERVICE_MANAGERS: t.Dict[Chain, str] = {
     Chain.ROBINHOOD: "0x63e66d7ad413C01A7b49C7FF4e3Bb765C4E4bd1b",
 }
 
+#: Deployment block of the service registry per chain, where searches of
+#: its logs start.  Pinned because the default RPCs of some chains are not archive nodes,
+#: so the deployment block cannot be found via historical ``eth_getCode``.
+SERVICE_REGISTRY_START_BLOCKS: t.Dict[Chain, int] = {
+    Chain.GNOSIS: 27_871_084,
+    Chain.POLYGON: 41_783_952,
+    Chain.BASE: 10_827_380,
+    Chain.OPTIMISM: 116_423_039,
+    Chain.ROBINHOOD: 58_564_789,
+}
+
 
 class RelayContracts(t.NamedTuple):
     """The Relay contracts Pearl pays or approves, in lower case."""

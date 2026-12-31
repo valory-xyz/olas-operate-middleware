@@ -260,6 +260,19 @@ class TestEnumerateServicesMintedToOwnedSafes:
             )
         assert result == [12, 326]
 
+    def test_unreadable_blocks_are_left_out(self) -> None:
+        """An RPC that gives no logs at all leads to no services, not to an error."""
+        ledger = self._ledger([])
+        ledger.api.eth.get_logs.side_effect = ConnectionError("rpc down")
+        with patch("operate.utils.event_logs.time.sleep"):
+            result = _enumerate_services_minted_to_owned_safes(
+                ledger_api=ledger,
+                chain=Chain.POLYGON,
+                service_registry_address=_SERVICE_REGISTRY,
+                eoa_address=_TEST_EOA_ADDRESS,
+            )
+        assert result == []
+
     def test_sweeps_mints_from_pinned_registry_deployment_block(self) -> None:
         """The sweep filters on mints and starts at the pinned deployment block."""
         ledger = self._ledger([])
@@ -1668,39 +1681,6 @@ class TestScanSafeErc20Balance:
         assert (
             token_found
         ), f"Safe ERC-20 balance not recorded; balances={result.balances}"
-
-
-class TestFetchLogsInChunks:
-    """Test the _fetch_logs_in_chunks function."""
-
-    def test_chunk_size_reduces_and_warns_on_min_size(self) -> None:
-        """Test chunk size reduces and warns on min size."""
-        from unittest.mock import MagicMock
-
-        from operate.services.fund_recovery_manager import _fetch_logs_in_chunks
-
-        w3 = MagicMock()
-        w3.to_checksum_address.return_value = "0xRegistry"
-
-        def mock_get_logs(params: dict) -> list:
-            # Fail every time
-            raise Exception("Log failure")
-
-        w3.eth.get_logs.side_effect = mock_get_logs
-
-        # Will fail down to chunk_size=1, then warn and skip
-        transfers = _fetch_logs_in_chunks(w3, "0xRegistry", 0, 2, [None])
-        assert transfers == set()
-
-    def test_returns_recipient_and_token_id(self) -> None:
-        """Each Transfer log yields its checksummed recipient and token ID."""
-        from operate.services.fund_recovery_manager import _fetch_logs_in_chunks
-
-        w3 = MagicMock()
-        w3.eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 326)]
-
-        transfers = _fetch_logs_in_chunks(w3, _SERVICE_REGISTRY, 0, 2, [None])
-        assert transfers == {(Web3.to_checksum_address(_SAFE_ADDR), 326)}
 
 
 class TestFetchServicesFromSubgraph:

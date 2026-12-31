@@ -40,13 +40,13 @@ from operate.bridge.providers.provider import (
     ProviderRequestStatus,
     QuoteData,
     require,
-    same_address,
 )
 from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
 from operate.ledger.profiles import RELAY_CONTRACTS, RELAY_SWAP_FIRST_CHAINS
 from operate.operate_types import Chain
+from operate.utils import same_address
 
 GAS_ESTIMATE_FALLBACK_ADDRESS = "0x000000000000000000000000000000000000dEaD"
 
@@ -434,9 +434,9 @@ class RelayProvider(Provider):
             return
         self._check_order(provider_request, order)
         if not is_deposit:
-            order_id = relay_order_id(order).removeprefix("0x")
             require(
-                order_id in payment["data"].lower(), "the payment is for another order"
+                relay_order_id(order).removeprefix("0x") in payment["data"].lower(),
+                "the payment is for another order",
             )
             return
         self._check_deposit(payment, order, from_, amount)

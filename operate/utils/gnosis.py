@@ -39,7 +39,7 @@ from operate.constants import (
     ON_CHAIN_INTERACT_TIMEOUT,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, ReplyRefusedError
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     EOA_DRAIN_RETRY_GAS_MULTIPLIER_STEP,
@@ -266,6 +266,17 @@ def get_owners(ledger_api: LedgerApi, safe: str) -> t.List[str]:
         ledger_api=ledger_api,
         contract_address=safe,
     ).get("owners", [])
+
+
+def check_owners(
+    chain: Chain, safe: str, owners: t.List[str], allowed: t.Iterable[t.Iterable[str]]
+) -> None:
+    """Refuse a Safe whose owners are none of the allowed sets."""
+    found = {owner.lower() for owner in owners}
+    if found not in [{owner.lower() for owner in owners_} for owners_ in allowed]:
+        raise ReplyRefusedError(
+            f"Safe {safe} on {chain.value} has unexpected owners: {sorted(found)}."
+        )
 
 
 def log_unexpected_owners(

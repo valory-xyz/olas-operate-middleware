@@ -55,6 +55,7 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
     ERC20_TOKENS_BY_CHAIN_ID,
     OLAS,
+    SERVICE_REGISTRY_START_BLOCKS,
     STAKING,
 )
 from operate.operate_types import (
@@ -73,6 +74,7 @@ from operate.services.funding_manager import FundingManager
 from operate.services.manage import ServiceManager
 from operate.services.protocol import StakingManager
 from operate.services.service import NON_EXISTENT_MULTISIG
+from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import (
     get_asset_balance,
     get_owners,
@@ -144,17 +146,6 @@ SQUID_URLS: t.FrozenSet[str] = frozenset(
 #: Page size for graph-node service queries (graph-node's maximum ``first``)
 SUBGRAPH_PAGE_SIZE = 1000
 
-#: Deployment block of the service registry per chain, where the mint-log sweep
-#: starts.  Pinned because the default RPCs of some chains are not archive nodes,
-#: so the deployment block cannot be found via historical ``eth_getCode``.
-SERVICE_REGISTRY_START_BLOCKS: t.Dict[Chain, int] = {
-    Chain.GNOSIS: 27_871_084,
-    Chain.POLYGON: 41_783_952,
-    Chain.BASE: 10_827_380,
-    Chain.OPTIMISM: 116_423_039,
-    Chain.ROBINHOOD: 58_564_789,
-}
-
 _ZERO_ADDRESS_TOPIC = "0x" + "0" * 64
 
 #: A real IPFS CID used when constructing a synthetic service via
@@ -188,51 +179,6 @@ def _get_service_registry_contract(
     )
 
 
-def _fetch_logs_in_chunks(
-    w3: "Web3",
-    registry: str,
-    start_block: int,
-    end_block: int,
-    topics: t.List[t.Optional[str]],
-) -> t.Set[t.Tuple[str, int]]:
-    """Fetch ``(to, token_id)`` pairs of Transfer logs, adjusting chunk sizes on failure."""
-    transfers: t.Set[t.Tuple[str, int]] = set()
-    current_start = start_block
-    chunk_size = 100_000
-    registry_checksum = w3.to_checksum_address(registry)
-
-    while current_start <= end_block:
-        chunk_end = min(current_start + chunk_size - 1, end_block)
-        try:
-            logs = w3.eth.get_logs(
-                {
-                    "address": registry_checksum,
-                    "topics": topics,
-                    "fromBlock": hex(current_start),
-                    "toBlock": hex(chunk_end),
-                }
-            )
-            for log in logs:
-                if len(log["topics"]) >= 4:
-                    to = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
-                    transfers.add((to, int.from_bytes(log["topics"][3], "big")))
-
-            current_start = chunk_end + 1
-            # Grow chunk size on success up to max
-            chunk_size = min(100_000, chunk_size * 2)
-
-        except Exception as e:  # pylint: disable=broad-except
-            if chunk_size <= 1:
-                logger.warning(
-                    f"Log chunk [{current_start},{chunk_end}] failed at minimum size: {e}"
-                )
-                current_start = chunk_end + 1
-            else:
-                chunk_size = max(1, chunk_size // 2)
-
-    return transfers
-
-
 def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional[bool]:
     """Return whether *eoa_address* owns the Safe *safe*, or None if that could not be read."""
     try:
@@ -260,13 +206,22 @@ def _enumerate_services_minted_to_owned_safes(
     """
     try:
         w3 = ledger_api.api
-        mints = _fetch_logs_in_chunks(
-            w3,
-            service_registry_address,
-            SERVICE_REGISTRY_START_BLOCKS[chain],
-            w3.eth.block_number,
-            [TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
+        logs = event_logs(
+            eth=w3.eth,
+            contract=Web3.to_checksum_address(service_registry_address),
+            topics=[TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
+            first_block=SERVICE_REGISTRY_START_BLOCKS[chain],
+            last_block=w3.eth.block_number,
+            skip_unreadable=True,
         )
+        mints = {
+            (
+                Web3.to_checksum_address(bytes(log["topics"][2])[-20:]),
+                int.from_bytes(log["topics"][3], "big"),
+            )
+            for log in logs
+            if len(log["topics"]) >= 4
+        }
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(f"Service enumeration failed on {chain.value}: {exc}")
         return []
