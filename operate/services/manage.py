@@ -538,7 +538,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             if is_known_mech(mech):
                 return MechChoice(marketplace=None, mech=mech, service_id=0)
-            self.logger.warning(f"{staking_contract} names an unknown mech: {mech}.")
+            self.logger.warning(f"Unknown mech {mech}, using the default one.")
             return DIRECT_MECH
         except Exception:  # pylint: disable=broad-except
             self.logger.debug(f"No direct mech: {traceback.format_exc()}")
@@ -560,7 +560,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
         except Exception as e:  # pylint: disable=broad-except
             self.logger.warning(
-                f"No known mech for staking contract {staking_contract} on {chain}, "
+                f"No known mech for the staking contract on {chain}, "
                 f"using the default one: {e!r}"
             )
             return DIRECT_MECH

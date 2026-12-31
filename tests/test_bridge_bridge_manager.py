@@ -553,7 +553,8 @@ class TestBridgeManager:
         RUNNING_IN_CI and system() != "Linux",
         reason="Live on-chain RPC calls via Web3.HTTPProvider bypass VCR cassette interception on macOS/Windows CI runners.",
     )
-    @pytest.mark.vcr
+    # The quote check and the requirements build the same transactions.
+    @pytest.mark.vcr(allow_playback_repeats=True)
     @pytest.mark.parametrize(
         ("to_chain_enum", "expected_provider_cls", "expected_contract_adaptor_cls"),
         [
