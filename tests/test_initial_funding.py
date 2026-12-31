@@ -37,7 +37,7 @@ from tests.test_service_unit2 import _make_service, _write_service_config
 
 _AGENT = "0x" + "a" * 40
 _WALLET = "0x" + "5" * 40
-_TOKEN = "0x" + "d" * 40
+_TOKEN = Web3.to_checksum_address("0x" + "d" * 40)
 
 
 class _Funding:
