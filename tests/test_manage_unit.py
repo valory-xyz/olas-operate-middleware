@@ -2014,7 +2014,7 @@ class TestDeployRecoveryModuleGate:
         assert _CURRENT_STAKING_CONTRACT in contracts
         slots = sftxb.staking_slots_available
         assert slots.called
-        for call in slots.mock_calls[::2]:
+        for call in slots.call_args_list:
             assert call.kwargs == {"staking_contract": _STAKING_CONTRACT}
         if in_batch:
             sftxb.staking_rewards_available.assert_called_once_with(_STAKING_CONTRACT)

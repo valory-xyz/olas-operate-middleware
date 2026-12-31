@@ -809,10 +809,7 @@ class StakingManager:
         except (*NO_SUCH_FUNCTION_ERRORS, ValueError) as e:
             if is_rpc_error(e):
                 raise
-            # The owner is not a staking contract: it reverts, has no code
-            # (an EOA returns empty data) or returns no valid state. RPC
-            # failures are not caught, so callers never read them as
-            # "not staked".
+            # The owner is no staking contract: it reverts, has no code or returns no valid state.
             return None
 
         if state == StakingState.UNSTAKED:

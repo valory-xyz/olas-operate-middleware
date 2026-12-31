@@ -3101,18 +3101,8 @@ class TestSweep:
     ) -> None:
         """The leg and its gas stay within the quote; unread or high gas only delays the retry."""
         env = Env(tmp_path)
-        run = _overfunded(env, extra=1_000, source_token=NATIVE)
-        shown = _native_leg(run).params["to"]["amount"]
-        for request in run.source_requests:
-            request.max_from_amount = BigInt(request.params["to"]["amount"])
-        run.store()
-        env.bridge.fail_execute = True
-        env.manager.tick()
-        run = env.reload(run)
-        leg = _native_leg(run)
-        leg.max_from_amount = BigInt(leg.params["from"]["amount"])
-        run.unswept_max_from_amount = None
-        run.store()
+        run, shown = self._old_native_run(env)
+        native = _output(_native_leg(run).params)
         saved = env.reload(run).json
         provider = env.bridge.provider
 
@@ -3136,7 +3126,7 @@ class TestSweep:
         with patch(f"{__name__}.GAS", GAS + 2):
             env.manager.retry(run.id)
         limits = _last_limits(env, env.reload(run))
-        assert limits[_output(leg.params)] == shown - 2 * len(run.source_requests)
+        assert limits[native] == shown[native] - 2 * len(run.source_requests)
 
     def _old_native_run(self, env: Env) -> t.Tuple[FundingRun, t.Dict]:
         """A failed native run swept before its limit was saved, and what was shown for it."""

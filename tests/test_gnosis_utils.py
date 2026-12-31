@@ -118,6 +118,7 @@ class TestIsRpcError:
             {"code": -32000, "message": "execution reverted"},
             {"code": -32000, "message": "execution reverted", "data": None},
             {"code": -32000, "message": "", "data": None},
+            {"code": -32000, "message": "VM Exception: Reverted", "data": None},
             {"code": -32015, "message": "VM execution error.", "data": "Reverted 0x"},
             {"code": -32000, "message": "VM error", "data": "0xdeadbeef"},
             {"code": -32000, "message": "VM Exception: revert", "data": {"a": "b"}},

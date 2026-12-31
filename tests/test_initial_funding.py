@@ -269,7 +269,7 @@ def test_a_chain_the_service_lacks_gets_nothing(service: Service) -> None:
 
 
 def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
-    """What isn't sent on one chain stops no other one, and the error names all of it."""
+    """What isn't sent on one chain stops no other one, and the error counts it for each chain."""
     funding = _Funding()
     funding.dropped = {_TOKEN}
     payment = {AGENT_ADDR: {ZERO_ADDRESS: BigInt(1), _TOKEN: BigInt(2)}}
@@ -287,6 +287,16 @@ def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
         "Failed to fund from Master Safe: requested 2 transfer(s), executed 1 on gnosis; "
         "requested 2 transfer(s), executed 1 on base."
     )
+
+
+def test_a_zero_amount_is_no_requested_transfer(service: Service) -> None:
+    """It is skipped, so the error doesn't count it."""
+    funding = _Funding()
+    funding.dropped = {_TOKEN}
+    payment = {AGENT_ADDR: {ZERO_ADDRESS: BigInt(0), _TOKEN: BigInt(2)}}
+
+    with pytest.raises(ValueError, match="requested 1 .*, executed 0 on gnosis"):
+        funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
 
 
 def test_what_was_not_sent_is_logged_before_the_next_chain_fails(

@@ -865,6 +865,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _reset_requests(self, run: FundingRun, old: t.List[ProviderRequest]) -> None:
         """Replace `old` requests with freshly quoted ones; others are untouched."""
+        self._save_unswept_limits(run)
         fresh = self.bridge_manager.quote_requests(
             [self._unswept_params(run, r) for r in old],
             [self._unswept_limit(run, r) for r in old],
@@ -906,22 +907,15 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             run, request
         )
 
-    def _unswept_limit(
-        self, run: FundingRun, request: ProviderRequest
-    ) -> t.Optional[BigInt]:
-        """Most the user was shown for the request, before the sweep added the leftover."""
-        shown = self.bridge_manager.provider_for(request).shown_limit(request)
-        if self._limit_depends_on_gas(run, request):
-            return self._limit_with_current_gas(run)
-        if not self._was_swept(run, request):
-            return shown
-        if run.unswept_max_from_amount is not None:
-            return run.unswept_max_from_amount
-        # Swept before that field existed: what the quote left for this request.
+    def _save_unswept_limits(self, run: FundingRun) -> None:
+        """Work out the limit of a leg swept before runs saved it: what the quote left for it."""
+        leg = next((r for r in run.source_requests if self._was_swept(run, r)), None)
+        if leg is None or run.unswept_max_from_amount is not None:
+            return
         others = sum(
             int(self.bridge_manager.provider_for(r).shown_limit(r) or 0)
             for r in run.source_requests
-            if r.id != request.id
+            if r.id != leg.id
         )
         left = (
             self._raw_required(run)
@@ -929,13 +923,22 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             - int(run.usdc_gas_cap or 0)
             - self._kept_amount(run)
         )
-        limit = BigInt(left if shown is None else min(left, shown))
-        if run.source_token != NATIVE:
-            return limit
-        # Both are saved, as the limit of a retry only fits the gas at that time.
-        run.unswept_max_from_amount = limit
-        run.unswept_max_with_gas = BigInt(left)
-        return self._limit_with_current_gas(run)
+        shown = self.bridge_manager.provider_for(leg).shown_limit(leg)
+        run.unswept_max_from_amount = BigInt(
+            left if shown is None else min(left, shown)
+        )
+        if run.source_token == NATIVE:
+            run.unswept_max_with_gas = BigInt(left)
+
+    def _unswept_limit(
+        self, run: FundingRun, request: ProviderRequest
+    ) -> t.Optional[BigInt]:
+        """Most the user was shown for the request, before the sweep added the leftover."""
+        if self._limit_depends_on_gas(run, request):
+            return self._limit_with_current_gas(run)
+        if self._was_swept(run, request):
+            return run.unswept_max_from_amount
+        return self.bridge_manager.provider_for(request).shown_limit(request)
 
     def _limit_with_current_gas(self, run: FundingRun) -> BigInt:
         """Limit that keeps the native leg and its gas together within what was shown."""
