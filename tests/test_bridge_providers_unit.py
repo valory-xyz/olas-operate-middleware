@@ -294,6 +294,12 @@ class TestProviderBase:
         with pytest.raises(NotImplementedError):
             Provider._quote(provider, req)  # pylint: disable=protected-access
 
+    def test_abstract_saved_amount_raises_not_implemented(self) -> None:
+        """Provider._saved_amount() abstract body raises NotImplementedError."""
+        provider = _ConcreteProvider()
+        with pytest.raises(NotImplementedError):
+            Provider._saved_amount(provider, _make_request())
+
     def test_abstract_get_txs_raises_not_implemented(self) -> None:
         """Provider._get_txs() abstract body raises NotImplementedError (line 242)."""
         provider = _ConcreteProvider()

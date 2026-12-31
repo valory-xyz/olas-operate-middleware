@@ -1185,9 +1185,14 @@ def test_saved_native_bridge_quote_limits_to_the_bridged_amount(
         },
     }
     provider = manager._native_bridge_providers["native-ethereum-to-base"]
-    request = provider.create_request(params)
-    request.status = ProviderRequestStatus.QUOTE_DONE
-    request.quote_data = MagicMock(message=None)
+    request = ProviderRequest(
+        params=params,
+        provider_id="native-ethereum-to-base",
+        id="r-1",
+        status=ProviderRequestStatus.QUOTE_DONE,
+        quote_data=MagicMock(message=None),
+        execution_data=None,
+    )
     assert provider.shown_limit(request) == 700
 
 

@@ -111,3 +111,13 @@ def test_unreadable_block_is_left_out_if_asked_for() -> None:
     with pytest.raises(ValueError, match="no such block"):
         _search(rpc, 1000)
     assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
+
+
+def test_each_unreadable_block_gets_its_own_attempts() -> None:
+    """Blocks left out here and there don't add up to a failure."""
+    rpc = _FakeRpc([1, 900])
+    rpc.unreadable = {100, 200, 300, 400, 500, 600, 700}
+
+    assert _search(rpc, 1000, skip_unreadable=True) == [900, 1]
+    for block in rpc.unreadable:
+        assert rpc.requests.count((block, block)) >= 5
