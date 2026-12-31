@@ -1350,9 +1350,11 @@ class EthereumMasterWallet(
         return owners
 
     @staticmethod
-    def _safe_creation_failed(error: Exception) -> CreateSafeResult:
+    def _safe_creation_failed(chain: Chain, error: Exception) -> CreateSafeResult:
         """The result for a Safe that isn't ready to be funded."""
-        logger.error(f"Safe creation failed: {error}", exc_info=error)
+        logger.error(
+            f"Safe on {chain.value} is not ready to be funded: {error}", exc_info=error
+        )
         return {
             "status": CreateSafeStatus.SAFE_CREATION_FAILED,
             "safe": None,
@@ -1391,14 +1393,14 @@ class EthereumMasterWallet(
                 and self._lacks_backup_owner(chain, ledger_api)
             )
         except Exception as e:  # pylint: disable=broad-except
-            return self._safe_creation_failed(e)
+            return self._safe_creation_failed(chain, e)
         if is_incomplete:
             # Outside the try below: a refused backup owner is not a failed creation.
             backup_owner = self.resolve_new_safe_backup_owner(backup_owner)
             try:
                 create_tx = self.create_safe(chain=chain, backup_owner=backup_owner)
             except Exception as e:  # pylint: disable=broad-except
-                return self._safe_creation_failed(e)
+                return self._safe_creation_failed(chain, e)
         safe_address = self.safes[chain]
 
         # A default nonzero balance might be required on the Safe after creation.

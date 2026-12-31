@@ -218,12 +218,21 @@ def test_retry_uses_existing_wallet(
     assert chain.owners[EXPECTED][1] == BACKUP
 
 
-@pytest.mark.parametrize("given", [None, BACKUP])
+@pytest.mark.parametrize(
+    ("linked", "given"), [(BACKUP, None), (BACKUP, BACKUP), (None, BACKUP)]
+)
 def test_retry_adds_a_missing_backup_owner(
-    chain: FakeChain, wallet: EthereumMasterWallet, given: t.Optional[str]
+    chain: FakeChain,
+    wallet: EthereumMasterWallet,
+    linked: t.Optional[str],
+    given: t.Optional[str],
 ) -> None:
     """A saved wallet without its backup owner gets it before any funds, on every Retry."""
     failed = RuntimeError("rpc down")
+    wallet.canonical_backup_owner = linked
+    other_safe = "0x" + "5" * 40
+    wallet.safes = {Chain.BASE: other_safe}  # where a given one is looked up
+    chain.owners[other_safe] = [OWNER, BACKUP]
     with (
         patch.object(wallet, "transfer") as transfer,
         patch(f"{MODULE}.get_assets_balances", return_value={EXPECTED: {}}),
@@ -234,7 +243,7 @@ def test_retry_adds_a_missing_backup_owner(
                     Chain.GNOSIS, given, {ZERO_ADDRESS: 1}
                 )
                 assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
-        assert wallet.safes == {Chain.GNOSIS: EXPECTED}
+        assert wallet.safes[Chain.GNOSIS] == EXPECTED
         transfer.assert_not_called()
 
         result = wallet.create_safe_and_transfer_excess(
@@ -262,6 +271,19 @@ def test_saved_wallet_with_unreadable_owners_is_not_funded(
 
     assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
     transfer.assert_not_called()
+
+
+def test_wallet_of_another_single_owner_gets_no_backup_owner(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """Only the main key can add an owner, so a wallet it doesn't own is left as it is."""
+    wallet.create_safe(Chain.GNOSIS)
+    chain.owners[EXPECTED] = [OTHER]
+
+    result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] != CreateSafeStatus.SAFE_CREATION_FAILED
+    assert chain.owners[EXPECTED] == [OTHER]
 
 
 def test_saved_wallet_without_a_linked_backup_owner_is_funded(

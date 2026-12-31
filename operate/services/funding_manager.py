@@ -1375,9 +1375,9 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 targets[asset] += int(amount)
         return DestinationTargets(dict(targets), eoa_used)
 
-    def fund_service_initial(self, service: Service) -> None:
-        """Fund service initially"""
-        self.fund_chain_amounts(service.get_initial_funding_amounts())
+    def fund_service_initial(self, service: Service) -> bool:
+        """Fund service initially; whether all of it was sent"""
+        return self.fund_chain_amounts(service.get_initial_funding_amounts())
 
     def compute_service_initial_shortfalls(self, service: Service) -> ChainAmounts:
         """Compute service initial shortfalls"""
@@ -1389,21 +1389,22 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             topups=initial_funding_amounts,
         )
 
-    def topup_service_initial(self, service: Service) -> None:
-        """Fund service enough to reach initial funding amounts"""
+    def topup_service_initial(self, service: Service) -> bool:
+        """Fund service enough to reach initial funding amounts; whether all of it was sent"""
         service_initial_shortfalls = self.compute_service_initial_shortfalls(service)
-        self.fund_chain_amounts(service_initial_shortfalls)
+        return self.fund_chain_amounts(service_initial_shortfalls)
 
     def fund_chain_amounts(
         self, amounts: ChainAmounts, require_all: bool = False
-    ) -> None:
-        """Fund chain amounts.
+    ) -> bool:
+        """Fund chain amounts; whether every requested transfer was sent.
 
         When ``require_all`` is True, raises ``ValueError`` if the Master Safe
         batch pre-filter drops any of the requested transfers (e.g. due to
         insufficient balance), so callers receive an explicit error rather than
         a silent no-op.
         """
+        all_sent = True
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)
             wallet = self.wallet_manager.load(chain.ledger_type)
@@ -1427,11 +1428,14 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
             # All transfers of a chain land in one MultiSend Safe tx.
             result = wallet.transfer_batch(chain=chain, transfers=transfers)
-            if require_all and len(result.sent) != len(transfers):
-                raise ValueError(
-                    f"Failed to fund from Master Safe: requested {len(transfers)} "
-                    f"transfer(s), executed {len(result.sent)} on {chain.value}."
-                )
+            if len(result.sent) != len(transfers):
+                all_sent = False
+                if require_all:
+                    raise ValueError(
+                        f"Failed to fund from Master Safe: requested {len(transfers)} "
+                        f"transfer(s), executed {len(result.sent)} on {chain.value}."
+                    )
+        return all_sent
 
     def fund_service(self, service: Service, amounts: ChainAmounts) -> None:
         """Fund service-related wallets."""

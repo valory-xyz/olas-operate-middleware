@@ -260,18 +260,30 @@ class TestEnumerateServicesMintedToOwnedSafes:
             )
         assert result == [12, 326]
 
-    def test_unreadable_blocks_are_left_out(self) -> None:
-        """An RPC that gives no logs at all leads to no services, not to an error."""
+    def test_unreadable_block_is_left_out(self) -> None:
+        """One block that can't be read doesn't hide the services of the others."""
         ledger = self._ledger([])
-        ledger.api.eth.get_logs.side_effect = ConnectionError("rpc down")
-        with patch("operate.utils.event_logs.time.sleep"):
+        unreadable = ledger.api.eth.block_number - 2
+
+        def _get_logs(request: t.Dict[str, t.Any]) -> t.List[dict]:
+            start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+            if start <= unreadable <= end:
+                raise ConnectionError("no such block")
+            mint = SERVICE_REGISTRY_START_BLOCKS[Chain.POLYGON] + 1
+            return [_mint_log(self._OWNED_SAFE, 7)] if start <= mint <= end else []
+
+        ledger.api.eth.get_logs.side_effect = _get_logs
+        with (
+            patch("operate.utils.event_logs.time.sleep"),
+            patch(f"{_MODULE}.get_owners", side_effect=self._owners),
+        ):
             result = _enumerate_services_minted_to_owned_safes(
                 ledger_api=ledger,
                 chain=Chain.POLYGON,
                 service_registry_address=_SERVICE_REGISTRY,
                 eoa_address=_TEST_EOA_ADDRESS,
             )
-        assert result == []
+        assert result == [7]
 
     def test_sweeps_mints_from_pinned_registry_deployment_block(self) -> None:
         """The sweep filters on mints and starts at the pinned deployment block."""

@@ -63,8 +63,7 @@ _OPTIMISM_MARKETPLACE = marketplace_mech("0x46C0D07F55d4F9B5Eed2Fc9680B5953e5fd7
 _POLYGON_MARKETPLACE = marketplace_mech("0x343F2B005cF6D70bA610CD9F1F1927049414B582")
 _ROBINHOOD_MARKETPLACE = marketplace_mech("0xa45E64d13A30a51b91ae0eb182e88a40e9b18eD8")
 
-#: Stake in OLAS, mech and agent IDs, by staking program; fixed when a staking contract
-#: is created.
+#: (stake in OLAS, mech, agent IDs) by staking program; fixed when its contract is created.
 _PROGRAMS: t.Dict[Chain, t.Dict[str, t.Tuple[int, MechChoice, t.Tuple[int, ...]]]] = {
     Chain.BASE: {
         "meme_base_alpha_2": (50, DIRECT_MECH, (43,)),

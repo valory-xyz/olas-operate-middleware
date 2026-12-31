@@ -574,7 +574,7 @@ class TestFundChainAmounts:
             manager.fund_chain_amounts(amounts, require_all=True)
 
     def test_require_all_false_does_not_raise_on_partial_execution(self) -> None:
-        """fund_chain_amounts(require_all=False) silently accepts partial batch execution."""
+        """fund_chain_amounts(require_all=False) reports a partial batch execution."""
         mock_wallet = MagicMock()
         mock_wallet.safes = {Chain.GNOSIS: SAFE_ADDR}
         mock_result = MagicMock()
@@ -586,8 +586,9 @@ class TestFundChainAmounts:
         manager = _make_manager(wallet_manager=mock_wallet_manager)
         amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
 
-        # Should not raise
-        manager.fund_chain_amounts(amounts, require_all=False)
+        assert manager.fund_chain_amounts(amounts, require_all=False) is False
+        mock_result.sent = [MagicMock()]
+        assert manager.fund_chain_amounts(amounts, require_all=False) is True
 
 
 # ---------------------------------------------------------------------------
@@ -623,7 +624,7 @@ class TestDelegatingMethods:
         mock_service.get_initial_funding_amounts.return_value = initial_amounts
 
         with patch.object(manager, "fund_chain_amounts") as mock_fund:
-            manager.fund_service_initial(mock_service)
+            assert manager.fund_service_initial(mock_service) is mock_fund.return_value
 
         mock_fund.assert_called_once_with(initial_amounts)
 
@@ -639,7 +640,7 @@ class TestDelegatingMethods:
         mock_service.get_balances.return_value = balances
 
         with patch.object(manager, "fund_chain_amounts") as mock_fund:
-            manager.topup_service_initial(mock_service)
+            assert manager.topup_service_initial(mock_service) is mock_fund.return_value
 
         # Shortfall is 150 (200-50), fund_chain_amounts should be called with it
         call_amounts = mock_fund.call_args[0][0]

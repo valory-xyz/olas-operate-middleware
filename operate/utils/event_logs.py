@@ -27,12 +27,14 @@ from aea.helpers.logging import setup_logger
 logger = setup_logger(name="operate.utils.event_logs")
 
 _MAX_BLOCKS = 100_000
-# Failures in a row that a block range limit explains; after more, wait between requests.
-_RANGE_FAILURES = 7
+# Smallest range worth going on with: a longer history would take days.
+_MIN_BLOCKS = 500
+_SUCCESSES_TO_GROW = 5
+_ATTEMPTS = 5
 _WAIT_SECONDS = 1
 
 
-def event_logs(  # pylint: disable=too-many-arguments
+def event_logs(  # pylint: disable=too-many-arguments,too-many-locals
     eth: t.Any,
     contract: str,
     topics: t.Sequence[t.Optional[str]],
@@ -40,13 +42,10 @@ def event_logs(  # pylint: disable=too-many-arguments
     last_block: int,
     skip_unreadable: bool = False,
 ) -> t.Iterator[t.Any]:
-    """Logs of `contract`, newest first.
-
-    RPCs word their range limits differently, so any failed request is repeated with half
-    the blocks, and the range grows again after a success. A block that can't be read on
-    its own raises the RPC's error, or is left out with `skip_unreadable`.
-    """
-    end, size, failures = last_block, _MAX_BLOCKS, 0
+    """Logs of `contract`, newest first; `skip_unreadable` leaves out a few unreadable blocks."""
+    min_size = 1 if skip_unreadable else _MIN_BLOCKS
+    end, size = last_block, _MAX_BLOCKS
+    successes = attempts = skipped = 0
     while end >= first_block:
         start = max(first_block, end - size + 1)
         try:
@@ -58,18 +57,29 @@ def event_logs(  # pylint: disable=too-many-arguments
                     "toBlock": hex(end),
                 }
             )
-            size, failures = min(_MAX_BLOCKS, size * 2), 0
         except Exception as e:  # pylint: disable=broad-except
-            failures += 1
-            if size > 1:
-                logger.debug(f"No logs of {size} blocks: {type(e).__name__}")
-                size //= 2
-                if failures > _RANGE_FAILURES:
-                    time.sleep(_WAIT_SECONDS)
+            # RPCs word their range limits differently, so any failure halves the range.
+            logger.debug(f"No logs of {contract} in {start}-{end}: {type(e).__name__}")
+            successes = 0
+            if size > min_size:
+                size = max(min_size, size // 2)
                 continue
-            if not skip_unreadable:
+            attempts += 1
+            if attempts < _ATTEMPTS:
+                time.sleep(_WAIT_SECONDS)
+                continue
+            skipped += 1
+            if not skip_unreadable or skipped == _ATTEMPTS:
                 raise
-            logger.warning(f"No logs of block {end}: {type(e).__name__}")
+            logger.warning(
+                f"Left out {contract} logs in {start}-{end}: {type(e).__name__}"
+            )
             logs = []
+        else:
+            successes += 1
+            skipped = 0
+            if successes == _SUCCESSES_TO_GROW:
+                size, successes = min(_MAX_BLOCKS, size * 2), 0
+        attempts = 0
         yield from reversed(logs)
         end = start - 1

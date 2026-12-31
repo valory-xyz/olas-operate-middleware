@@ -871,8 +871,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         self.logger.info(f"{is_update=}")
 
         if is_update or on_chain_state != OnChainState.DEPLOYED:
-            # Refuse another service manager before the first transaction, too. A
-            # restart of a deployed service doesn't use it.
+            # Reading it refuses another service manager before the first transaction.
             _ = sftxb.service_manager_address
 
         recovery_module_error = self._try_enable_recovery_module(
@@ -1347,13 +1346,20 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         service.store()
 
         if chain_data.initial_funding_pending:
-            if new_wallet is not None:
+            is_funded = (
                 self.funding_manager.fund_service_initial(service)
-            else:
+                if new_wallet is not None
                 # An earlier run may have sent a part of it.
-                self.funding_manager.topup_service_initial(service)
-            chain_data.initial_funding_pending = None
-            service.store()
+                else self.funding_manager.topup_service_initial(service)
+            )
+            if is_funded:
+                chain_data.initial_funding_pending = None
+                service.store()
+            else:
+                self.logger.error(
+                    f"The initial funding of {service_config_id} on {chain} is "
+                    "incomplete; the next deployment repeats it."
+                )
 
         # Set ERC8004 agent wallet if not set already
         try:

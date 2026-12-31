@@ -78,14 +78,29 @@ def test_range_grows_again_after_an_outage(sleep: MagicMock) -> None:
 
     assert _search(rpc) == [3]
 
-    assert len(rpc.requests) < 150
-    assert sleep.call_count == 5
+    assert len(rpc.requests) < 200
+    assert sleep.call_count == 4
 
 
-def test_no_logs_at_all_raises_the_error_of_the_rpc() -> None:
-    """A search that can't be finished isn't an empty result."""
+def test_few_requests_fail_with_a_limited_range() -> None:
+    """The search settles at a range the RPC allows."""
+    rpc = _FakeRpc([], max_range=10_000)
+    _search(rpc)
+    failed = [end - start + 1 > rpc.max_range for start, end in rpc.requests]
+    assert sum(failed) < len(failed) / 4
+
+
+@pytest.mark.parametrize(
+    ("max_range", "skip_unreadable"), [(0, False), (10, False), (0, True)]
+)
+def test_search_that_cannot_be_finished_raises_the_error_of_the_rpc(
+    max_range: int, skip_unreadable: bool
+) -> None:
+    """An RPC that gives no logs, or only of a few blocks, isn't asked forever."""
+    rpc = _FakeRpc([3], max_range=max_range)
     with pytest.raises(ValueError, match="range too large"):
-        _search(_FakeRpc([3], max_range=0))
+        _search(rpc, skip_unreadable=skip_unreadable)
+    assert len(rpc.requests) < 50
 
 
 def test_unreadable_block_is_left_out_if_asked_for() -> None:

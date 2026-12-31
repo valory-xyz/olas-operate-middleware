@@ -1141,6 +1141,7 @@ class TestDeployRecoveryModuleGate:
         allow_custom_staking: bool = False,
         funding_pending: t.Optional[bool] = None,
         funding_error: t.Optional[Exception] = None,
+        funding_sent: bool = True,
         service_manager_error: t.Optional[Exception] = None,
     ) -> t.Dict[str, t.Any]:
         """Run an update of a service (DEPLOYED by default), ``enable_effect`` driving each enable.
@@ -1165,10 +1166,17 @@ class TestDeployRecoveryModuleGate:
             multisig=multisig if saved_multisig == _AS_REPORTED else saved_multisig,
             home_chain=home_chain,
         )
-        chain_config.chain_data.initial_funding_pending = funding_pending
+        chain_data = chain_config.chain_data
+        chain_data.initial_funding_pending = funding_pending
+        stored: t.List[t.Tuple[t.Any, t.Any]] = []
+        service.store.side_effect = lambda: stored.append(
+            (chain_data.multisig, chain_data.initial_funding_pending)
+        )
         funding = t.cast(MagicMock, manager.funding_manager)
         funding.fund_service_initial.side_effect = funding_error
         funding.topup_service_initial.side_effect = funding_error
+        funding.fund_service_initial.return_value = funding_sent
+        funding.topup_service_initial.return_value = funding_sent
         manager.allow_custom_staking = allow_custom_staking
         service.path = tmp_path
         service.description = "new description"
@@ -1301,6 +1309,7 @@ class TestDeployRecoveryModuleGate:
             "manager": manager,
             "service": service,
             "chain_data": chain_config.chain_data,
+            "stored": stored,
             "build_prefix": build_prefix,
             "reached_teardown": isinstance(raised, _ReachedTeardown),
             "reached_deploy": isinstance(raised, _ReachedDeploy),
@@ -1785,9 +1794,13 @@ class TestDeployRecoveryModuleGate:
         assert isinstance(run["raised"], ReplyRefusedError)
         assert run["chain_data"].multisig == _SERVICE_SAFE
 
-    def test_failed_initial_funding_is_repeated(self, tmp_path: Path) -> None:
-        """The initial funding stays due until it went through."""
-        error = RuntimeError("rpc down")
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("rpc down"), None], ids=["raises", "sent-in-part"]
+    )
+    def test_failed_initial_funding_is_repeated(
+        self, tmp_path: Path, error: t.Optional[Exception]
+    ) -> None:
+        """The initial funding stays due until all of it was sent."""
         first = self._run_deployed_update(
             tmp_path,
             None,
@@ -1797,11 +1810,11 @@ class TestDeployRecoveryModuleGate:
             multisig=ZERO_ADDRESS,
             deploy_goes_through=True,
             funding_error=error,
+            funding_sent=False,
         )
 
         assert first["raised"] is error
-        assert first["chain_data"].multisig == _NEW_SAFE
-        assert first["chain_data"].initial_funding_pending is True
+        assert first["stored"][-1] == (_NEW_SAFE, True)
 
         retry = self._run_deployed_update(
             tmp_path,
@@ -1809,12 +1822,12 @@ class TestDeployRecoveryModuleGate:
             None,
             is_update=False,
             multisig=_NEW_SAFE,
-            funding_pending=first["chain_data"].initial_funding_pending,
+            funding_pending=True,
         )
 
         assert retry["raised"] is None
         retry["manager"].funding_manager.topup_service_initial.assert_called_once()
-        assert retry["chain_data"].initial_funding_pending is None
+        assert retry["stored"][-1] == (_NEW_SAFE, None)
 
     @pytest.mark.parametrize(
         ("is_update", "accepted"),

@@ -307,7 +307,7 @@ class TestPrepareRecovery:
             patch(
                 "operate.wallet.wallet_recovery_manager.MasterWalletManager",
                 return_value=[MagicMock(address=NEW_EOA_ADDR)],
-            ),
+            ) as new_wallets,
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
                 "operate.wallet.wallet_recovery_manager.get_owners",
@@ -330,6 +330,9 @@ class TestPrepareRecovery:
             bundle_id="eb-existing-id", new_password="new_pass"  # nosec B106
         )
         assert result["status"] == WalletRecoveryStatus.IN_PROGRESS
+        assert new_wallets.call_args.kwargs["path"] == (
+            manager.path / "eb-existing-id" / "new" / "wallets"
+        )
         assert logged_owners.call_args.args[3] == [EOA_ADDR, NEW_EOA_ADDR]
 
     def test_creates_new_bundle_with_wallets_and_keys(self, tmp_path: Path) -> None:
