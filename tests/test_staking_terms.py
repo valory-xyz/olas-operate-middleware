@@ -86,6 +86,25 @@ def test_addresses_are_compared_in_any_case() -> None:
     )
 
 
+def test_contract_without_agent_ids_accepts_none() -> None:
+    """An agent ID reported for a contract that has none is refused."""
+    contract = STAKING[_CHAIN]["mech_marketplace"]
+    terms = get_staking_terms(_CHAIN, contract)
+    assert terms is not None
+    assert terms.agent_ids == ()
+    params = _params(
+        staking_token=terms.staking_token,
+        min_staking_deposit=terms.min_staking_deposit,
+        additional_staking_tokens=terms.additional_staking_tokens,
+        agent_ids=[],
+    )
+    check_staking_params(_CHAIN, contract, params, allow_custom=False)
+    with pytest.raises(ReplyRefusedError, match="agent_ids"):
+        check_staking_params(
+            _CHAIN, contract, {**params, "agent_ids": [999]}, allow_custom=False
+        )
+
+
 @pytest.mark.parametrize("name", ["service_registry", "service_registry_token_utility"])
 def test_custom_contract_uses_the_known_registry(name: str) -> None:
     """Even a contract outside the table can't name another registry or spender."""

@@ -29,7 +29,12 @@ from eth_abi import decode
 from web3 import HTTPProvider, Web3
 
 from operate.ledger import get_default_rpc
-from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
+from operate.ledger.profiles import (
+    CONTRACTS,
+    RELAY_CONTRACTS,
+    SERVICE_MANAGERS,
+    STAKING,
+)
 from operate.ledger.staking_terms import DIRECT_MECH, STAKING_TERMS, marketplace_mech
 from operate.operate_types import Chain
 from operate.utils.safe_address import _PROXY_CREATION_CODE
@@ -76,6 +81,9 @@ _STAKING_VALUES = {
     "getAgentIds": "uint256[]",
 }
 _CHECKER_VALUES = {"mechMarketplace": "address", "agentMech": "address"}
+#: What Relay's deposit contract and approval proxies state on every chain. Its routers state nothing.
+_RELAY_ALLOCATOR = "0x63C1d3E9C646184529C5694630a01C00dF171b56"
+_RELAY_PROXY_OWNER = "0x463cB782c8dd0a1887b77336DfF74D60F006F56E"
 
 
 def _read(
@@ -144,10 +152,38 @@ def _staking_mismatches(w3: Web3, chain: Chain) -> t.List[str]:
     return mismatches
 
 
+def _relay_mismatches(w3: Web3, chain: Chain) -> t.List[str]:
+    """Relay contracts of the table that aren't Relay's on the chain."""
+    relay = RELAY_CONTRACTS[chain]
+    depository = Web3.to_checksum_address(relay.depository)
+    proxies = {
+        Web3.to_checksum_address(address)
+        for address in relay.spenders - {relay.depository}
+    }
+    routers = {
+        Web3.to_checksum_address(address)
+        for address in relay.swap_contracts - relay.spenders
+    }
+    mismatches = [
+        f"{address} has no code"
+        for address in {depository, *proxies, *routers}
+        if not w3.eth.get_code(address)
+    ]
+    stated = _read(w3, [depository], {"allocator": "address"})
+    if stated[depository]["allocator"] != _RELAY_ALLOCATOR:
+        mismatches.append(f"{depository} isn't the deposit contract: {stated}")
+    mismatches += [
+        f"{address} isn't an approval proxy: {values}"
+        for address, values in _read(w3, proxies, {"owner": "address"}).items()
+        if values["owner"] != _RELAY_PROXY_OWNER
+    ]
+    return mismatches
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("chain", list(SERVICE_MANAGERS), ids=lambda chain: chain.value)
 def test_tables_match_chain(chain: Chain) -> None:
-    """Service manager, Safe factory and every staking contract are as in the tables."""
+    """Service manager, Safe factory, staking and Relay contracts are as in the tables."""
     w3 = Web3(HTTPProvider(get_default_rpc(chain)))
     assert w3.eth.chain_id == chain.id
 
@@ -159,3 +195,4 @@ def test_tables_match_chain(chain: Chain) -> None:
     assert w3.eth.get_code(Web3.to_checksum_address(SAFE_CONTRACT))
 
     assert _staking_mismatches(w3, chain) == []
+    assert _relay_mismatches(w3, chain) == []
