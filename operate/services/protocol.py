@@ -84,12 +84,14 @@ from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     MultiSendOperation,
     MultiSendSubTx,
+    NATIVE_TRANSFER_GAS,
     NO_SUCH_FUNCTION_ERRORS,
     SafeOperation,
     hash_payload_to_hex,
     is_rpc_error,
     normalize_multisend_sub_tx,
     normalize_tx_data_to_bytes,
+    settled,
     skill_input_hex_to_payload,
 )
 from operate.utils.safe_address import agent_wallet_payload
@@ -200,7 +202,7 @@ class GnosisSafeTransaction:
         # gasleft() behavior from 63/64 forwarding across nested Safe calls),
         # gas ends up below the EIP intrinsic minimum. Apply caller-provided
         # fallback so the tx is still submitted with a workable gas limit.
-        if tx.get("gas", 0) < 21_000 and self._gas_fallback > 0:
+        if tx.get("gas", 0) < NATIVE_TRANSFER_GAS and self._gas_fallback > 0:
             tx["gas"] = self._gas_fallback
             # Estimation also fails on a real revert: raise rather than pay gas for it.
             try:
@@ -216,13 +218,7 @@ class GnosisSafeTransaction:
         return t.cast(t.Dict, tx)
 
     def settle(self) -> TxReceipt:
-        """Settle the transaction.
-
-        Raises ``ChainInteractionError`` if the transaction is mined but
-        reverts (status 0): ``TxSettler`` does not raise on a reverted receipt,
-        so without this guard a silently-reverted Safe tx would be returned as
-        a success and callers would proceed believing on-chain state changed.
-        """
+        """Settle the transaction; raises ``ChainInteractionError`` if it reverts."""
         with wrap_gas_spike_as_insufficient_funds(
             self.chain_type.value,
             "settle Safe transaction",
@@ -230,7 +226,7 @@ class GnosisSafeTransaction:
             signer_address=self.crypto.address,
         ):
             try:
-                settler = (
+                receipt = settled(
                     TxSettler(
                         ledger_api=self.ledger_api,
                         crypto=self.crypto,
@@ -239,10 +235,9 @@ class GnosisSafeTransaction:
                         timeout=ON_CHAIN_INTERACT_TIMEOUT,
                         retries=ON_CHAIN_INTERACT_RETRIES,
                         sleep=ON_CHAIN_INTERACT_SLEEP,
-                    )
-                    .transact()
-                    .settle()
-                )
+                    ),
+                    name="Safe transaction",
+                ).tx_receipt
             except ChainInteractionError as e:
                 # TxSettler wraps a builder error in a plain ChainInteractionError.
                 cause = e.__cause__
@@ -250,11 +245,6 @@ class GnosisSafeTransaction:
                     raise cause from None  # pylint: disable=raising-non-exception
                 raise
 
-        receipt = settler.tx_receipt
-        if receipt is not None and receipt.get("status") == 0:
-            raise ChainInteractionError(
-                f"Safe transaction {settler.tx_hash} reverted on-chain."
-            )
         return t.cast(TxReceipt, receipt)
 
 

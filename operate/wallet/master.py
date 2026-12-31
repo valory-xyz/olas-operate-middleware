@@ -92,6 +92,7 @@ from operate.utils.gnosis import (
 )
 from operate.utils.gnosis import create_safe as create_gnosis_safe
 from operate.utils.gnosis import (
+    drainable_amount,
     estimate_transfer_tx_fee,
     gas_fees_spent_in_tx,
     get_asset_balance,
@@ -152,7 +153,7 @@ class CreateSafeResult(t.TypedDict):
 
 
 class DrainResult(t.NamedTuple):
-    """Amount moved per asset, and the assets left behind, except native below its own gas."""
+    """Balance drained per asset (native of an EOA includes its gas), and the assets left behind, except native below its own gas."""
 
     moved: t.Dict[str, int]
     left: t.List[str]
@@ -448,7 +449,7 @@ class EthereumMasterWallet(
             fresh_fee = estimate_transfer_tx_fee(
                 chain=chain, sender_address=self.address, to=to
             )
-            drain_amount = int(balance - fresh_fee * multiplier)
+            drain_amount = drainable_amount(balance, fresh_fee, multiplier)
             if drain_amount <= 0:
                 raise InsufficientFundsException(
                     f"Cannot drain EOA {self.address} on {chain.name}: "
@@ -985,7 +986,7 @@ class EthereumMasterWallet(
                     fee = estimate_transfer_tx_fee(
                         chain=chain, sender_address=self.address, to=withdrawal_address
                     )
-                    if balance <= fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER:
+                    if drainable_amount(balance, fee) <= 0:
                         logger.warning(
                             f"{balance} native units of {self.address} on {chain.value} "
                             f"stay: they don't cover their transfer fee of {fee}"

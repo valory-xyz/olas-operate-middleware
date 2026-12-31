@@ -1571,12 +1571,14 @@ class TestEthereumDrainTransferException:
     def _drain_eoa(
         tmp_path: Path, balances: t.List[t.Any], transfer: t.Any = ()
     ) -> t.Tuple[DrainResult, MagicMock]:
-        """Drain an EOA with one token; a native transfer needs more than 11 native units."""
+        """Drain an EOA with one token; a native transfer needs at least 12 native units."""
         wallet = _make_wallet(tmp_path)
         with (
             patch.object(wallet, "get_balance", side_effect=balances) as get_balance,
             patch.object(wallet, "transfer", side_effect=transfer) as mock_transfer,
-            patch("operate.wallet.master.estimate_transfer_tx_fee", return_value=10),
+            patch(
+                "operate.wallet.master.estimate_transfer_tx_fee", return_value=10
+            ) as estimate,
             patch(
                 "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
                 {Chain.GNOSIS.id: [TOKEN_ADDR]},
@@ -1589,6 +1591,12 @@ class TestEthereumDrainTransferException:
             assert read.kwargs["from_safe"] is False
             assert read.kwargs["rpc"] == "https://rpc.test"
         assert get_balance.call_args.kwargs["asset"] == ZERO_ADDRESS
+        for asked in estimate.call_args_list:
+            assert asked.kwargs == {
+                "chain": Chain.GNOSIS,
+                "sender_address": wallet.address,
+                "to": "0xWithdrawal",
+            }
         return result, mock_transfer
 
     def test_a_failed_eoa_transfer_leaves_its_asset(self, tmp_path: Path) -> None:

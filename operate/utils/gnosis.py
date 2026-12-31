@@ -82,7 +82,7 @@ def is_rpc_error(error: Exception) -> bool:
 # is free.
 _ERC20_TRANSFER_GAS_FALLBACK = 65_000
 #: The least that any transaction costs.
-_NATIVE_TRANSFER_GAS = 21_000
+NATIVE_TRANSFER_GAS = 21_000
 
 
 class SafeOperation(Enum):
@@ -229,13 +229,18 @@ def skill_input_hex_to_payload(payload: str) -> dict:
     return tx_params
 
 
-def settled_tx_hash(settler: TxSettler) -> str:
-    """Send a transaction and return its hash; raises if it reverts, which TxSettler doesn't."""
+def settled(settler: TxSettler, name: str = "Transaction") -> TxSettler:
+    """Send a transaction and wait for it; raises if it reverts, which TxSettler doesn't."""
     settler = settler.transact().settle()
     receipt = settler.tx_receipt
     if receipt is not None and receipt.get("status") == 0:
-        raise ChainInteractionError(f"Transaction {settler.tx_hash} reverted on-chain.")
-    return settler.tx_hash
+        raise ChainInteractionError(f"{name} {settler.tx_hash} reverted on-chain.")
+    return settler
+
+
+def settled_tx_hash(settler: TxSettler) -> str:
+    """Send a transaction and return its hash; raises if it reverts."""
+    return settled(settler).tx_hash
 
 
 def create_safe(
@@ -907,7 +912,7 @@ def transfer_erc20_from_eoa(
         # Submitting that tx is rejected as "intrinsic gas too low" and
         # TxSettler then reprices it (fee only, never gas) until it times out.
         # Apply a bounded ERC20-transfer fallback so the transfer is sent.
-        if tx.get("gas", 0) < _NATIVE_TRANSFER_GAS:
+        if tx.get("gas", 0) < NATIVE_TRANSFER_GAS:
             tx["gas"] = _ERC20_TRANSFER_GAS_FALLBACK
         return tx
 
@@ -975,7 +980,7 @@ def estimate_transfer_tx_fee(
         raise_on_try=False,
     )
     # A failed gas estimate leaves 0, for example when the sender can't pay for the gas.
-    chain_fee = max(tx["gas"], _NATIVE_TRANSFER_GAS) * tx["maxFeePerGas"]
+    chain_fee = max(tx["gas"], NATIVE_TRANSFER_GAS) * tx["maxFeePerGas"]
     # Nitro folds the L1 component into eth_estimateGas, so adding
     # get_l1_data_fee double counts: that is why Robinhood is left out.
     # Arbitrum One stays for now — it over-reserves ~3%, to be changed separately.
@@ -987,6 +992,13 @@ def estimate_transfer_tx_fee(
     ):
         chain_fee += ledger_api.get_l1_data_fee(tx)
     return chain_fee
+
+
+def drainable_amount(
+    balance: int, fee: int, multiplier: float = DEFAULT_GAS_ESTIMATE_MULTIPLIER
+) -> int:
+    """What a native drain can send after its gas reserve; not positive if it can't pay for it."""
+    return balance - int(fee * multiplier)
 
 
 def drain_eoa(
@@ -1018,7 +1030,7 @@ def drain_eoa(
             ledger_api=ledger_api,
         )
         balance = ledger_api.get_balance(crypto.address)
-        amount = balance - int(chain_fee * multiplier)
+        amount = drainable_amount(balance, chain_fee, multiplier)
         if amount <= 0:
             raise InsufficientFundsException(
                 f"Cannot drain EOA {crypto.address} on {chain.name}: "

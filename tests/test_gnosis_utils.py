@@ -43,6 +43,7 @@ from operate.utils.gnosis import (
     add_owner,
     create_safe,
     drain_eoa,
+    drainable_amount,
     estimate_transfer_tx_fee,
     gas_fees_spent_in_tx,
     get_asset_balance,
@@ -1415,6 +1416,23 @@ class TestEstimateTransferTxFee:
             fee = estimate_transfer_tx_fee(Chain.MODE, "0xSender", "0xTo")
 
         assert fee == 21000 * 500 + 1000
+
+
+@pytest.mark.parametrize(
+    ("balance", "fee", "multiplier", "amount"),
+    [
+        (12, 11, 1.1, 0),
+        (13, 11, 1.1, 1),
+        (10, 11, 1.1, -2),
+        (100, 10, 1.5, 85),
+        (10**18 + 1, 10, 1.1, 10**18 - 10),
+    ],
+)
+def test_drainable_amount(
+    balance: int, fee: int, multiplier: float, amount: int
+) -> None:
+    """The gas reserve is rounded down, and large balances stay exact."""
+    assert drainable_amount(balance, fee, multiplier) == amount
 
 
 class TestDrainEoa:

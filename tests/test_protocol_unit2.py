@@ -2018,7 +2018,10 @@ class TestGnosisSafeTransactionSettle:
         settler.tx_hash = "0xdeadbeef"
 
         with patch("operate.services.protocol.TxSettler", mock_txsettler_cls):
-            with pytest.raises(ChainInteractionError, match="reverted on-chain"):
+            with pytest.raises(
+                ChainInteractionError,
+                match="^Safe transaction 0xdeadbeef reverted on-chain.$",
+            ):
                 gst.settle()
 
     def test_settle_gas_error_raises_insufficient_funds(self) -> None:
