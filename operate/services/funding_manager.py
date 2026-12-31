@@ -61,7 +61,13 @@ from operate.ledger.profiles import (
     get_asset_name,
     is_native_erc20_face,
 )
-from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
+from operate.operate_types import (
+    Chain,
+    ChainAmounts,
+    LedgerType,
+    OnChainState,
+    to_checksum_if_address,
+)
 from operate.serialization import BigInt
 from operate.services.protocol import EthSafeTxBuilder, StakingManager, StakingState
 from operate.services.service import NON_EXISTENT_TOKEN, Service
@@ -108,18 +114,6 @@ class DestinationTargets(t.NamedTuple):
     """Per-token net shortfall on the home chain (zero entry = covered)."""
     eoa_used: t.Dict[str, int]
     """Per-token home-chain Master EOA balance the requirements counted."""
-
-
-def _service_erc20_tokens(service: Service, chain: Chain) -> t.Set[str]:
-    """ERC-20s a service may hold on a chain: the known ones plus its requirements."""
-    required = service.chain_configs[
-        chain.value
-    ].chain_data.user_params.fund_requirements.keys()
-    return {
-        token
-        for token in set(erc20_tokens_excluding_native_face(chain)) | set(required)
-        if token != ZERO_ADDRESS and not is_native_erc20_face(chain, token)
-    }
 
 
 class FundingManager:  # pylint: disable=too-many-instance-attributes
@@ -171,7 +165,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         self.logger.info(
             f"Draining service agents {service.name} ({service_config_id=})"
         )
-        tokens = _service_erc20_tokens(service, chain)
+        tokens = self._service_erc20_tokens(service, chain)
 
         for agent_address in service.agent_addresses:
             ethereum_crypto = self.keys_manager.get_crypto_instance(agent_address)
@@ -399,7 +393,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         )
 
         # Collect drainable amounts: ERC20 tokens first, native last.
-        tokens = _service_erc20_tokens(service, chain)
+        tokens = self._service_erc20_tokens(service, chain)
 
         to_drain: t.List[Transfer] = []
         for token_address in tokens:
@@ -453,6 +447,25 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 f"({service_config_id=})"
             )
 
+    def _service_erc20_tokens(self, service: Service, chain: Chain) -> t.Set[str]:
+        """ERC-20s a service may hold on a chain (known ones plus its requirements), each once."""
+        required = service.chain_configs[
+            chain.value
+        ].chain_data.user_params.fund_requirements.keys()
+        tokens: t.Set[str] = set()
+        for token in set(erc20_tokens_excluding_native_face(chain)) | set(required):
+            if token == ZERO_ADDRESS or is_native_erc20_face(chain, token):
+                continue
+            address = to_checksum_if_address(token)
+            if not Web3.is_address(address):
+                self.logger.warning(
+                    f"Skipping invalid token address in config: {token!r} "
+                    f"(service_config_id={service.service_config_id}, chain={chain.value})"
+                )
+                continue
+            tokens.add(address)
+        return tokens
+
     def get_safe_withdrawable_balance(
         self, service: Service, chain: Chain
     ) -> t.Dict[str, t.Any]:
@@ -470,7 +483,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         service_safe = chain_data.multisig
 
         # Collect all token addresses in scope
-        tokens = _service_erc20_tokens(service, chain)
+        tokens = self._service_erc20_tokens(service, chain)
 
         withdrawable_amounts: t.Dict[str, str] = {}
 
@@ -480,11 +493,6 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
         # ERC20 balances
         for token_address in tokens:
-            if not Web3.is_address(token_address):
-                self.logger.warning(
-                    f"Skipping invalid token address in config: {token_address!r}"
-                )
-                continue
             token_instance = registry_contracts.erc20.get_instance(
                 ledger_api=ledger_api,
                 contract_address=token_address,

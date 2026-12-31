@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+from web3 import Web3
 
 from operate.constants import (
     MASTER_SAFE_PLACEHOLDER,
@@ -608,10 +609,6 @@ class TestDrainServiceSafe:
                 "operate.services.funding_manager.make_chain_ledger_api",
                 return_value=ledger_api,
             ),
-            patch(
-                "operate.services.funding_manager.Web3.to_checksum_address",
-                return_value=AGENT_ADDR,
-            ),
             patch("operate.services.funding_manager.EthSafeTxBuilder"),
             patch(
                 "operate.services.funding_manager.get_owners",
@@ -637,7 +634,11 @@ class TestDrainServiceSafe:
 
         mock_transfer.assert_called_once()
         assert mock_transfer.call_args.kwargs["transfers"] == [
-            Transfer(to=AGENT_ADDR, asset=TOKEN_ADDR, amount=1000)
+            Transfer(
+                to=Web3.to_checksum_address(AGENT_ADDR),
+                asset=Web3.to_checksum_address(TOKEN_ADDR),
+                amount=1000,
+            )
         ]
 
     def test_erc20_owners_are_master_safe_calls_sftxb(self) -> None:

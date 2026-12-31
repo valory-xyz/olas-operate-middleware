@@ -118,11 +118,34 @@ class TestGetAssetName:
         result = get_asset_name(Chain.ETHEREUM, olas_address)
         assert result == "OLAS"
 
-    def test_unknown_address_returns_address_itself(self) -> None:
+    @pytest.mark.parametrize(
+        ("tokens", "name"),
+        [(OLAS, "OLAS"), (USDC, "USDC"), (WRAPPED_NATIVE_ASSET, "WETH")],
+    )
+    @pytest.mark.parametrize("respell", [str.lower, str.swapcase])
+    def test_known_token_is_named_whatever_its_spelling(
+        self,
+        tokens: t.Dict[Chain, str],
+        name: str,
+        respell: t.Callable[[str], str],
+    ) -> None:
+        """Letter case does not matter when naming a known token."""
+        address = "0x" + respell(tokens[Chain.ETHEREUM][2:])
+        assert get_asset_name(Chain.ETHEREUM, address) == name
+
+    @pytest.mark.parametrize(
+        "unknown", ["0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", ""]
+    )
+    def test_unknown_address_returns_address_itself(self, unknown: str) -> None:
         """Test an unknown address is returned unchanged."""
-        unknown = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
         result = get_asset_name(Chain.GNOSIS, unknown)
         assert result == unknown
+
+
+def test_token_tables_use_checksum_spelling() -> None:
+    """Known tokens are matched by exact text, so each is in checksum spelling."""
+    addresses = {addr for tokens in ERC20_TOKENS.values() for addr in tokens.values()}
+    assert {addr for addr in addresses if not Web3.is_checksum_address(addr)} == set()
 
 
 class TestGetAssetSymbol:
