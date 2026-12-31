@@ -2450,7 +2450,7 @@ Refusals are a `400` with `error_code` `SERVICE_PACKAGE_NOT_ALLOWED` or `ENV_VAR
 }
 ```
 
-For a chain the service already has, an entry in the template's `configurations` updates that chain's `user_params` and, when it carries `rpc`, its `ledger_config.rpc`. Its on-chain data (instances, token, multisig) is kept.
+For a chain the service already has, an entry in the template's `configurations` updates that chain's `user_params` and, when it carries `rpc`, its `ledger_config.rpc`. Its on-chain data (instances, token, multisig, initial_funding_pending) is kept. `chain_data.initial_funding_pending` is `true` while a new Agent Safe still has to get its initial funding, else `null`.
 
 **Response (Success - 200):**
 

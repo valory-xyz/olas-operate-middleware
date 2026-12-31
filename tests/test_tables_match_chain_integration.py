@@ -73,6 +73,7 @@ _STAKING_VALUES = {
     "serviceRegistryTokenUtility": "address",
     "serviceRegistry": "address",
     "activityChecker": "address",
+    "getAgentIds": "uint256[]",
 }
 _CHECKER_VALUES = {"mechMarketplace": "address", "agentMech": "address"}
 
@@ -117,6 +118,7 @@ def _staking_mismatches(w3: Web3, chain: Chain) -> t.List[str]:
                 {second_token: found["secondTokenAmount"]} if second_token else {},
                 terms.additional_staking_tokens,
             ),
+            "agent IDs": (found["getAgentIds"], terms.agent_ids),
             "spender": (
                 found["serviceRegistryTokenUtility"],
                 CONTRACTS[chain]["service_registry_token_utility"],

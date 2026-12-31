@@ -27,6 +27,7 @@ import logging
 import os
 import tempfile
 import typing as t
+from copy import deepcopy
 from enum import Enum
 from functools import cache, cached_property
 from pathlib import Path
@@ -39,7 +40,6 @@ from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainConfigs, ChainType, ContractConfigs
 from autonomy.chain.constants import (
     MULTISEND_CONTRACT,
-    POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT,
     RECOVERY_MODULE_CONTRACT,
     SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT,
 )
@@ -47,7 +47,6 @@ from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.metadata import publish_metadata
 from autonomy.chain.service import (
     get_agent_instances,
-    get_poly_safe_deployment_payload,
     get_service_info,
     get_token_deposit_amount,
 )
@@ -80,7 +79,7 @@ from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
 from operate.operate_types import Chain as OperateChain
 from operate.operate_types import ContractAddresses
 from operate.services.service import NON_EXISTENT_TOKEN
-from operate.utils import concurrent_execute
+from operate.utils import concurrent_execute, same_address
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     MultiSendOperation,
@@ -397,12 +396,20 @@ class StakingManager:
         }
         return output
 
+    @staticmethod
+    def forget_staking_params() -> None:
+        """Read the staking params from the RPC again the next time."""
+        StakingManager._get_staking_params.cache_clear()
+
     def get_staking_params(self, staking_contract: str) -> t.Dict:
         """Get staking params"""
-        return StakingManager._get_staking_params(
-            chain=self.chain,
-            staking_contract=staking_contract,
-            rpc=self._rpc,
+        # A copy, as callers may change what they get.
+        return deepcopy(
+            StakingManager._get_staking_params(
+                chain=self.chain,
+                staking_contract=staking_contract,
+                rpc=self._rpc,
+            )
         )
 
     def staking_state(
@@ -929,7 +936,7 @@ class _ChainUtil:
         """Get service manager contract address."""
         reported = ContractConfigs.service_manager.contracts[self.chain_type]
         expected = SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
-        if reported.lower() != expected.lower():
+        if not same_address(reported, expected):
             raise ReplyRefusedError(
                 f"The service manager on {self.chain_type.value} is reported at "
                 f"{reported}, not at {expected}."
@@ -1587,8 +1594,6 @@ class EthSafeTxBuilder(_ChainUtil):
         service_id: int,
         master_safe: str,
         reuse_multisig: bool = False,
-        use_poly_safe: bool = False,
-        agent_eoa_crypto: t.Optional[Crypto] = None,
         skip_owner_check: bool = False,
         new_wallet_salt: t.Optional[int] = None,
     ) -> t.List[t.Dict[str, t.Any]]:
@@ -1613,15 +1618,6 @@ class EthSafeTxBuilder(_ChainUtil):
                 raise ValueError(error)
             deployment_payload = _deployment_payload
             wrapper_contract = RECOVERY_MODULE_CONTRACT
-        elif use_poly_safe:
-            if not agent_eoa_crypto:
-                raise ValueError("Crypto object must be provided for Poly Safe.")
-            deployment_payload = get_poly_safe_deployment_payload(
-                ledger_api=self.ledger_api,
-                chain_type=self.chain_type,
-                crypto=agent_eoa_crypto,
-            )
-            wrapper_contract = POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT
         else:
             if new_wallet_salt is None:
                 raise ValueError("A new Agent Wallet needs a number.")

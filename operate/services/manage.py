@@ -38,6 +38,7 @@ from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
 from autonomy.chain.metadata import IPFS_URI_PREFIX
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     AGENT_LOG_DIR,
@@ -59,6 +60,7 @@ from operate.data.contracts.requester_activity_checker.contract import (
 from operate.exceptions import (
     AgentCouldNotEnableRecoveryModuleError,
     RecoveryModuleNotEnabledError,
+    ReplyRefusedError,
     RetiredStakingProgramError,
 )
 from operate.keys import KeysManager
@@ -182,6 +184,9 @@ def _sum_erc20_transfers_from(
             total += int.from_bytes(bytes(log["data"]), "big")
     return total
 
+
+# What a call raises when the contract doesn't have the function.
+_NO_SUCH_FUNCTION = (ContractLogicError, BadFunctionCallOutput)
 
 _EnableFailure = t.Union[RecoveryModuleNotEnabledError, InsufficientFundsException]
 _ENABLE_ERRORS = t.get_args(_EnableFailure)
@@ -540,8 +545,8 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 return MechChoice(marketplace=None, mech=mech, service_id=0)
             self.logger.warning(f"Unknown mech {mech}, using the default one.")
             return DIRECT_MECH
-        except Exception:  # pylint: disable=broad-except
-            self.logger.debug(f"No direct mech: {traceback.format_exc()}")
+        except _NO_SUCH_FUNCTION as e:
+            self.logger.debug(f"No direct mech: {type(e).__name__}")
 
         try:
             # Try if activity checker is a RequesterActivityChecker contract
@@ -558,10 +563,10 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 .functions.mechMarketplace()
                 .call()
             )
-        except Exception as e:  # pylint: disable=broad-except
+        except (*_NO_SUCH_FUNCTION, KeyError) as e:
             self.logger.warning(
                 f"No known mech for the staking contract on {chain}, "
-                f"using the default one: {e!r}"
+                f"using the default one: {type(e).__name__}"
             )
             return DIRECT_MECH
 
@@ -570,12 +575,17 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
     ) -> t.Dict:
         """Staking params to sign with; refused if they aren't the ones Pearl expects."""
         params = sftxb.get_staking_params(staking_contract=staking_contract)
-        check_staking_params(
-            chain=Chain(chain),
-            staking_contract=staking_contract,
-            params=params,
-            allow_custom=self.allow_custom_staking,
-        )
+        try:
+            check_staking_params(
+                chain=Chain(chain),
+                staking_contract=staking_contract,
+                params=params,
+                allow_custom=self.allow_custom_staking,
+            )
+        except ReplyRefusedError:
+            # A retry asks the RPC again.
+            StakingManager.forget_staking_params()
+            raise
         return params
 
     def _deploy_service_onchain_from_safe(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches  # pragma: no cover
@@ -607,7 +617,6 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         )
 
         current_agent_id = None
-        unsaved_wallet: t.Optional[str] = None
         on_chain_state = OnChainState.NON_EXISTENT
         if chain_data.token > -1:
             self.logger.info("Syncing service state")
@@ -620,10 +629,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 reported=info["multisig"],
                 master_safe=safe,
             ):
-                # Saved at the end, so that a retry still funds it.
-                unsaved_wallet = info["multisig"]
-            else:
-                chain_data.multisig = info["multisig"]
+                # The run that created it stopped before the funding.
+                chain_data.initial_funding_pending = True
+            chain_data.multisig = info["multisig"]
             chain_data.instances = info["instances"]
             current_agent_id = info["canonical_agents"][0]  # TODO Allow multiple agents
             service.store()
@@ -644,16 +652,6 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             if user_params.use_staking
             else None
-        )
-
-        recovery_module_error = self._try_enable_recovery_module(
-            service_config_id=service_config_id, chain=chain
-        )
-
-        _stop_refused_reuse_before_txs(
-            recovery_module_error=recovery_module_error,
-            on_chain_state=on_chain_state,
-            swap_plan=_SwapPlan.UNDECIDED,
         )
 
         fallback_params = dict(  # nosec
@@ -871,6 +869,21 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         self.logger.info(f"{target_staking_params['min_staking_deposit']=}")
         self.logger.info(f"{is_first_mint=}")
         self.logger.info(f"{is_update=}")
+
+        if is_update or on_chain_state != OnChainState.DEPLOYED:
+            # Refuse another service manager before the first transaction, too. A
+            # restart of a deployed service doesn't use it.
+            _ = sftxb.service_manager_address
+
+        recovery_module_error = self._try_enable_recovery_module(
+            service_config_id=service_config_id, chain=chain
+        )
+
+        _stop_refused_reuse_before_txs(
+            recovery_module_error=recovery_module_error,
+            on_chain_state=on_chain_state,
+            swap_plan=_SwapPlan.UNDECIDED,
+        )
 
         # For an update, prefer folding the teardown (unstake → terminate →
         # unbond → recover_access) into the update mega-batch below so the whole
@@ -1314,9 +1327,13 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         check_same_wallet(
             Chain(chain),
             info["multisig"],
-            new_wallet or unsaved_wallet or chain_data.multisig,
+            new_wallet or chain_data.multisig,
         )
-        if deployed:
+        # Not for an update that waits for the staking period: the previous key owns it.
+        if deployed or (
+            not is_update
+            and OnChainState(info["service_state"]) == OnChainState.DEPLOYED
+        ):
             check_wallet_owners(
                 sftxb.ledger_api,
                 Chain(chain),
@@ -1325,13 +1342,18 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
         chain_data.instances = info["instances"]
         chain_data.multisig = info["multisig"]
+        if new_wallet is not None:
+            chain_data.initial_funding_pending = True
         service.store()
 
-        if new_wallet is not None:
-            self.funding_manager.fund_service_initial(service)
-        elif unsaved_wallet is not None:
-            # An earlier run stopped before the funding.
-            self.funding_manager.topup_service_initial(service)
+        if chain_data.initial_funding_pending:
+            if new_wallet is not None:
+                self.funding_manager.fund_service_initial(service)
+            else:
+                # An earlier run may have sent a part of it.
+                self.funding_manager.topup_service_initial(service)
+            chain_data.initial_funding_pending = None
+            service.store()
 
         # Set ERC8004 agent wallet if not set already
         try:
@@ -1694,6 +1716,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 "Service cannot be terminated on-chain: cannot unstake yet."
             )
             return
+
+        # Refuse another service manager before the claim.
+        _ = sftxb.service_manager_address
 
         if is_staked:
             # Claim + reward transfer stays separate (different signer

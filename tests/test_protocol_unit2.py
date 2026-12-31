@@ -26,7 +26,6 @@ import pytest
 from autonomy.chain.config import ChainType
 from autonomy.chain.constants import (
     MULTISEND_CONTRACT,
-    POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT,
     RECOVERY_MODULE_CONTRACT,
     SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT,
 )
@@ -1634,27 +1633,22 @@ class TestGetDeployDataFromSafe:
         return mock_smi, MagicMock()
 
     @pytest.mark.parametrize(
-        ("reuse_multisig", "use_poly_safe", "wrapper", "payload"),
+        ("reuse_multisig", "wrapper", "payload"),
         [
-            (False, False, "0xSafeWithRecovery", "new_safe_payload"),
-            (False, True, "0xPolySafeWithRecovery", "poly_payload"),
-            (True, False, "0xRecoveryModule", "reuse_payload"),
-            # Reuse wins: a reused Safe is never replaced by a new Poly Safe.
-            (True, True, "0xRecoveryModule", "reuse_payload"),
+            (False, "0xSafeWithRecovery", "new_safe_payload"),
+            (True, "0xRecoveryModule", "reuse_payload"),
         ],
-        ids=["new-safe", "new-poly-safe", "reuse", "reuse-over-poly"],
+        ids=["new-safe", "reuse"],
     )
     def test_deploys_through_the_wrapper_and_payload_of_its_branch(
-        self, reuse_multisig: bool, use_poly_safe: bool, wrapper: str, payload: str
+        self, reuse_multisig: bool, wrapper: str, payload: str
     ) -> None:
         """Each branch deploys with its own recovery-module wrapper and payload."""
         builder = _make_eth_safe_tx_builder()
         mock_smi = MagicMock()
         mock_smi.encode_abi.return_value = _ENCODED
-        agent_crypto = MagicMock()
         wrappers = {
             SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT.name: "0xSafeWithRecovery",
-            POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT.name: "0xPolySafeWithRecovery",
             RECOVERY_MODULE_CONTRACT.name: "0xRecoveryModule",
         }
 
@@ -1683,10 +1677,6 @@ class TestGetDeployDataFromSafe:
                 side_effect={5: "new_safe_payload"}.get,
             ),
             patch(
-                "operate.services.protocol.get_poly_safe_deployment_payload",
-                return_value="poly_payload",
-            ) as poly_payload,
-            patch(
                 "operate.services.protocol.get_reuse_multisig_with_recovery_from_safe_payload",
                 return_value=("reuse_payload", None),
             ),
@@ -1699,13 +1689,8 @@ class TestGetDeployDataFromSafe:
                 service_id=1,
                 master_safe=_MASTER_SAFE,
                 reuse_multisig=reuse_multisig,
-                use_poly_safe=use_poly_safe,
-                agent_eoa_crypto=agent_crypto,
                 new_wallet_salt=5,
             )
-
-        if payload == "poly_payload":
-            assert poly_payload.call_args.kwargs["crypto"] is agent_crypto
 
         assert mock_smi.encode_abi.call_args.kwargs == {
             "abi_element_identifier": "deploy",
@@ -1726,34 +1711,6 @@ class TestGetDeployDataFromSafe:
             _make_eth_safe_tx_builder().get_deploy_data_from_safe(
                 service_id=1, master_safe=_MASTER_SAFE
             )
-
-    def test_new_poly_safe_raises_when_no_crypto(self) -> None:
-        """Raises ValueError when poly safe requested but no agent_eoa_crypto."""
-        builder = _make_eth_safe_tx_builder()
-
-        with (
-            patch.object(builder, "_patch"),
-            patch.object(
-                type(builder),
-                "service_manager_instance",
-                new_callable=PropertyMock,
-                return_value=MagicMock(),
-            ),
-            patch.object(
-                type(builder),
-                "service_manager_address",
-                new_callable=PropertyMock,
-                return_value="0xSM",
-            ),
-        ):
-            with pytest.raises(ValueError, match="Crypto object must be provided"):
-                builder.get_deploy_data_from_safe(
-                    service_id=1,
-                    master_safe=_MASTER_SAFE,
-                    reuse_multisig=False,
-                    use_poly_safe=True,
-                    agent_eoa_crypto=None,
-                )
 
     def test_reuse_multisig_with_recovery_forwards_skip_owner_check(self) -> None:
         """skip_owner_check is forwarded to the recovery payload builder."""

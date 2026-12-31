@@ -23,6 +23,7 @@ import typing as t
 from operate.exceptions import ReplyRefusedError
 from operate.ledger.profiles import CONTRACTS, DEFAULT_PRIORITY_MECH, OLAS, STAKING
 from operate.operate_types import Chain
+from operate.utils import same_address
 
 
 class MechChoice(t.NamedTuple):
@@ -40,6 +41,7 @@ class StakingTerms(t.NamedTuple):
     min_staking_deposit: int
     additional_staking_tokens: t.Dict[str, int]
     mech: MechChoice
+    agent_ids: t.Tuple[int, ...]  # empty: it accepts any agent
 
 
 def marketplace_mech(marketplace: str) -> MechChoice:
@@ -61,147 +63,168 @@ _OPTIMISM_MARKETPLACE = marketplace_mech("0x46C0D07F55d4F9B5Eed2Fc9680B5953e5fd7
 _POLYGON_MARKETPLACE = marketplace_mech("0x343F2B005cF6D70bA610CD9F1F1927049414B582")
 _ROBINHOOD_MARKETPLACE = marketplace_mech("0xa45E64d13A30a51b91ae0eb182e88a40e9b18eD8")
 
-#: Stake in OLAS and mech, by staking program; fixed when a staking contract is created.
-_STAKES_AND_MECHS: t.Dict[Chain, t.Dict[str, t.Tuple[int, MechChoice]]] = {
+#: Stake in OLAS, mech and agent IDs, by staking program; fixed when a staking contract
+#: is created.
+_PROGRAMS: t.Dict[Chain, t.Dict[str, t.Tuple[int, MechChoice, t.Tuple[int, ...]]]] = {
     Chain.BASE: {
-        "meme_base_alpha_2": (50, DIRECT_MECH),
-        "meme_base_beta": (50, DIRECT_MECH),
-        "meme_base_beta_2": (500, DIRECT_MECH),
-        "meme_base_beta_3": (2500, DIRECT_MECH),
-        "marketplace_supply_alpha": (5000, _BASE_MARKETPLACE),
-        "marketplace_demand_alpha_1": (50, _BASE_MARKETPLACE),
-        "marketplace_demand_alpha_2": (500, _BASE_MARKETPLACE),
-        "agents_fun_1": (50, _BASE_MARKETPLACE),
-        "agents_fun_2": (500, _BASE_MARKETPLACE),
-        "agents_fun_3": (2500, _BASE_MARKETPLACE),
-        "pett_ai_agent_1": (10, DIRECT_MECH),
-        "pett_ai_agent_2": (20, DIRECT_MECH),
-        "pett_ai_agent_3": (10, DIRECT_MECH),
-        "pett_ai_agent_4": (20, DIRECT_MECH),
-        "basius_i": (50, _BASE_MARKETPLACE),
-        "basius_ii": (500, _BASE_MARKETPLACE),
-        "basius_iii": (2500, _BASE_MARKETPLACE),
-        "basius_iv": (50, _BASE_MARKETPLACE),
-        "basius_v": (500, _BASE_MARKETPLACE),
-        "basius_vi": (2500, _BASE_MARKETPLACE),
+        "meme_base_alpha_2": (50, DIRECT_MECH, (43,)),
+        "meme_base_beta": (50, DIRECT_MECH, (43,)),
+        "meme_base_beta_2": (500, DIRECT_MECH, (43,)),
+        "meme_base_beta_3": (2500, DIRECT_MECH, (43,)),
+        "marketplace_supply_alpha": (5000, _BASE_MARKETPLACE, ()),
+        "marketplace_demand_alpha_1": (50, _BASE_MARKETPLACE, ()),
+        "marketplace_demand_alpha_2": (500, _BASE_MARKETPLACE, ()),
+        "agents_fun_1": (50, _BASE_MARKETPLACE, (43,)),
+        "agents_fun_2": (500, _BASE_MARKETPLACE, (43,)),
+        "agents_fun_3": (2500, _BASE_MARKETPLACE, (43,)),
+        "pett_ai_agent_1": (10, DIRECT_MECH, (80,)),
+        "pett_ai_agent_2": (20, DIRECT_MECH, (80,)),
+        "pett_ai_agent_3": (10, DIRECT_MECH, (80,)),
+        "pett_ai_agent_4": (20, DIRECT_MECH, (80,)),
+        "basius_i": (50, _BASE_MARKETPLACE, (115,)),
+        "basius_ii": (500, _BASE_MARKETPLACE, (115,)),
+        "basius_iii": (2500, _BASE_MARKETPLACE, (115,)),
+        "basius_iv": (50, _BASE_MARKETPLACE, (115,)),
+        "basius_v": (500, _BASE_MARKETPLACE, (115,)),
+        "basius_vi": (2500, _BASE_MARKETPLACE, (115,)),
     },
     Chain.CELO: {
-        "meme_celo_alpha_2": (50, DIRECT_MECH),
+        "meme_celo_alpha_2": (50, DIRECT_MECH, (43,)),
     },
     Chain.GNOSIS: {
-        "pearl_alpha": (10, DIRECT_MECH),
-        "pearl_beta": (20, DIRECT_MECH),
-        "pearl_beta_2": (50, DIRECT_MECH),
-        "pearl_beta_3": (50, DIRECT_MECH),
-        "pearl_beta_4": (50, DIRECT_MECH),
-        "pearl_beta_5": (5, DIRECT_MECH),
-        "pearl_beta_6": (2500, _GNOSIS_LEGACY_MARKETPLACE),
-        "pearl_beta_mech_marketplace": (20, _GNOSIS_LEGACY_MARKETPLACE),
-        "quickstart_beta_hobbyist": (50, DIRECT_MECH),
-        "quickstart_beta_hobbyist_2": (250, DIRECT_MECH),
-        "quickstart_beta_expert": (500, DIRECT_MECH),
-        "quickstart_beta_expert_2": (500, DIRECT_MECH),
-        "quickstart_beta_expert_3": (1000, DIRECT_MECH),
-        "quickstart_beta_expert_4": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_5": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_6": (500, DIRECT_MECH),
-        "quickstart_beta_expert_7": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_8": (1000, DIRECT_MECH),
-        "quickstart_beta_expert_9": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_10": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_11": (5000, DIRECT_MECH),
-        "quickstart_beta_expert_12": (5000, DIRECT_MECH),
+        "pearl_alpha": (10, DIRECT_MECH, (14,)),
+        "pearl_beta": (20, DIRECT_MECH, (25,)),
+        "pearl_beta_2": (50, DIRECT_MECH, (25,)),
+        "pearl_beta_3": (50, DIRECT_MECH, (25,)),
+        "pearl_beta_4": (50, DIRECT_MECH, (25,)),
+        "pearl_beta_5": (5, DIRECT_MECH, (25,)),
+        "pearl_beta_6": (2500, _GNOSIS_LEGACY_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace": (20, _GNOSIS_LEGACY_MARKETPLACE, (25,)),
+        "quickstart_beta_hobbyist": (50, DIRECT_MECH, (25,)),
+        "quickstart_beta_hobbyist_2": (250, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert": (500, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_2": (500, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_3": (1000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_4": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_5": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_6": (500, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_7": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_8": (1000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_9": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_10": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_11": (5000, DIRECT_MECH, (25,)),
+        "quickstart_beta_expert_12": (5000, DIRECT_MECH, (25,)),
         "quickstart_beta_expert_15_mech_marketplace": (
             5000,
             _GNOSIS_LEGACY_MARKETPLACE,
+            (25,),
         ),
         "quickstart_beta_expert_16_mech_marketplace": (
             5000,
             _GNOSIS_LEGACY_MARKETPLACE,
+            (25,),
         ),
         "quickstart_beta_expert_17_mech_marketplace": (
             5000,
             _GNOSIS_LEGACY_MARKETPLACE,
+            (25,),
         ),
         "quickstart_beta_expert_18_mech_marketplace": (
             5000,
             _GNOSIS_LEGACY_MARKETPLACE,
+            (25,),
         ),
-        "pearl_beta_mech_marketplace_1": (2500, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_2": (2500, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_3": (20, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_4": (50, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_5": (5000, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_6": (5000, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_7": (5000, _GNOSIS_MARKETPLACE),
-        "pearl_beta_mech_marketplace_8": (2500, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_1": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_2": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_3": (500, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_4": (1000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_5": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_6": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_7": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_8": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_9": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_10": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_11": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_12": (5000, _GNOSIS_MARKETPLACE),
-        "quickstart_beta_mech_marketplace_expert_13": (5000, _GNOSIS_MARKETPLACE),
-        "mech_marketplace": (50, _GNOSIS_LEGACY_MARKETPLACE),
-        "marketplace_supply_alpha": (5000, _GNOSIS_MARKETPLACE),
-        "marketplace_demand_alpha_1": (50, _GNOSIS_MARKETPLACE),
-        "marketplace_demand_alpha_2": (500, _GNOSIS_MARKETPLACE),
-        "omenstrat_i": (2500, _GNOSIS_MARKETPLACE),
-        "omenstrat_ii": (2500, _GNOSIS_MARKETPLACE),
-        "omenstrat_iii": (20, _GNOSIS_MARKETPLACE),
-        "omenstrat_iv": (50, _GNOSIS_MARKETPLACE),
-        "omenstrat_v": (5000, _GNOSIS_MARKETPLACE),
-        "omenstrat_vi": (5000, _GNOSIS_MARKETPLACE),
-        "omenstrat_vii": (5000, _GNOSIS_MARKETPLACE),
-        "omenstrat_viii": (50, _GNOSIS_MARKETPLACE),
-        "omenstrat_ix": (2500, _GNOSIS_MARKETPLACE),
-        "omenstrat_x": (5000, _GNOSIS_MARKETPLACE),
-        "connect_i": (2500, _GNOSIS_MARKETPLACE),
-        "connect_ii": (5000, _GNOSIS_MARKETPLACE),
+        "pearl_beta_mech_marketplace_1": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_2": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_3": (20, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_4": (50, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_5": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_6": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_7": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "pearl_beta_mech_marketplace_8": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_1": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_2": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_3": (500, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_4": (1000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_5": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_6": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_7": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_8": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_9": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "quickstart_beta_mech_marketplace_expert_10": (
+            5000,
+            _GNOSIS_MARKETPLACE,
+            (25,),
+        ),
+        "quickstart_beta_mech_marketplace_expert_11": (
+            5000,
+            _GNOSIS_MARKETPLACE,
+            (25,),
+        ),
+        "quickstart_beta_mech_marketplace_expert_12": (
+            5000,
+            _GNOSIS_MARKETPLACE,
+            (25,),
+        ),
+        "quickstart_beta_mech_marketplace_expert_13": (
+            5000,
+            _GNOSIS_MARKETPLACE,
+            (25,),
+        ),
+        "mech_marketplace": (50, _GNOSIS_LEGACY_MARKETPLACE, ()),
+        "marketplace_supply_alpha": (5000, _GNOSIS_MARKETPLACE, ()),
+        "marketplace_demand_alpha_1": (50, _GNOSIS_MARKETPLACE, ()),
+        "marketplace_demand_alpha_2": (500, _GNOSIS_MARKETPLACE, ()),
+        "omenstrat_i": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_ii": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_iii": (20, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_iv": (50, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_v": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_vi": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_vii": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_viii": (50, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_ix": (2500, _GNOSIS_MARKETPLACE, (25,)),
+        "omenstrat_x": (5000, _GNOSIS_MARKETPLACE, (25,)),
+        "connect_i": (2500, _GNOSIS_MARKETPLACE, (116,)),
+        "connect_ii": (5000, _GNOSIS_MARKETPLACE, (116,)),
     },
     Chain.MODE: {
-        "optimus_alpha": (20, DIRECT_MECH),
-        "modius_alpha": (20, DIRECT_MECH),
-        "modius_alpha_2": (50, DIRECT_MECH),
-        "modius_alpha_3": (500, DIRECT_MECH),
-        "modius_alpha_4": (2500, DIRECT_MECH),
+        "optimus_alpha": (20, DIRECT_MECH, (40,)),
+        "modius_alpha": (20, DIRECT_MECH, (40,)),
+        "modius_alpha_2": (50, DIRECT_MECH, (40,)),
+        "modius_alpha_3": (500, DIRECT_MECH, (40,)),
+        "modius_alpha_4": (2500, DIRECT_MECH, (40,)),
     },
     Chain.OPTIMISM: {
-        "optimus_alpha_1": (20, DIRECT_MECH),
-        "optimus_alpha_2": (50, DIRECT_MECH),
-        "optimus_alpha_3": (500, DIRECT_MECH),
-        "optimus_alpha_4": (2500, DIRECT_MECH),
-        "optimus_i": (50, _OPTIMISM_MARKETPLACE),
-        "optimus_ii": (500, _OPTIMISM_MARKETPLACE),
-        "optimus_iii": (2500, _OPTIMISM_MARKETPLACE),
-        "optimus_iv": (50, _OPTIMISM_MARKETPLACE),
-        "optimus_v": (500, _OPTIMISM_MARKETPLACE),
-        "optimus_vi": (2500, _OPTIMISM_MARKETPLACE),
+        "optimus_alpha_1": (20, DIRECT_MECH, ()),
+        "optimus_alpha_2": (50, DIRECT_MECH, (40,)),
+        "optimus_alpha_3": (500, DIRECT_MECH, (40,)),
+        "optimus_alpha_4": (2500, DIRECT_MECH, (40,)),
+        "optimus_i": (50, _OPTIMISM_MARKETPLACE, (40,)),
+        "optimus_ii": (500, _OPTIMISM_MARKETPLACE, (40,)),
+        "optimus_iii": (2500, _OPTIMISM_MARKETPLACE, (40,)),
+        "optimus_iv": (50, _OPTIMISM_MARKETPLACE, (40,)),
+        "optimus_v": (500, _OPTIMISM_MARKETPLACE, (40,)),
+        "optimus_vi": (2500, _OPTIMISM_MARKETPLACE, (40,)),
     },
     Chain.POLYGON: {
-        "polygon_beta_1": (50, _POLYGON_MARKETPLACE),
-        "polygon_beta_2": (500, _POLYGON_MARKETPLACE),
-        "polygon_beta_3": (5000, _POLYGON_MARKETPLACE),
-        "polystrat_i": (50, _POLYGON_MARKETPLACE),
-        "polystrat_ii": (500, _POLYGON_MARKETPLACE),
-        "polystrat_iii": (5000, _POLYGON_MARKETPLACE),
-        "polystrat_iv": (50, _POLYGON_MARKETPLACE),
-        "polystrat_v": (500, _POLYGON_MARKETPLACE),
-        "polystrat_vi": (5000, _POLYGON_MARKETPLACE),
-        "polystrat_vii": (50, _POLYGON_MARKETPLACE),
-        "polystrat_viii": (500, _POLYGON_MARKETPLACE),
-        "polystrat_ix": (5000, _POLYGON_MARKETPLACE),
+        "polygon_beta_1": (50, _POLYGON_MARKETPLACE, (86,)),
+        "polygon_beta_2": (500, _POLYGON_MARKETPLACE, (86,)),
+        "polygon_beta_3": (5000, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_i": (50, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_ii": (500, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_iii": (5000, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_iv": (50, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_v": (500, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_vi": (5000, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_vii": (50, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_viii": (500, _POLYGON_MARKETPLACE, (86,)),
+        "polystrat_ix": (5000, _POLYGON_MARKETPLACE, (86,)),
     },
     Chain.ROBINHOOD: {
-        "connect_i": (50, _ROBINHOOD_MARKETPLACE),
-        "connect_ii": (2500, _ROBINHOOD_MARKETPLACE),
-        "connect_iii": (5000, _ROBINHOOD_MARKETPLACE),
+        "connect_i": (50, _ROBINHOOD_MARKETPLACE, (116,)),
+        "connect_ii": (2500, _ROBINHOOD_MARKETPLACE, (116,)),
+        "connect_iii": (5000, _ROBINHOOD_MARKETPLACE, (116,)),
     },
 }
 
@@ -213,10 +236,11 @@ STAKING_TERMS: t.Dict[Chain, t.Dict[str, StakingTerms]] = {
             min_staking_deposit=stake * 10**18,
             additional_staking_tokens={},
             mech=mech,
+            agent_ids=agent_ids,
         )
-        for program_id, (stake, mech) in programs.items()
+        for program_id, (stake, mech, agent_ids) in programs.items()
     }
-    for chain, programs in _STAKES_AND_MECHS.items()
+    for chain, programs in _PROGRAMS.items()
 }
 
 
@@ -230,7 +254,7 @@ def get_staking_terms(
         (
             terms
             for address, terms in STAKING_TERMS.get(chain, {}).items()
-            if address.lower() == staking_contract.lower()
+            if same_address(address, staking_contract)
         ),
         None,
     )
@@ -242,10 +266,12 @@ def is_known_mech(mech: str) -> bool:
     return mech.lower() in {mech_.lower() for mech_ in known}
 
 
-def _lower(value: t.Any) -> t.Any:
-    """`value` with its addresses in lower case."""
+def _comparable(value: t.Any) -> t.Any:
+    """`value` with its addresses in lower case, and a list as a tuple."""
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
     if isinstance(value, dict):
-        return {_lower(key): item for key, item in value.items()}
+        return {_comparable(key): item for key, item in value.items()}
     return value.lower() if isinstance(value, str) else value
 
 
@@ -266,8 +292,9 @@ def check_staking_params(
         expected["staking_token"] = terms.staking_token
         expected["min_staking_deposit"] = terms.min_staking_deposit
         expected["additional_staking_tokens"] = terms.additional_staking_tokens
+        expected["agent_ids"] = terms.agent_ids
     for name, value in expected.items():
-        if _lower(params[name]) != _lower(value):
+        if _comparable(params[name]) != _comparable(value):
             raise ReplyRefusedError(
                 f"{name} of staking contract {staking_contract} on {chain.value} is "
                 f"reported as {params[name]}, not {value}."

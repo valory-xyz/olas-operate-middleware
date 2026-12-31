@@ -53,6 +53,7 @@ def _params(**changed: t.Any) -> t.Dict[str, t.Any]:
         "staking_token": terms.staking_token,
         "min_staking_deposit": terms.min_staking_deposit,
         "additional_staking_tokens": {},
+        "agent_ids": list(terms.agent_ids),
         **changed,
     }
 
