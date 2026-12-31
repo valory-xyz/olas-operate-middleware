@@ -559,10 +559,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
                 .call()
             )
         except Exception as e:  # pylint: disable=broad-except
-            self.logger.debug(f"{e}: {traceback.format_exc()}")
             self.logger.warning(
-                "Cannot determine type of activity checker contract. Using default parameters. "
-                "NOTE: This will be an exception in the future!"
+                f"No known mech for staking contract {staking_contract} on {chain}, "
+                f"using the default one: {e!r}"
             )
             return DIRECT_MECH
 
@@ -608,20 +607,24 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         )
 
         current_agent_id = None
+        unsaved_wallet: t.Optional[str] = None
         on_chain_state = OnChainState.NON_EXISTENT
         if chain_data.token > -1:
             self.logger.info("Syncing service state")
             info = sftxb.info(token_id=chain_data.token)
             on_chain_state = OnChainState(info["service_state"])
-            self._check_reported_wallet(
+            if self._is_unsaved_wallet(
                 sftxb=sftxb,
                 service=service,
                 chain=chain,
                 reported=info["multisig"],
                 master_safe=safe,
-            )
+            ):
+                # Saved at the end, so that a retry still funds it.
+                unsaved_wallet = info["multisig"]
+            else:
+                chain_data.multisig = info["multisig"]
             chain_data.instances = info["instances"]
-            chain_data.multisig = info["multisig"]
             current_agent_id = info["canonical_agents"][0]  # TODO Allow multiple agents
             service.store()
         self.logger.info(f"Service state: {on_chain_state.name}")
@@ -1309,7 +1312,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         # Update local Service
         info = sftxb.info(token_id=chain_data.token)
         check_same_wallet(
-            Chain(chain), info["multisig"], new_wallet or chain_data.multisig
+            Chain(chain),
+            info["multisig"],
+            new_wallet or unsaved_wallet or chain_data.multisig,
         )
         if deployed:
             check_wallet_owners(
@@ -1324,6 +1329,9 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
 
         if new_wallet is not None:
             self.funding_manager.fund_service_initial(service)
+        elif unsaved_wallet is not None:
+            # An earlier run stopped before the funding.
+            self.funding_manager.topup_service_initial(service)
 
         # Set ERC8004 agent wallet if not set already
         try:
@@ -1878,28 +1886,30 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         )
 
     @staticmethod
-    def _check_reported_wallet(
+    def _is_unsaved_wallet(
         sftxb: EthSafeTxBuilder,
         service: Service,
         chain: str,
         reported: str,
         master_safe: str,
-    ) -> None:
-        """Refuse a reported Agent Wallet that is neither the saved one nor the service's own."""
+    ) -> bool:
+        """Whether the reported Agent Wallet has yet to be saved; refused if it isn't the service's."""
         chain_data = service.chain_configs[chain].chain_data
         check_same_wallet(Chain(chain), reported, chain_data.multisig)
         if (
-            chain_data.multisig in (NON_EXISTENT_MULTISIG, ZERO_ADDRESS)
-            and reported != ZERO_ADDRESS
+            chain_data.multisig not in (NON_EXISTENT_MULTISIG, ZERO_ADDRESS)
+            or reported == ZERO_ADDRESS
         ):
-            check_unsaved_wallet(
-                ledger_api=sftxb.ledger_api,
-                chain=Chain(chain),
-                service_id=chain_data.token,
-                reported=reported,
-                agent=service.agent_addresses[0],
-                master_safe=master_safe,
-            )
+            return False
+        check_unsaved_wallet(
+            ledger_api=sftxb.ledger_api,
+            chain=Chain(chain),
+            service_id=chain_data.token,
+            reported=reported,
+            agent=service.agent_addresses[0],
+            master_safe=master_safe,
+        )
+        return True
 
     def _get_deploy_messages(
         self,
@@ -2411,6 +2421,16 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             return outcome
 
+        retired_target = is_retired_staking_program(chain, target_staking_program)
+        staking_params: t.Dict = {}
+        if user_params.use_staking and not retired_target:
+            # Refuse the target before leaving the current staking contract.
+            staking_params = self._get_checked_staking_params(
+                sftxb=sftxb,
+                chain=chain,
+                staking_contract=t.cast(str, target_staking_contract),
+            )
+
         # Determine if the service is staked in a known staking program
         current_staking_program = self._get_current_staking_program(
             service,
@@ -2508,7 +2528,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         self.logger.info(f"{staking_rewards_available=}")
         self.logger.info(f"{staking_slots_available=}")
 
-        if is_retired_staking_program(chain, target_staking_program):
+        if retired_target:
             self.logger.warning(
                 f"Not staking {service_config_id} (token "
                 f"{chain_config.chain_data.token}) on {chain}: its target staking "
@@ -2524,11 +2544,6 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             and on_chain_state == OnChainState.DEPLOYED
         ):
             # Batch all approvals + stake into one tx
-            staking_params = self._get_checked_staking_params(
-                sftxb=sftxb,
-                chain=chain,
-                staking_contract=t.cast(str, target_staking_contract),
-            )
             self.logger.info(f"Approving & staking: {chain_config.chain_data.token}")
             stake_tx = sftxb.new_tx()
 

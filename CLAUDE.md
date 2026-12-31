@@ -280,7 +280,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 
 **Ledger Integration (`operate/ledger/`)**
 - `profiles.py`: Chain configs, RPC endpoints, and token addresses
-- `staking_terms.py`: what each staking contract asks for and the mech it uses; a new program in `STAKING` needs an entry here
+- `staking_terms.py`: what each staking contract asks for and the mech it uses; see `docs/staking-and-onchain-model.md#staking-terms-and-contracts`
 - Supported chains include Arbitrum One, Base, Celo, Ethereum, Gnosis, Mode, Optimism, Polygon, Robinhood
 
 **Account Management (`operate/account/`)**

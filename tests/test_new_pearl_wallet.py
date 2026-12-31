@@ -287,3 +287,19 @@ def test_every_read_logs_unexpected_owners(
         read(wallet)
 
     assert OTHER in logger.warning.call_args.args[0]
+
+
+def test_inferring_the_backup_owner_logs_unexpected_owners(chain: FakeChain) -> None:
+    """A wallet with two other owners has no clear backup wallet, and that is logged."""
+    chain.owners[EXPECTED] = [OWNER, BACKUP, OTHER]
+
+    with (
+        patch("operate.utils.gnosis.logger") as logger,
+        patch(f"{MODULE}.get_default_ledger_api"),
+    ):
+        inferred = EthereumMasterWallet._infer_canonical_backup_owner(  # pylint: disable=protected-access
+            {"address": OWNER, "safes": {"gnosis": EXPECTED}}
+        )
+
+    assert inferred is None
+    assert OTHER in logger.warning.call_args.args[0]

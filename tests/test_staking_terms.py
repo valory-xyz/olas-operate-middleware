@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from operate.cli import OperateApp
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
 from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
@@ -133,3 +134,11 @@ def test_unstake_from_unknown_contract(tmp_path: Path) -> None:
         == _UNKNOWN_CONTRACT
     )
     sftxb.new_tx.return_value.add.return_value.settle.assert_called_once()
+
+
+@pytest.mark.parametrize("allowed", [None, True])
+def test_custom_staking_is_off_unless_asked_for(allowed: t.Optional[bool]) -> None:
+    """Only a caller that asks for it gets a manager that allows custom contracts."""
+    kwargs = {} if allowed is None else {"allow_custom_staking": allowed}
+    manager = OperateApp.service_manager(MagicMock(_services=Path()), **kwargs)
+    assert manager.allow_custom_staking is bool(allowed)

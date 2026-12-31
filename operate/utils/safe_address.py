@@ -24,6 +24,10 @@ from autonomy.chain.service import (
     DEFAULT_DEPLOY_PAYLOAD_WITH_RECOVERY,
     DEFAULT_FALLBACK_HANDLER,
 )
+from autonomy.data.contracts.gnosis_safe.contract import (
+    PROXY_FACTORY_CONTRACT,
+    SAFE_CONTRACT,
+)
 from eth_abi import encode
 from web3 import Web3
 
@@ -31,10 +35,7 @@ from operate.constants import ZERO_ADDRESS
 from operate.ledger.profiles import CONTRACTS
 from operate.operate_types import Chain
 
-# Safe v1.3.0, at the same addresses on every supported chain.
-SAFE_PROXY_FACTORY = "0xa6B71E26C5e0845f74c812102Ca7114b6a896AB2"
-SAFE_SINGLETON = "0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552"
-# `proxyCreationCode()` of the factory above.
+# `proxyCreationCode()` of the Safe v1.3.0 factory, the same on every supported chain.
 _PROXY_CREATION_CODE = bytes.fromhex(
     "608060405234801561001057600080fd5b506040516101e63803806101e68339818101604052"
     "602081101561003357600080fd5b8101908080519060200190929190505050600073ffffffff"
@@ -109,10 +110,10 @@ def _safe_address(owner: str, salt: int, module: str, module_data: bytes) -> str
         ],
     )
     create2_salt = Web3.keccak(Web3.keccak(setup) + salt.to_bytes(32, "big"))
-    init_code = _PROXY_CREATION_CODE + encode(["address"], [SAFE_SINGLETON])
+    init_code = _PROXY_CREATION_CODE + encode(["address"], [SAFE_CONTRACT])
     digest = Web3.keccak(
         b"\xff"
-        + bytes.fromhex(SAFE_PROXY_FACTORY[2:])
+        + bytes.fromhex(PROXY_FACTORY_CONTRACT[2:])
         + create2_salt
         + Web3.keccak(init_code)
     )

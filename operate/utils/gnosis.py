@@ -29,6 +29,7 @@ from aea.helpers.logging import setup_logger
 from autonomy.chain.base import registry_contracts
 from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.tx import TxSettler
+from autonomy.data.contracts.gnosis_safe.contract import PROXY_FACTORY_CONTRACT
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
@@ -50,7 +51,6 @@ from operate.ledger import (
 from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
-from operate.utils.safe_address import SAFE_PROXY_FACTORY
 
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
@@ -252,7 +252,7 @@ def create_safe(
     (event,) = tx_settler.get_events(
         contract=registry_contracts.gnosis_safe_proxy_factory.get_instance(
             ledger_api=ledger_api,
-            contract_address=SAFE_PROXY_FACTORY,
+            contract_address=PROXY_FACTORY_CONTRACT,
         ),
         event_name="ProxyCreation",
     )
@@ -275,10 +275,7 @@ def log_unexpected_owners(
     master_eoas: t.Iterable[str],
     backup_owner: t.Optional[str],
 ) -> None:
-    """Log the owners of a Pearl Wallet other than its main key and backup wallet.
-
-    Without a linked backup wallet, a single other owner is taken to be it.
-    """
+    """Log unexpected owners; with no linked backup wallet, one other owner is taken to be it."""
     known = {address.lower() for address in master_eoas}
     if backup_owner is not None:
         known.add(backup_owner.lower())

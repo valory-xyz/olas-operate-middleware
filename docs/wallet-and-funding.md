@@ -71,10 +71,10 @@ This matters architecturally because the wallet model is designed to balance two
 The address of a new Safe is worked out locally (`operate/utils/safe_address.py`) before it is created. Its number comes from the owner's address and an index that starts at 0; for a service safe, the chain and the service ID are included too.
 
 - **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner.
-- **Service safe:** if the address is taken, the next index is used, up to ten. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed. Another address stops the deploy.
-- A service safe that the registry reports but that isn't saved is accepted if it is at one of the ten addresses, or if its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`).
+- **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed. Another address stops the deploy.
+- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then topped up to the initial funding.
 
-An owner of an existing master safe other than the Master EOA and the backup owner is logged when the owners are read. Nothing is blocked.
+An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. Nothing is blocked.
 
 ## Why the hierarchy exists
 
@@ -210,7 +210,7 @@ end up; quoting, monitoring and execution are shared:
    [`POST /api/funding_run`](api.md#post-apifunding_run)).
 
 Each bridge provider checks its quote against the request when the quote arrives
-and again before anything is signed (`_check_reply` in each provider). A quote refused on
+and again before anything is signed (`Provider._check_reply`, extended by the providers that use an outside reply). A quote refused on
 arrival counts as a failed quote, so the next provider is tried; one refused
 later fails the step with nothing sent. The reason is in the logs. The input of
 every later quote for a request stays within its `max_from_amount`, the most the
@@ -243,8 +243,8 @@ The source leg is one ERC-4337 UserOperation (`GasAbstractedSender`):
   and the USDC price of source-chain native taken from the leg's own quote,
   plus a margin, and never below `GAS_ABSTRACTION_USDC_CAP[chain]`. It is
   part of the quoted deposit;
-- the UserOperation is signed over the EntryPoint's hash and submitted to
-  Candide's public bundler.
+- the UserOperation is signed over a hash worked out locally, which must equal
+  the EntryPoint's, and submitted to Candide's public bundler.
 
 All three signatures come from the Master EOA key inside the wallet class,
 with no user prompt. Custody properties:

@@ -817,6 +817,7 @@ class TestEnableRecoveryModule:
         module_enabled: bool = False,
         token: int = 7,
         multisig: str = _SERVICE_SAFE,
+        saved_multisig: t.Optional[str] = None,
         agent_settle_error: t.Optional[Exception] = None,
         master_settle_error: t.Optional[Exception] = None,
         exec_messages_error: t.Optional[Exception] = None,
@@ -824,7 +825,7 @@ class TestEnableRecoveryModule:
     ) -> t.Dict[str, t.Any]:
         """Run _enable_recovery_module against mocked chain state."""
         manager, service, _ = _make_manager_with_service(
-            tmp_path, token=token, multisig=multisig
+            tmp_path, token=token, multisig=saved_multisig or multisig
         )
         service.agent_addresses = [_AGENT]
         manager.keys_manager.get_crypto_instance.side_effect = key_load_error
@@ -894,6 +895,14 @@ class TestEnableRecoveryModule:
         )
 
         assert result["error"] is None
+        result["new_agent_tx"].assert_not_called()
+        result["sftxb"].new_tx.assert_not_called()
+
+    def test_another_wallet_than_the_saved_one_is_refused(self, tmp_path: Path) -> None:
+        """The module is not enabled on an Agent Wallet other than the saved one."""
+        result = self._run(tmp_path, owners=[_AGENT], saved_multisig=_NEW_SAFE)
+
+        assert isinstance(result["error"], ReplyRefusedError)
         result["new_agent_tx"].assert_not_called()
         result["sftxb"].new_tx.assert_not_called()
 
@@ -1721,6 +1730,41 @@ class TestDeployRecoveryModuleGate:
         assert check.call_args.kwargs["master_safe"] == _MASTER_SAFE
         assert run["chain_data"].multisig == ZERO_ADDRESS
         run["sftxb"].new_tx.assert_not_called()
+
+    def test_unsaved_agent_wallet_is_funded_after_an_interrupted_run(
+        self, tmp_path: Path
+    ) -> None:
+        """A wallet that an earlier run created but did not save is saved and topped up."""
+        with patch("operate.services.manage.check_unsaved_wallet"):
+            run = self._run_deployed_update(
+                tmp_path,
+                None,
+                None,
+                is_update=False,
+                deploy_goes_through=True,
+                saved_multisig=ZERO_ADDRESS,
+            )
+
+        assert run["raised"] is None
+        assert run["chain_data"].multisig == _SERVICE_SAFE
+        funding = run["manager"].funding_manager
+        funding.topup_service_initial.assert_called_once_with(run["service"])
+        funding.fund_service_initial.assert_not_called()
+
+    @pytest.mark.parametrize("recovers", [True, False])
+    def test_owner_check_is_skipped_only_after_a_recovery_in_the_batch(
+        self, tmp_path: Path, recovers: bool
+    ) -> None:
+        """The deploy skips the owner check when the batch first recovers the Safe."""
+        run = self._run_deployed_update(
+            tmp_path,
+            [({"to": "0x1"}, "recover_access" if recovers else "unstake")],
+            None,
+            deploy_goes_through=True,
+        )
+
+        kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
+        assert kwargs["skip_owner_check"] is recovers
 
     def test_new_poly_safe_is_refused(self, tmp_path: Path) -> None:
         """The address of a new Poly Safe can't be worked out, so none is created."""
@@ -3955,6 +3999,7 @@ class TestStakeBatching:
         params: t.Dict[str, t.Any],
         staking_contract: str = _STAKING_CONTRACT,
         allow_custom_staking: bool = False,
+        current_program: t.Optional[str] = None,
     ) -> t.Tuple[MagicMock, t.Optional[Exception]]:
         """Stake a deployed service into a contract that answers with ``params``."""
         raised: t.Optional[Exception] = None
@@ -3981,7 +4026,7 @@ class TestStakeBatching:
         sftxb.staking_status.return_value = StakingState.UNSTAKED
         sftxb.staking_rewards_available.return_value = True
         sftxb.staking_slots_available.return_value = True
-        sftxb.can_unstake.return_value = False
+        sftxb.can_unstake.return_value = current_program is not None
         sftxb.get_staking_params.return_value = params
         sftxb.get_staking_approval_data.return_value = {"to": "0xR", "data": "a"}
         sftxb.get_erc20_approval_data.return_value = {"to": "0xO", "data": "b"}
@@ -3998,7 +4043,7 @@ class TestStakeBatching:
             patch.object(
                 manager,
                 "_get_current_staking_program",
-                return_value=None,
+                return_value=current_program,
             ),
             patch(
                 "operate.services.manage.get_staking_contract",
@@ -4041,9 +4086,12 @@ class TestStakeBatching:
     def test_refused_stake_builds_no_transaction(
         self, tmp_path: Path, changed: t.Dict[str, t.Any], staking_contract: str
     ) -> None:
-        """Nothing is approved or staked for a contract that isn't as expected."""
+        """A target that isn't as expected is refused before the current contract is left."""
         sftxb, raised = self._stake(
-            tmp_path, {**_STAKING_PARAMS, **changed}, staking_contract
+            tmp_path,
+            {**_STAKING_PARAMS, **changed},
+            staking_contract,
+            current_program="omenstrat_i",
         )
 
         assert raised is not None

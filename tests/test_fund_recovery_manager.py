@@ -635,9 +635,12 @@ class TestGetMasterSafesFromContracts:
             ),
             # EOA is NOT in the owners list
             patch(f"{_MODULE}.get_owners", return_value=[other_owner]),
+            patch(f"{_MODULE}.log_unexpected_owners") as logged,
         ):
             result = self._call()
         assert result == {}
+        assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
+        assert logged.call_args.args[2] == [other_owner]
 
     def test_ownership_check_raises_skips_safe(self) -> None:
         """Safe is skipped when get_owners raises an exception."""

@@ -74,6 +74,15 @@ def _make_wallet_mock(
     return w
 
 
+@pytest.fixture(name="logged_owners")
+def logged_owners_() -> t.Iterator[MagicMock]:
+    """The check that logs unexpected owners after a read."""
+    with patch(
+        "operate.wallet.wallet_recovery_manager.log_unexpected_owners"
+    ) as logged:
+        yield logged
+
+
 # ---------------------------------------------------------------------------
 # WalletRecoveryStatus
 # ---------------------------------------------------------------------------
@@ -127,7 +136,9 @@ class TestWalletRecoveryManagerInit:
 class TestWalletRecoveryManagerStatus:
     """Tests for WalletRecoveryManager.status (lines 362-395)."""
 
-    def test_status_no_bundle_returns_not_prepared(self, tmp_path: Path) -> None:
+    def test_status_no_bundle_returns_not_prepared(
+        self, tmp_path: Path, logged_owners: MagicMock
+    ) -> None:
         """Test status returns NOT_PREPARED info when no bundle exists (lines 364-393)."""
         manager = _make_manager(tmp_path)
 
@@ -150,6 +161,7 @@ class TestWalletRecoveryManagerStatus:
         assert result["prepared"] is False
         assert result["has_swaps"] is False
         assert result["num_safes"] == 0
+        logged_owners.assert_called()
 
     def test_status_with_bundle_calls_load_bundle(self, tmp_path: Path) -> None:
         """Test that status delegates to _load_bundle when bundle_id exists (line 395)."""
@@ -273,7 +285,7 @@ class TestPrepareRecovery:
         assert result is not None
 
     def test_returns_existing_bundle_when_has_pending_swaps(
-        self, tmp_path: Path
+        self, tmp_path: Path, logged_owners: MagicMock
     ) -> None:
         """Test that an existing in-progress bundle is returned (lines 142-152)."""
         manager = _make_manager(tmp_path)
@@ -311,6 +323,7 @@ class TestPrepareRecovery:
             bundle_id="eb-existing-id", new_password="new_pass"  # nosec B106
         )
         assert result["status"] == WalletRecoveryStatus.IN_PROGRESS
+        logged_owners.assert_called()
 
     def test_creates_new_bundle_with_wallets_and_keys(self, tmp_path: Path) -> None:
         """Test that prepare_recovery creates a new bundle with wallet and key setup (lines 154-190)."""
@@ -390,7 +403,9 @@ class TestLoadBundle:
                     bundle_id, new_password="wrong"
                 )  # pylint: disable=protected-access  # nosec B106
 
-    def test_returns_bundle_dict_prepared(self, tmp_path: Path) -> None:
+    def test_returns_bundle_dict_prepared(
+        self, tmp_path: Path, logged_owners: MagicMock
+    ) -> None:
         """Test _load_bundle returns dict with status PREPARED when no safes have new wallet (lines 208-288)."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
@@ -438,6 +453,7 @@ class TestLoadBundle:
         assert result["num_safes"] == 1
         assert result["num_safes_with_new_wallet"] == 0
         assert result["status"] == WalletRecoveryStatus.PREPARED
+        logged_owners.assert_called()
 
     def test_returns_bundle_dict_in_progress(self, tmp_path: Path) -> None:
         """Test _load_bundle returns IN_PROGRESS when some (not all) safes have new wallet."""
@@ -570,7 +586,9 @@ class TestRecoveryRequirements:
         result = manager.recovery_requirements()
         assert result == {}
 
-    def test_returns_requirements_with_bundle(self, tmp_path: Path) -> None:
+    def test_returns_requirements_with_bundle(
+        self, tmp_path: Path, logged_owners: MagicMock
+    ) -> None:
         """Test recovery_requirements computes balances and requirements (lines 299-359)."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
@@ -611,6 +629,7 @@ class TestRecoveryRequirements:
         assert "refill_requirements" in result
         assert "is_refill_required" in result
         assert "pending_backup_owner_swaps" in result
+        logged_owners.assert_called()
 
     def test_recovery_requirements_logs_warning_on_unexpected_backup_count(
         self, tmp_path: Path
@@ -786,7 +805,9 @@ class TestCompleteRecovery:
             with pytest.raises(WalletRecoveryError, match="Incorrect owners"):
                 manager.complete_recovery()
 
-    def test_complete_recovery_success(self, tmp_path: Path) -> None:
+    def test_complete_recovery_success(
+        self, tmp_path: Path, logged_owners: MagicMock
+    ) -> None:
         """Test complete_recovery succeeds with proper setup (lines 476-510)."""
         manager = _make_manager(tmp_path)
         bundle_id = "eb-test-id"
@@ -837,6 +858,7 @@ class TestCompleteRecovery:
             manager.complete_recovery()
 
         assert manager.data.last_prepared_bundle_id is None
+        logged_owners.assert_called()
 
     def test_complete_recovery_success_with_files_and_services(
         self, tmp_path: Path

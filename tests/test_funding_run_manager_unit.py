@@ -232,6 +232,7 @@ class FakeBridge:
         self.provider = FakeProvider(self)
         self.quoted: t.List[t.Dict] = []
         self.limits: t.List[t.Optional[BigInt]] = []
+        self.shown: t.Optional[BigInt] = None
         self.executed: t.List[str] = []
         self.outcomes: t.Dict[str, ProviderRequestStatus] = {}
         self.unconfirmed: t.Set[str] = set()
@@ -267,6 +268,7 @@ class FakeBridge:
                         provider_data={},
                     ),
                     execution_data=None,
+                    max_from_amount=self.shown,
                 )
                 for params in requests_params
             ]
@@ -2900,15 +2902,16 @@ class TestSweep:
     @pytest.mark.usefixtures("_buffered")
     def test_swap_may_use_its_buffer(self, tmp_path: Path) -> None:
         """A later swap quote may use the swap buffer the user deposits."""
-        quoted, unquoted = MagicMock(), MagicMock(max_from_amount=None)
-        quoted.max_from_amount = BigInt(1_001)
+        env = Env(tmp_path)
+        env.bridge.shown = BigInt(1_001)
 
-        Env(tmp_path).manager._allow_swap_buffer(  # pylint: disable=protected-access
-            [quoted, unquoted]
-        )
+        run = _deposit_run(env)
 
-        assert quoted.max_from_amount == 1_001 + 16  # 150 bps, rounded up
-        assert unquoted.max_from_amount is None
+        assert run.swap_requests
+        assert {r.max_from_amount for r in run.swap_requests} == {
+            1_001 + 16  # 150 bps, rounded up
+        }
+        assert {r.max_from_amount for r in run.source_requests} == {1_001}
 
     def test_no_surplus_no_requote(self, tmp_path: Path) -> None:
         """A deposit of exactly the raw quote is sent as quoted."""

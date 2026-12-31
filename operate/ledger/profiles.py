@@ -412,8 +412,7 @@ _RELAY_APPROVAL_PROXIES = frozenset(
         "0x5567954cd026cebfe486062cb75848e0f1c12e58",  # v3.2
     }
 )
-#: From https://api.relay.link/chains; the same on every supported chain. A swap
-#: of an ERC-20 is paid through an approval proxy, a swap of native to a router.
+#: From https://api.relay.link/chains; the same on every supported chain.
 RELAY_CONTRACTS: t.Dict[Chain, RelayContracts] = {
     chain: RelayContracts(
         depository=_RELAY_DEPOSITORY,

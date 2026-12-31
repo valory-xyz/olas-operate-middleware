@@ -368,10 +368,7 @@ class Provider(ABC):
             provider_request.max_from_amount = limit
 
     def shown_limit(self, provider_request: ProviderRequest) -> t.Optional[BigInt]:
-        """Most of the `from` token shown to the user for the request, if any.
-
-        A request saved without a limit is limited by its own quote.
-        """
+        """Most of the `from` token shown to the user, by default that of the saved quote."""
         if provider_request.max_from_amount is not None:
             return provider_request.max_from_amount
         if (
@@ -439,22 +436,32 @@ class Provider(ABC):
         self, provider_request: ProviderRequest
     ) -> t.List[t.Tuple[str, t.Dict]]:
         """Transactions of the quote, once they are known to match the request."""
-        txs = self._get_txs(provider_request)
+        try:
+            txs = self._get_txs(provider_request)
+        except RuntimeError:  # has its own message
+            raise
+        except Exception as e:  # pylint: disable=broad-except
+            raise self._refusal(provider_request, e) from e
         if self._is_zero(provider_request):
             return txs
         try:
             self._check_reply(provider_request, txs)
         except Exception as e:  # pylint: disable=broad-except
-            # Anything but a refusal means that the reply could not be read.
-            reason = (
-                str(e) if isinstance(e, ReplyRefusedError) else f"unreadable: {e!r}"
-            )
-            self.logger.error(
-                f"[PROVIDER] Refused the quote of {provider_request.provider_id} "
-                f"for {provider_request.id}: {reason}"
-            )
-            raise ReplyRefusedError(reason) from e
+            raise self._refusal(provider_request, e) from e
         return txs
+
+    def _refusal(
+        self, provider_request: ProviderRequest, error: Exception
+    ) -> ReplyRefusedError:
+        """Log why a quote is refused; any other error means it could not be read."""
+        refused = isinstance(error, ReplyRefusedError)
+        reason = str(error) if refused else f"unreadable: {error!r}"
+        self.logger.error(
+            f"[PROVIDER] Refused the quote of {provider_request.provider_id} "
+            f"for {provider_request.id}: {reason}",
+            exc_info=None if refused else error,
+        )
+        return ReplyRefusedError(reason)
 
     @abstractmethod
     def _get_txs(

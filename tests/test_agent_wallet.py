@@ -22,7 +22,6 @@ import typing as t
 from unittest.mock import MagicMock, patch
 
 import pytest
-from autonomy.chain.base import registry_contracts
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
@@ -42,6 +41,8 @@ from operate.utils.safe_address import (
 )
 
 _CHAIN = Chain.GNOSIS
+#: First topic of a `CreateMultisigWithAgents` log on Gnosis.
+_CREATED_TOPIC = "0x2d53f895cd5faf3cddba94a25c2ced2105885b5b37450ff430ffa3cbdf332c74"
 _AGENT = "0x1111111111111111111111111111111111111111"
 _OTHER_AGENT = "0x2222222222222222222222222222222222222222"
 _MASTER_SAFE = "0x3333333333333333333333333333333333333333"
@@ -62,6 +63,52 @@ def _ledger_api_with_code_at(taken: t.Collection[str]) -> MagicMock:
         b"\x01" if address in taken else b""
     )
     return ledger_api
+
+
+def test_address_is_that_of_a_wallet_on_chain() -> None:
+    """The address equals the one the registry gave a wallet with this owner and number."""
+    owner = "0x1A4399257A38B54347873E823d51becd9EcBcA9a"
+    wallet = "0x2d69F2A48cE9Cf547a832a10EadA6c2F2728BfC3"
+    assert expected_agent_wallet(Chain.GNOSIS, owner, 1798708952) == wallet
+    # Another chain has another recovery module, which is part of the address.
+    assert expected_agent_wallet(Chain.BASE, owner, 1798708952) != wallet
+
+
+@pytest.mark.parametrize(
+    ("chain", "service_id", "index", "number"),
+    [
+        (
+            Chain.GNOSIS,
+            7,
+            0,
+            64348626080348069763154476616348096393831132677535138197882751442028605290937,
+        ),
+        (
+            Chain.BASE,
+            7,
+            0,
+            62370045802813645642909234424501587616375340163055384537456404875466710908729,
+        ),
+        (
+            Chain.GNOSIS,
+            8,
+            0,
+            2254689122974497290984645998923996745718182887401809836465841868467571415811,
+        ),
+        (
+            Chain.GNOSIS,
+            7,
+            1,
+            83708422831522764442054471339573225149219461085380729206679491826685572413604,
+        ),
+    ],
+)
+def test_number_does_not_change(
+    chain: Chain, service_id: int, index: int, number: int
+) -> None:
+    """The number comes from the owner, chain, service and index."""
+    owner = "0x1A4399257A38B54347873E823d51becd9EcBcA9a"
+    assert agent_wallet_salt(owner, chain, service_id, index) == number
 
 
 @pytest.mark.parametrize("taken", [0, 1, MAX_WALLET_INDEXES - 1])
@@ -114,6 +161,7 @@ class _FakeLogs:
 
     def _get_logs(self, request: t.Dict[str, t.Any]) -> t.List[t.Dict[str, t.Any]]:
         self.requests.append(request)
+        assert request["topics"][0] == _CREATED_TOPIC
         start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
         if end - start + 1 > self.max_range:
             raise ValueError("range too large")
@@ -219,7 +267,7 @@ def test_creation_search_adapts_to_the_block_range_of_the_rpc() -> None:
 def test_creation_search_stops_at_its_limit() -> None:
     """A search that would take too many requests ends in a refusal."""
     logs = _FakeLogs({5: _deployment(_OLD_NUMBER)}, head=60_000_000)
-    with pytest.raises(ReplyRefusedError):
+    with pytest.raises(ReplyRefusedError, match="stopped at block 10000000,"):
         _check(logs)
     assert len(logs.requests) == 500
 
@@ -228,17 +276,3 @@ def test_creation_search_reports_an_rpc_that_gives_no_logs() -> None:
     """An RPC that refuses even one block fails the check."""
     with pytest.raises(ValueError, match="range too large"):
         _check(_FakeLogs({}, max_range=0))
-
-
-def test_creation_topic_is_the_event_of_the_registry() -> None:
-    """The searched topic is the one the registry contract emits."""
-    contract = registry_contracts.service_registry.contract_interface["ethereum"]
-    event = next(
-        item
-        for item in contract["abi"]
-        if item.get("name") == "CreateMultisigWithAgents"
-    )
-    assert [arg["type"] for arg in event["inputs"]] == ["uint256", "address"]
-    assert all(arg["indexed"] for arg in event["inputs"])
-    # pylint: disable-next=protected-access
-    assert len(agent_wallet._WALLET_CREATED_TOPIC) == 66

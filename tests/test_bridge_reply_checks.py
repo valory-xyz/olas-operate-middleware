@@ -22,6 +22,7 @@ import copy
 import json
 import logging
 import typing as t
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +37,7 @@ from operate.bridge.bridge_manager import (
     RELAY_PROVIDER_ID,
 )
 from operate.bridge.providers.balancer_provider import BALANCER_VAULT, _VAULT_ABI
+from operate.bridge.providers.mayan_provider import MayanProvider
 from operate.bridge.providers.provider import (
     MESSAGE_EXECUTION_FAILED_QUOTE_FAILED,
     MESSAGE_QUOTE_FAILED,
@@ -48,7 +50,7 @@ from operate.bridge.providers.relay_order import relay_order_id
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import ReplyRefusedError
 from operate.ledger.profiles import OLAS, RELAY_CONTRACTS, SERVICE_MANAGERS
-from operate.operate_types import Chain
+from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 
 Reply = t.Dict[str, t.Any]
@@ -187,12 +189,11 @@ def _with_order(change: t.Callable[[t.Dict[str, t.Any]], t.Any]) -> Edit:
 # Relay
 
 
-@pytest.mark.parametrize("name", DEPOSITS + SWAPS)
+@pytest.mark.parametrize("name", BRIDGES + ["swap_with_order"])
 def test_recorded_order_numbers(name: str) -> None:
     """The number worked out from an order is the one Relay gives it."""
-    v2 = QUOTES[name]["response"].get("protocol", {}).get("v2")
-    if v2 is not None:
-        assert relay_order_id(v2["orderData"]) == v2["orderId"]
+    v2 = QUOTES[name]["response"]["protocol"]["v2"]
+    assert relay_order_id(v2["orderData"]) == v2["orderId"]
 
 
 @pytest.mark.parametrize("name", BRIDGES)
@@ -323,6 +324,9 @@ def _add_step(position: int) -> Edit:
             "another sender",
         ),
         ("bridge_native", lambda r: _payment(r).pop("chainId"), "unreadable"),
+        ("bridge_native", lambda r: _payment(r).pop("to"), "unreadable"),
+        ("bridge_native", lambda r: _payment(r).update(to="0x1"), "unreadable"),
+        ("bridge_native", lambda r: _payment(r).update(value="much"), "unreadable"),
     ],
 )
 def test_relay_refuses_unexpected_transaction(
@@ -608,6 +612,79 @@ def test_mayan_refuses_other_output_token(
     _assert_refused(_mayan_quote(manager, toToken=to_token), caplog, "Refused")
 
 
+def test_mayan_accepts_the_requested_amount_as_minimum(manager: BridgeManager) -> None:
+    """A reply that delivers exactly the requested amount is accepted."""
+    request = _mayan_quote(manager, minAmountOutBaseUnits="1000")
+
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+
+
+def _mayan_order(
+    manager: BridgeManager, params: t.Dict, **changes: t.Any
+) -> t.Tuple[t.Dict[str, t.Any], t.Dict[str, t.Any]]:
+    """Arguments of the payment, and of the call to Mayan's own contract inside it."""
+    mayan = t.cast(
+        MayanProvider,
+        manager._providers[MAYAN_PROVIDER_ID],  # pylint: disable=protected-access
+    )
+    request = mayan.create_request(params)
+    with _mayan_reply(manager, **changes):
+        mayan.quote(request)
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+    # pylint: disable=protected-access
+    _, payment = mayan._forwarder_contract.decode_function_input(
+        mayan.get_txs(request)[-1][1]["data"]
+    )
+    inner = (
+        mayan._mono_chain_contract
+        if changes.get("type") == "MONO_CHAIN"
+        else mayan._swift_contract
+    )
+    _, order = inner.decode_function_input(payment["protocolData"])
+    return payment, order
+
+
+def test_mayan_order_carries_the_requested_token_and_minimum(
+    manager: BridgeManager,
+) -> None:
+    """A bridge order asks for the request's token and amount, rounded up to 8 decimals."""
+    params = _route()
+    params["to"].update(token=OTHER, amount=5 * 10**12 + 1)
+
+    _, order = _mayan_order(
+        manager,
+        params,
+        toToken={"contract": OTHER, "decimals": 18},
+        minAmountOutBaseUnits=str(9 * 10**12),
+    )
+
+    values = list(order["params"].values())
+    assert bytes.fromhex(OTHER[2:]).rjust(32, b"\0") in values
+    assert 501 in values
+
+
+def test_mayan_swap_carries_the_requested_token_and_minimum(
+    manager: BridgeManager,
+) -> None:
+    """A same-chain swap delivers the request's token and at least its amount."""
+    params = _route("polygon", "polygon")
+    params["to"].update(token=OTHER)
+
+    payment, order = _mayan_order(
+        manager,
+        params,
+        type="MONO_CHAIN",
+        toToken={"contract": OTHER, "decimals": 18},
+        monoChainMayanContract="0x" + "1" * 40,
+        evmSwapRouterAddress="0x" + "2" * 40,
+        evmSwapRouterCalldata="0xdead",
+    )
+
+    assert [v for k, v in payment.items() if "iddle" in k] == [OTHER, 1_000]
+    assert OTHER in order.values()
+    assert 1_000 in order.values()
+
+
 def test_mayan_refuses_lower_minimum(
     manager: BridgeManager, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -724,6 +801,72 @@ def test_new_quote_above_amount_shown_is_refused(
     with _reply(_response("bridge_native")):
         relay.quote(request, shown_to_user=True)
     assert request.max_from_amount == 2 * shown
+
+
+@contextmanager
+def _no_balances(manager: BridgeManager) -> t.Iterator[None]:
+    """Leave out what a bundle needs and what the user has."""
+    with (
+        patch("operate.bridge.bridge_manager.get_assets_balances", return_value={}),
+        patch.object(manager, "bridge_total_requirements", return_value=ChainAmounts()),
+    ):
+        yield
+
+
+def _requirements(manager: BridgeManager, params: t.Dict, **kwargs: t.Any) -> t.Dict:
+    """What the user is shown for a bundle with one request."""
+    with _no_balances(manager):
+        return manager.bridge_refill_requirements([copy.deepcopy(params)], **kwargs)
+
+
+def test_expired_bundle_stays_within_the_amount_shown(manager: BridgeManager) -> None:
+    """A bundle quoted again on execution does not spend more than was shown."""
+    params = QUOTES["bridge_native"]["params"]
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = params["from"]["address"]
+    with _reply(_response("bridge_native")):
+        bundle_id = _requirements(manager, params)["id"]
+    bundle = manager.data.last_requested_bundle
+    assert bundle is not None
+    bundle.timestamp = 0
+
+    with (
+        _reply(_response("bridge_native", _pay_more)),
+        _no_balances(manager),
+        patch(f"{PROVIDERS}.provider.TxSettler") as settler,
+    ):
+        manager.execute_bundle(bundle_id)
+
+    (request,) = bundle.provider_requests
+    assert request.status == ProviderRequestStatus.EXECUTION_FAILED
+    settler.assert_not_called()
+
+
+def test_next_provider_may_cost_more_if_the_user_sees_it(
+    manager: BridgeManager,
+) -> None:
+    """A refreshed quote of the next bridge service is shown, whatever it costs."""
+    params = _route()
+    wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
+    wallet.address = EOA
+    refused = _response("bridge_native", lambda r: _payment(r).update(to=OTHER))
+    with _reply(refused), _mayan_reply(manager):
+        _requirements(manager, params)
+        bundle = manager.data.last_requested_bundle
+        assert bundle is not None
+        (request,) = bundle.provider_requests
+        paid = request.max_from_amount
+        assert paid is not None
+        request.max_from_amount = BigInt(1)
+        request.fallback_provider_ids = [MAYAN_PROVIDER_ID]
+        request.provider_id = RELAY_PROVIDER_ID
+
+        _requirements(manager, params, force_update=True)
+
+    (request,) = bundle.provider_requests
+    assert request.provider_id == MAYAN_PROVIDER_ID
+    assert request.status == ProviderRequestStatus.QUOTE_DONE
+    assert request.max_from_amount == paid
 
 
 def test_refused_quote_uses_next_provider(manager: BridgeManager) -> None:

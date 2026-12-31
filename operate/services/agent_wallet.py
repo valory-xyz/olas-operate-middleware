@@ -21,6 +21,7 @@
 
 import typing as t
 
+from aea.helpers.logging import setup_logger
 from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.service import DEFAULT_FALLBACK_HANDLER
 from web3 import Web3
@@ -31,6 +32,8 @@ from operate.ledger.profiles import CONTRACTS
 from operate.operate_types import Chain
 from operate.utils.gnosis import get_owners
 from operate.utils.safe_address import agent_wallet_salt, expected_agent_wallet
+
+logger = setup_logger(name="operate.services.agent_wallet")
 
 MAX_WALLET_INDEXES = 10
 
@@ -98,7 +101,7 @@ def check_unsaved_wallet(  # pylint: disable=too-many-arguments
     agent: str,
     master_safe: str,
 ) -> None:
-    """Refuse a reported Agent Wallet, none being saved, unless `agent` created it."""
+    """Refuse an unsaved Agent Wallet unless its address and owner are the service's."""
     known = {wallet.address.lower() for wallet in _candidates(chain, agent, service_id)}
     if reported.lower() not in known and not _has_creation(
         ledger_api, chain, service_id, reported, agent
@@ -127,8 +130,8 @@ def _salts(data: bytes) -> t.Iterator[int]:
     handler = bytes.fromhex(DEFAULT_FALLBACK_HANDLER[2:]).rjust(32, b"\0")
     start = data.find(handler)
     while start != -1:
-        salt = start + len(handler)
-        yield int.from_bytes(data[salt : salt + 32], "big")
+        end = start + len(handler)
+        yield int.from_bytes(data[end : end + 32], "big")
         start = data.find(handler, start + 1)
 
 
@@ -155,12 +158,18 @@ def _deployments(
                     "toBlock": hex(end),
                 }
             )
-        except Exception:  # pylint: disable=broad-except
-            # RPCs limit the block range differently, so try a smaller one.
+        except Exception as e:  # pylint: disable=broad-except
+            # RPCs limit the block range differently, so go on with a smaller one.
             if size == 1:
                 raise
+            logger.debug(f"No logs of {size} blocks on {chain.value}: {e!r}")
             size //= 2
             continue
         for log in reversed(logs):
             yield log["transactionHash"]
-        end, size = start - 1, min(_LOG_CHUNK_BLOCKS, size * 2)
+        end = start - 1
+    raise ReplyRefusedError(
+        f"The search for the creation of the Agent Wallet {wallet} of service "
+        f"{service_id} on {chain.value} stopped at block {end}, "
+        f"after {_MAX_LOG_REQUESTS} requests."
+    )

@@ -21,6 +21,10 @@
 import typing as t
 
 import pytest
+from autonomy.data.contracts.gnosis_safe.contract import (
+    PROXY_FACTORY_CONTRACT,
+    SAFE_CONTRACT,
+)
 from eth_abi import decode
 from web3 import HTTPProvider, Web3
 
@@ -28,11 +32,7 @@ from operate.ledger import get_default_rpc
 from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
 from operate.ledger.staking_terms import DIRECT_MECH, STAKING_TERMS, marketplace_mech
 from operate.operate_types import Chain
-from operate.utils.safe_address import (
-    SAFE_PROXY_FACTORY,
-    SAFE_SINGLETON,
-    _PROXY_CREATION_CODE,
-)
+from operate.utils.safe_address import _PROXY_CREATION_CODE
 
 _MULTICALL = Web3.to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
 _MULTICALL_ABI = [
@@ -152,8 +152,8 @@ def test_tables_match_chain(chain: Chain) -> None:
     registry = CONTRACTS[chain]["service_registry"]
     manager = _read(w3, [registry], {"manager": "address"})[registry]["manager"]
     assert manager == SERVICE_MANAGERS[chain]
-    code = _read(w3, [SAFE_PROXY_FACTORY], {"proxyCreationCode": "bytes"})
-    assert code[SAFE_PROXY_FACTORY]["proxyCreationCode"] == _PROXY_CREATION_CODE
-    assert w3.eth.get_code(Web3.to_checksum_address(SAFE_SINGLETON))
+    code = _read(w3, [PROXY_FACTORY_CONTRACT], {"proxyCreationCode": "bytes"})
+    assert code[PROXY_FACTORY_CONTRACT]["proxyCreationCode"] == _PROXY_CREATION_CODE
+    assert w3.eth.get_code(Web3.to_checksum_address(SAFE_CONTRACT))
 
     assert _staking_mismatches(w3, chain) == []

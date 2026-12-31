@@ -1305,11 +1305,7 @@ class EthereumMasterWallet(
     def _create_verified_safe(
         self, chain: Chain, ledger_api: LedgerApi, backup_owner: t.Optional[str]
     ) -> t.Tuple[t.Optional[str], bool]:
-        """Save the Safe at the expected address, creating it unless it is there.
-
-        Its owners are read before it is saved. Returns the creation tx hash, if
-        any, and whether the Safe already has the backup owner.
-        """
+        """Save the Safe at the expected address once its owners are checked, creating it if needed."""
         salt = self.safe_nonce
         if salt is None:
             salt = pearl_wallet_salt(self.address)

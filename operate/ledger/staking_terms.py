@@ -61,8 +61,7 @@ _OPTIMISM_MARKETPLACE = marketplace_mech("0x46C0D07F55d4F9B5Eed2Fc9680B5953e5fd7
 _POLYGON_MARKETPLACE = marketplace_mech("0x343F2B005cF6D70bA610CD9F1F1927049414B582")
 _ROBINHOOD_MARKETPLACE = marketplace_mech("0xa45E64d13A30a51b91ae0eb182e88a40e9b18eD8")
 
-#: Stake in OLAS and mech, by staking program. It is fixed when a staking contract
-#: is created; `test_tables_match_chain` compares it with the chain.
+#: Stake in OLAS and mech, by staking program; fixed when a staking contract is created.
 _STAKES_AND_MECHS: t.Dict[Chain, t.Dict[str, t.Tuple[int, MechChoice]]] = {
     Chain.BASE: {
         "meme_base_alpha_2": (50, DIRECT_MECH),
@@ -253,10 +252,7 @@ def _lower(value: t.Any) -> t.Any:
 def check_staking_params(
     chain: Chain, staking_contract: str, params: t.Dict, allow_custom: bool
 ) -> None:
-    """Refuse the params an RPC names for a staking contract if they aren't as expected.
-
-    A contract outside the table is refused unless `allow_custom` is set.
-    """
+    """Refuse the params an RPC names for a staking contract if they aren't as expected."""
     terms = get_staking_terms(chain, staking_contract)
     if terms is None and not allow_custom:
         raise ReplyRefusedError(
