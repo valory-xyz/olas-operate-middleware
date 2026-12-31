@@ -255,7 +255,8 @@ class FakeBridge:
     ) -> FakeBundle:
         """Quote each request."""
         self.quoted.extend(requests_params)
-        self.limits.extend(max_from_amounts or [None] * len(requests_params))
+        limits = max_from_amounts or [None] * len(requests_params)
+        self.limits.extend(limits)
         return FakeBundle(
             [
                 ProviderRequest(
@@ -275,9 +276,9 @@ class FakeBridge:
                         provider_data={},
                     ),
                     execution_data=None,
-                    max_from_amount=self.shown,
+                    max_from_amount=self.shown if limit is None else limit,
                 )
-                for params in requests_params
+                for params, limit in zip(requests_params, limits, strict=True)
             ]
         )
 
@@ -3136,6 +3137,66 @@ class TestSweep:
             env.manager.retry(run.id)
         limits = _last_limits(env, env.reload(run))
         assert limits[_output(leg.params)] == shown - 2 * len(run.source_requests)
+
+    def _old_native_run(self, env: Env) -> t.Tuple[FundingRun, t.Dict]:
+        """A failed native run swept before its limit was saved, and what was shown for it."""
+        run = _overfunded(env, extra=1_000, source_token=NATIVE)
+        shown = {}
+        for request in run.source_requests:
+            amount = BigInt(request.params["to"]["amount"])
+            request.max_from_amount = shown[_output(request.params)] = amount
+        run.store()
+        env.bridge.fail_execute = True
+        env.manager.tick()
+        run = env.reload(run)
+        leg = _native_leg(run)
+        leg.max_from_amount = BigInt(leg.params["from"]["amount"])
+        run.unswept_max_from_amount = None
+        run.store()
+        return run, shown
+
+    @pytest.mark.parametrize("swept", [True, False])
+    def test_a_retry_at_high_gas_does_not_lower_the_limit_of_later_ones(
+        self, tmp_path: Path, swept: bool
+    ) -> None:
+        """Each retry of an old native run takes only its own gas off the limit."""
+        env = Env(tmp_path)
+        run, shown = self._old_native_run(env)
+        native = _output(_native_leg(run).params)
+
+        with patch(f"{__name__}.GAS", GAS + 20):
+            env.manager.retry(run.id)
+            run = env.reload(run)
+            more_gas = 20 * len(run.source_requests)
+            assert _last_limits(env, run)[native] == shown[native] - more_gas
+            if not swept:
+                env.balances[(Chain.BASE, NATIVE)] = _required(run)
+            env.manager.tick()
+        run = env.reload(run)
+        assert run.status == FundingRunStatus.FAILED
+        assert ("amount" in _native_leg(run).params["from"]) is swept
+
+        env.manager.retry(run.id)
+        assert _last_limits(env, env.reload(run)) == shown
+
+    def test_a_swap_retry_with_a_failed_quote_is_stored(self, tmp_path: Path) -> None:
+        """The limit of a swap doesn't depend on the gas of the source leg."""
+        env = Env(tmp_path)
+        run, _ = self._old_native_run(env)
+        env.bridge.fail_execute = False
+        env.manager.retry(run.id)
+        _all_succeed(env)
+        env.bridge.outcomes[POLYGON_OLAS] = ProviderRequestStatus.EXECUTION_FAILED
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+        assert run.error["step_id"] == f"swap:{POLYGON_OLAS}"  # type: ignore[index]
+        ids = {request.id for request in run.swap_requests}
+        env.bridge.fail_quote = True
+
+        env.manager.retry(run.id)
+
+        run = env.reload(run)
+        assert run.status == FundingRunStatus.PROCESSING
+        assert not ids <= {request.id for request in run.swap_requests}
 
     @pytest.mark.parametrize(
         ("source_token", "extra", "saved_limit"),

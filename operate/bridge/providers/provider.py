@@ -432,9 +432,8 @@ class Provider(ABC):
     ) -> None:
         """Raise ReplyRefusedError unless the quote and its transactions match the request."""
         limit = provider_request.max_from_amount
-        if (
-            limit is None
-        ):  # the user is shown this quote, or an unknown amount was shown
+        # The user is shown this quote, or an unknown amount was shown.
+        if limit is None:
             return
         spent = self._from_amount(provider_request, txs)
         require(spent <= int(limit), f"it spends {spent}, more than the {limit} shown")

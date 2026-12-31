@@ -68,6 +68,13 @@ _SERVICE_MANAGER = "0x" + "1" * 40
 _RECOVERY_MODULE = "0x" + "2" * 40
 
 
+#: What web3 raises for a contract that isn't a Safe.
+_NO_GET_OWNERS = [
+    ContractLogicError("execution reverted"),
+    BadFunctionCallOutput("empty data"),
+]
+
+
 # ---------------------------------------------------------------------------
 # Helper: build a FundRecoveryManager with real logger
 # ---------------------------------------------------------------------------
@@ -313,19 +320,32 @@ class TestEnumerateServicesMintedToOwnedSafes:
         assert result == found
         assert reported == errors
 
-    @pytest.mark.parametrize("error", [ContractLogicError, BadFunctionCallOutput])
-    def test_a_recipient_without_owners_is_no_safe(
-        self, error: t.Type[Exception]
-    ) -> None:
-        """A contract that answers with a revert doesn't make the search incomplete."""
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_recipient_without_owners_is_no_safe(self, error: Exception) -> None:
+        """A revert or an answer that isn't a list of owners doesn't make the search incomplete."""
         ledger = self._ledger(
             [_mint_log(self._FOREIGN_SAFE, 7), _mint_log(self._OWNED_SAFE, 8)]
         )
         errors: t.List[str] = []
-        reads = [error("no getOwners"), [_TEST_EOA_ADDRESS]]
+        reads = [error, [_TEST_EOA_ADDRESS]]
         with patch(f"{_MODULE}.get_owners", side_effect=reads):
             assert self._search(ledger, errors) == [8]
         assert errors == []
+
+    def test_an_rpc_error_with_data_is_no_answer(self) -> None:
+        """web3 raises it like a revert, but the owners stay unread, and that is reported."""
+        ledger = self._ledger([_mint_log(self._OWNED_SAFE, 7)])
+        errors: t.List[str] = []
+        error = ContractLogicError("rate limit exceeded", data=None)
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
+            assert self._search(ledger, errors) == []
+        assert errors == ["chain=137 service search incomplete"]
+        message = logger.warning.call_args.args[0]
+        assert "on polygon" in message
+        assert "rate limit exceeded" in message
 
     def test_mints_read_before_the_search_stops_are_kept(self) -> None:
         """An RPC without old blocks still gives the newer mints, and that is logged."""
@@ -509,7 +529,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                "operate.utils.gnosis.get_owners",
+                f"{_MODULE}.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -543,7 +563,7 @@ class TestGetMasterSafesFromContracts:
             ),
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
-            patch("operate.utils.gnosis.get_owners", return_value=[self._EOA]),
+            patch(f"{_MODULE}.get_owners", return_value=[self._EOA]),
         ):
             result = self._call(subgraph_url="http://subgraph")
         assert result == {Web3.to_checksum_address(self._MASTER_SAFE): [326]}
@@ -571,7 +591,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                "operate.utils.gnosis.get_owners",
+                f"{_MODULE}.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -598,7 +618,7 @@ class TestGetMasterSafesFromContracts:
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
             patch(
-                "operate.utils.gnosis.get_owners",
+                f"{_MODULE}.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -648,7 +668,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                "operate.utils.gnosis.get_owners",
+                f"{_MODULE}.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -682,7 +702,7 @@ class TestGetMasterSafesFromContracts:
                 return_value=registry_mock,
             ),
             patch(
-                "operate.utils.gnosis.get_owners",
+                f"{_MODULE}.get_owners",
                 return_value=[self._EOA],
             ),
         ):
@@ -695,104 +715,117 @@ class TestGetMasterSafesFromContracts:
     # Ownership verification
     # ------------------------------------------------------------------
 
-    def test_eoa_not_owner_of_safe_skipped(self) -> None:
-        """Safe is skipped when the recovery EOA is not listed as an owner."""
-        errors: t.List[str] = []
-        mock_sm = self._mock_staking_manager(program_id=None)
-        registry_mock = MagicMock()
-        registry_mock.functions.ownerOf.return_value.call.return_value = (
-            self._MASTER_SAFE
-        )
-        other_owner = "0x" + "9" * 40
+    @pytest.fixture(name="service_5")
+    def service_5_(self) -> t.Iterator[MagicMock]:
+        """Service 5 is found, isn't staked, and _MASTER_SAFE holds it; yields its registry."""
+        registry = MagicMock()
+        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
         with (
             patch(
                 f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
             ),
-            patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
-            patch(f"{_MODULE}.get_default_rpc"),
             patch(
-                f"{_MODULE}._get_service_registry_contract",
-                return_value=registry_mock,
+                f"{_MODULE}.StakingManager",
+                return_value=self._mock_staking_manager(program_id=None),
             ),
-            # EOA is NOT in the owners list
-            patch("operate.utils.gnosis.get_owners", return_value=[other_owner]),
-            patch("operate.utils.gnosis.log_unexpected_owners") as logged,
+            patch(f"{_MODULE}.get_default_rpc"),
+            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
         ):
-            result = self._call(errors=errors)
-        assert result == {}
+            yield registry
+
+    @pytest.mark.usefixtures("service_5")
+    def test_eoa_not_owner_of_safe_skipped(self) -> None:
+        """Safe is skipped when the recovery EOA is not listed as an owner."""
+        errors: t.List[str] = []
+        other_owner = "0x" + "9" * 40
+        with (
+            patch(f"{_MODULE}.get_owners", return_value=[other_owner]),
+            patch(f"{_MODULE}.log_unexpected_owners") as logged,
+        ):
+            assert self._call(errors=errors) == {}
         assert errors == []
         assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
         assert logged.call_args.args[2] == [other_owner]
 
+    @pytest.mark.usefixtures("service_5")
     def test_a_service_held_by_an_eoa_is_no_failed_lookup(self) -> None:
         """An owner without code isn't asked for its owners, and leaves no error."""
         errors: t.List[str] = []
         ledger_api = MagicMock()
         ledger_api.api.eth.get_code.return_value = b""
-        registry = MagicMock()
-        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
-        with (
-            patch(
-                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
-            ),
-            patch(
-                f"{_MODULE}.StakingManager",
-                return_value=self._mock_staking_manager(program_id=None),
-            ),
-            patch(f"{_MODULE}.get_default_rpc"),
-            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
-            patch("operate.utils.gnosis.get_owners") as get_owners,
-        ):
+        with patch(f"{_MODULE}.get_owners") as get_owners:
             assert self._call(ledger_api=ledger_api, errors=errors) == {}
         get_owners.assert_not_called()
         assert errors == []
 
+    @pytest.mark.usefixtures("service_5")
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_service_held_by_another_contract_is_no_failed_lookup(
+        self, error: Exception
+    ) -> None:
+        """A contract that isn't a Safe has no owners to read, and leaves no error."""
+        errors: t.List[str] = []
+        with patch(f"{_MODULE}.get_owners", side_effect=error):
+            assert self._call(errors=errors) == {}
+        assert errors == []
+
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_reverting_registry_is_a_failed_lookup(
+        self, service_5: MagicMock, error: Exception
+    ) -> None:
+        """Only the owners of a Safe may be missing, not the holder of the service."""
+        errors: t.List[str] = []
+        service_5.functions.ownerOf.return_value.call.side_effect = error
+        assert self._call(errors=errors) == {}
+        assert errors == ["chain=100 service=5 lookup failed"]
+
+    @pytest.mark.usefixtures("service_5")
     @pytest.mark.parametrize("others", [["0x" + "9" * 40], ["0x" + "8" * 40] * 2])
     def test_only_unexpected_owners_are_logged(self, others: t.List[str]) -> None:
         """One owner next to the recovery EOA is taken to be the backup wallet."""
-        registry = MagicMock()
-        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
         with (
-            patch(
-                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
-            ),
-            patch(
-                f"{_MODULE}.StakingManager",
-                return_value=self._mock_staking_manager(program_id=None),
-            ),
-            patch(f"{_MODULE}.get_default_rpc"),
-            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
-            patch("operate.utils.gnosis.get_owners", return_value=[self._EOA, *others]),
+            patch(f"{_MODULE}.get_owners", return_value=[self._EOA, *others]),
             patch("operate.utils.gnosis.logger") as logger,
         ):
             assert self._call() == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}
         assert logger.warning.called is (len(others) > 1)
 
-    def test_ownership_check_raises_skips_safe(self) -> None:
-        """Safe is skipped, and that reported, when get_owners raises an exception."""
+    @pytest.mark.usefixtures("service_5")
+    @pytest.mark.parametrize(
+        "error",
+        [Exception("rpc failure"), ContractLogicError("header not found", data=None)],
+    )
+    def test_ownership_check_raises_skips_safe(self, error: Exception) -> None:
+        """Safe is skipped, and that reported, when its owners can't be read."""
         errors: t.List[str] = []
-        mock_sm = self._mock_staking_manager(program_id=None)
-        registry_mock = MagicMock()
-        registry_mock.functions.ownerOf.return_value.call.return_value = (
-            self._MASTER_SAFE
-        )
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
+            assert self._call(errors=errors) == {}
+        assert errors == ["chain=100 service=5 lookup failed"]
+        message, *args = logger.warning.call_args.args
+        assert "service 5 on gnosis: " in message % tuple(args)
+
+    def test_a_failed_lookup_does_not_stop_the_next_one(
+        self, service_5: MagicMock
+    ) -> None:
+        """The Safe of a later service is still found."""
+        errors: t.List[str] = []
+        service_5.functions.ownerOf.return_value.call.side_effect = [
+            ConnectionError("down"),
+            self._MASTER_SAFE,
+        ]
         with (
             patch(
-                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
+                f"{_MODULE}._enumerate_services_minted_to_owned_safes",
+                return_value=[4, 5],
             ),
-            patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
-            patch(f"{_MODULE}.get_default_rpc"),
-            patch(
-                f"{_MODULE}._get_service_registry_contract",
-                return_value=registry_mock,
-            ),
-            patch(
-                "operate.utils.gnosis.get_owners", side_effect=Exception("rpc failure")
-            ),
+            patch(f"{_MODULE}.get_owners", return_value=[self._EOA]),
         ):
             result = self._call(errors=errors)
-        assert result == {}
-        assert errors == ["chain=100 service=5 lookup failed"]
+        assert result == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}
+        assert errors == ["chain=100 service=4 lookup failed"]
 
     # ------------------------------------------------------------------
     # Zero-address filtering

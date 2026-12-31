@@ -865,10 +865,13 @@ class TestGetCurrentStakingProgram:
         """A staking-state read the owner can't answer means "not staked"."""
         assert self._read_with_staking_state_error(error) is None
 
-    def test_an_rpc_failure_is_raised(self) -> None:
-        """An RPC failure is not read as "not staked"."""
-        with pytest.raises(Web3RPCError):
-            self._read_with_staking_state_error(Web3RPCError("rate limited"))
+    @pytest.mark.parametrize(
+        "error", [Web3RPCError("rate limited"), ContractLogicError("rate limited")]
+    )
+    def test_an_rpc_failure_is_raised(self, error: Exception) -> None:
+        """An RPC failure is not read as "not staked", also if web3 calls it a revert."""
+        with pytest.raises(type(error), match="rate limited"):
+            self._read_with_staking_state_error(error)
 
     def test_a_malformed_rpc_response_is_raised(self) -> None:
         """A non-JSON response is a ValueError, but not an answer."""

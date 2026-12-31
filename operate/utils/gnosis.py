@@ -21,6 +21,7 @@
 
 import binascii
 import itertools
+import re
 import typing as t
 from enum import Enum
 
@@ -57,6 +58,19 @@ MAX_UINT256 = 2**256 - 1
 SENTINEL_OWNERS = "0x0000000000000000000000000000000000000001"
 #: Answers of a contract, or an address without code, that lacks the called function.
 NO_SUCH_FUNCTION_ERRORS = (ContractLogicError, BadFunctionCallOutput)
+
+
+def is_rpc_error(error: Exception) -> bool:
+    """Whether web3 raised an ordinary RPC error as a revert, as it does for some with `data`."""
+    if not isinstance(error, ContractLogicError):
+        return False
+    message = error.message or ""
+    if isinstance(error.data, dict):
+        message = message.removeprefix("execution reverted: ")  # put there by web3
+    elif isinstance(error.data, str) and re.fullmatch("0x[0-9a-fA-F]*", error.data):
+        return False
+    return "revert" not in message.lower()
+
 
 # Bounded gas-limit fallback for an EOA ERC20 transfer when eth_estimateGas
 # cannot produce an estimate (e.g. some RPC providers / forks where the

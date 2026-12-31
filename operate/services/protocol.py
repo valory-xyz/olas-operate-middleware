@@ -55,7 +55,7 @@ from autonomy.cli.helpers.chain import MintHelper, OnChainHelper
 from autonomy.cli.helpers.chain import ServiceHelper as ServiceManager
 from eth_utils import to_bytes
 from web3.contract import Contract
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
+from web3.exceptions import ContractLogicError
 from web3.types import TxReceipt
 
 from operate.constants import (
@@ -84,8 +84,10 @@ from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     MultiSendOperation,
     MultiSendSubTx,
+    NO_SUCH_FUNCTION_ERRORS,
     SafeOperation,
     hash_payload_to_hex,
+    is_rpc_error,
     normalize_multisend_sub_tx,
     normalize_tx_data_to_bytes,
     skill_input_hex_to_payload,
@@ -804,7 +806,9 @@ class StakingManager:
         except json.JSONDecodeError:
             # A ValueError, but a malformed RPC response, not an answer.
             raise
-        except (ContractLogicError, BadFunctionCallOutput, ValueError):
+        except (*NO_SUCH_FUNCTION_ERRORS, ValueError) as e:
+            if is_rpc_error(e):
+                raise
             # The owner is not a staking contract: it reverts, has no code
             # (an EOA returns empty data) or returns no valid state. RPC
             # failures are not caught, so callers never read them as

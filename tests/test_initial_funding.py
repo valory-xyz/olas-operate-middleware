@@ -35,10 +35,9 @@ from operate.services.funding_manager import FundingManager
 from operate.services.service import Service
 from operate.utils.gnosis import BatchResult, Transfer
 
-from tests.service_files import make_service, write_service_config
+from tests.service_files import AGENT_ADDR, make_service, write_service_config
 
 _MODULE = "operate.services.funding_manager"
-_AGENT = "0x" + "a" * 40
 _WALLET = "0x" + "5" * 40
 _TOKEN = Web3.to_checksum_address("0x" + "d" * 40)
 
@@ -117,7 +116,7 @@ def _due(service: Service) -> t.Any:
     return chain_data.initial_funding_due
 
 
-_AGENT_NATIVE = (_AGENT, ZERO_ADDRESS, 100)
+_AGENT_NATIVE = (AGENT_ADDR, ZERO_ADDRESS, 100)
 _WALLET_NATIVE = (_WALLET, ZERO_ADDRESS, 3)
 _WALLET_TOKEN = (_WALLET, _TOKEN, 7)
 
@@ -203,7 +202,7 @@ def test_only_what_was_sent_of_a_payment_is_settled(service: Service) -> None:
     funding = _Funding()
     funding.dropped = {_TOKEN}
 
-    with pytest.raises(ValueError, match="Failed to fund from Master Safe: not sent"):
+    with pytest.raises(ValueError, match="requested 2 .*, executed 1 on gnosis"):
         funding.manager.fund_service(
             service,
             ChainAmounts(
@@ -213,7 +212,7 @@ def test_only_what_was_sent_of_a_payment_is_settled(service: Service) -> None:
 
     assert _due(service) == {
         _WALLET: {_TOKEN: 7},
-        _AGENT: {ZERO_ADDRESS: 100},
+        AGENT_ADDR: {ZERO_ADDRESS: 100},
     }
 
 
@@ -235,12 +234,12 @@ def test_each_chain_of_a_payment_is_settled_on_its_own(
     payment = ChainAmounts(
         {
             "gnosis": {_WALLET: {_TOKEN: BigInt(7)}},
-            "base": {_AGENT: {ZERO_ADDRESS: BigInt(100)}},
+            "base": {AGENT_ADDR: {ZERO_ADDRESS: BigInt(100)}},
         }
     )
 
     if dropped:
-        with pytest.raises(ValueError, match="not sent: .*base"):
+        with pytest.raises(ValueError, match="requested 1 .*, executed 0 on base"):
             funding.manager.fund_service(service, payment)
     else:
         funding.manager.fund_service(service, payment)
@@ -248,18 +247,18 @@ def test_each_chain_of_a_payment_is_settled_on_its_own(
     saved = Service.load(service.path).chain_configs
     assert saved["gnosis"].chain_data.initial_funding_due == {
         _WALLET: {ZERO_ADDRESS: 3},
-        _AGENT: {ZERO_ADDRESS: 100},
+        AGENT_ADDR: {ZERO_ADDRESS: 100},
     }
     on_base = {_WALLET: {ZERO_ADDRESS: 3, _TOKEN: 7}}
     if dropped:
-        on_base[_AGENT] = {ZERO_ADDRESS: 100}
+        on_base[AGENT_ADDR] = {ZERO_ADDRESS: 100}
     assert saved["base"].chain_data.initial_funding_due == on_base
 
 
 def test_a_chain_the_service_lacks_gets_nothing(service: Service) -> None:
     """It is refused before anything is sent, on any chain."""
     funding = _Funding()
-    payment = {_AGENT: {ZERO_ADDRESS: BigInt(1)}}
+    payment = {AGENT_ADDR: {ZERO_ADDRESS: BigInt(1)}}
 
     with pytest.raises(ValueError, match="is not configured on optimism"):
         funding.manager.fund_service(
@@ -273,9 +272,9 @@ def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
     """What isn't sent on one chain stops no other one, and the error names all of it."""
     funding = _Funding()
     funding.dropped = {_TOKEN}
-    payment = {_AGENT: {ZERO_ADDRESS: BigInt(1), _TOKEN: BigInt(2)}}
+    payment = {AGENT_ADDR: {ZERO_ADDRESS: BigInt(1), _TOKEN: BigInt(2)}}
 
-    with pytest.raises(ValueError, match="not sent: ") as error:
+    with pytest.raises(ValueError, match="Failed to fund") as error:
         funding.manager.fund_service(
             service, ChainAmounts({"gnosis": payment, "base": payment})
         )
@@ -284,8 +283,10 @@ def test_a_payment_goes_on_with_the_next_chain(service: Service) -> None:
         (Chain.GNOSIS, ZERO_ADDRESS),
         (Chain.BASE, ZERO_ADDRESS),
     ]
-    unsent = {chain: {_AGENT: {_TOKEN: "2"}} for chain in ("gnosis", "base")}
-    assert str(error.value) == f"Failed to fund from Master Safe: not sent: {unsent}."
+    assert str(error.value) == (
+        "Failed to fund from Master Safe: requested 2 transfer(s), executed 1 on gnosis; "
+        "requested 2 transfer(s), executed 1 on base."
+    )
 
 
 def test_what_was_not_sent_is_logged_before_the_next_chain_fails(
@@ -298,7 +299,7 @@ def test_what_was_not_sent_is_logged_before_the_next_chain_fails(
         BatchResult(tx_hash=None, sent=[]),
         ConnectionError("rpc down"),
     ]
-    payment = {_AGENT: {_TOKEN: BigInt(2)}}
+    payment = {AGENT_ADDR: {_TOKEN: BigInt(2)}}
 
     with pytest.raises(ConnectionError, match="rpc down"):
         funding.manager.fund_service(
@@ -307,7 +308,7 @@ def test_what_was_not_sent_is_logged_before_the_next_chain_fails(
 
     message = funding.logger.error.call_args_list[0].args[0]
     assert service.service_config_id in message
-    assert str({"gnosis": {_AGENT: {_TOKEN: "2"}}}) in message
+    assert str({"gnosis": {AGENT_ADDR: {_TOKEN: "2"}}}) in message
 
 
 @pytest.mark.parametrize("dropped", [set(), {ZERO_ADDRESS}])
@@ -321,7 +322,9 @@ def test_a_payment_that_cannot_be_saved_is_not_reported_as_failed(
 
     with patch.object(Service, "store", side_effect=OSError("disk full")):
         if dropped:
-            with pytest.raises(ValueError, match="not sent: .*gnosis"):
+            with pytest.raises(
+                ValueError, match="requested 2 .*, executed 1 on gnosis"
+            ):
                 funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
         else:
             funding.manager.fund_service(service, ChainAmounts({"gnosis": payment}))
@@ -345,6 +348,22 @@ def test_a_settled_payment_that_was_not_written_is_logged(service: Service) -> N
     assert _due(service)[_WALLET][_TOKEN] == 7
 
 
+def test_an_initial_funding_that_was_not_written_is_logged(service: Service) -> None:
+    """The deployment goes on, and saves again later that nothing is due anymore."""
+    funding = _Funding()
+
+    with patch("operate.resource.os.replace", side_effect=PermissionError("locked")):
+        assert _WALLET_TOKEN in funding.fund(service, retry=False)
+
+    funding.logger.exception.assert_called_once()
+    message = funding.logger.exception.call_args.args[0]
+    assert f"{service.service_config_id} on gnosis" in message
+    assert _TOKEN in message
+    assert _due(service)[_WALLET][_TOKEN] == 7
+    service.store()
+    assert _due(service) is None
+
+
 def test_a_payment_keeps_what_a_deployment_saved_meanwhile(service: Service) -> None:
     """The service is read again after the transfer, before it is saved."""
     funding = _Funding()
@@ -360,7 +379,7 @@ def test_a_payment_keeps_what_a_deployment_saved_meanwhile(service: Service) -> 
     assert saved.token == 55
     assert saved.initial_funding_due == {
         _WALLET: {ZERO_ADDRESS: 3},
-        _AGENT: {ZERO_ADDRESS: 100},
+        AGENT_ADDR: {ZERO_ADDRESS: 100},
     }
 
 
@@ -377,7 +396,7 @@ def test_a_payment_settles_what_a_deployment_made_due_meanwhile(
 
     assert _due(service) == {
         _WALLET: {ZERO_ADDRESS: 3},
-        _AGENT: {ZERO_ADDRESS: 100},
+        AGENT_ADDR: {ZERO_ADDRESS: 100},
     }
 
 
@@ -412,22 +431,22 @@ def test_a_retry_reads_the_balance_of_a_token_no_longer_required(
 def test_a_retry_leaves_out_what_arrived_unnoticed(service: Service) -> None:
     """A run that stopped right after the transfer doesn't make the next one repeat it."""
     funding = _Funding()
-    funding.balances = {(_AGENT, ZERO_ADDRESS): 60, (_WALLET, ZERO_ADDRESS): 3}
+    funding.balances = {(AGENT_ADDR, ZERO_ADDRESS): 60, (_WALLET, ZERO_ADDRESS): 3}
     funding.dropped = {ZERO_ADDRESS}
 
     assert funding.fund(service, retry=True) == [_WALLET_TOKEN]
     # Still the whole amount, as the balance is taken off again next time.
-    assert _due(service) == {_AGENT: {ZERO_ADDRESS: 100}}
+    assert _due(service) == {AGENT_ADDR: {ZERO_ADDRESS: 100}}
 
     funding.dropped = set()
-    assert funding.fund(service, retry=True) == [(_AGENT, ZERO_ADDRESS, 40)]
+    assert funding.fund(service, retry=True) == [(AGENT_ADDR, ZERO_ADDRESS, 40)]
     assert _due(service) is None
 
 
 def test_the_first_funding_is_sent_in_full(service: Service) -> None:
     """Coins that the agent's key already holds don't count towards it."""
     funding = _Funding()
-    funding.balances = {(_AGENT, ZERO_ADDRESS): 60}
+    funding.balances = {(AGENT_ADDR, ZERO_ADDRESS): 60}
 
     assert _AGENT_NATIVE in funding.fund(service, retry=False)
 
@@ -440,7 +459,9 @@ def test_a_replaced_agent_key_is_not_funded(service: Service) -> None:
     assert funding.fund(service, retry=True) == [_WALLET_NATIVE, _WALLET_TOKEN]
     assert _due(service) is None
     message = funding.logger.warning.call_args_list[0].args[0]
-    assert f"{service.service_config_id} on gnosis: {_AGENT} was replaced" in message
+    assert (
+        f"{service.service_config_id} on gnosis: {AGENT_ADDR} was replaced" in message
+    )
     assert "100" in message
 
 
@@ -453,5 +474,5 @@ def test_the_api_does_not_return_what_is_due(service: Service) -> None:
     service.store_confirmed()
     assert _due(service) == {
         _WALLET: {ZERO_ADDRESS: 3, _TOKEN: 7},
-        _AGENT: {ZERO_ADDRESS: 100},
+        AGENT_ADDR: {ZERO_ADDRESS: 100},
     }

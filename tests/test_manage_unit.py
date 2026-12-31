@@ -64,6 +64,7 @@ from operate.operate_types import (
     StakingEvictionState,
     StakingReconcileOutcome,
 )
+from operate.serialization import BigInt
 from operate.services.agent_wallet import NewAgentWallet
 from operate.services.manage import (
     ServiceManager,
@@ -80,6 +81,8 @@ from operate.services.service import (
     SERVICE_CONFIG_VERSION,
     Service,
 )
+
+from tests.service_files import make_service
 
 _CHAIN = "gnosis"
 _RPC = "http://localhost:8545"
@@ -698,7 +701,7 @@ class TestGetMechConfigs:
     def test_custom_contract_known_mech_is_used(self, tmp_path: Path) -> None:
         """A contract outside the table gets the mech or marketplace it names, if known."""
         marketplace, (mech, service_id) = next(iter(DEFAULT_PRIORITY_MECH.items()))
-        no_call = ContractLogicError("no such call")
+        no_call = ContractLogicError("execution reverted")
 
         direct = self._custom_contract_mech(tmp_path, mech, no_call)
         assert not direct.use_mech_marketplace
@@ -711,11 +714,23 @@ class TestGetMechConfigs:
         assert through_marketplace.priority_mech_service_id == service_id
 
     @pytest.mark.parametrize(
-        ("agent_mech", "marketplace"),
+        ("agent_mech", "marketplace", "reason"),
         [
-            ("0x5a4e000000000000000000000000000000000005", BadFunctionCallOutput()),
-            (ContractLogicError(), "0x5a4e000000000000000000000000000000000006"),
-            (BadFunctionCallOutput(), ContractLogicError()),
+            (
+                "0x5a4e000000000000000000000000000000000005",
+                BadFunctionCallOutput(),
+                "unknown mech 0x5a4e000000000000000000000000000000000005",
+            ),
+            (
+                ContractLogicError("execution reverted"),
+                "0x5a4e000000000000000000000000000000000006",
+                "KeyError for marketplace='0x5a4e000000000000000000000000000000000006'",
+            ),
+            (
+                BadFunctionCallOutput(),
+                ContractLogicError("execution reverted"),
+                "ContractLogicError for marketplace=None",
+            ),
         ],
         ids=["unknown-mech", "unknown-marketplace", "none-named"],
     )
@@ -725,6 +740,7 @@ class TestGetMechConfigs:
         caplog: pytest.LogCaptureFixture,
         agent_mech: t.Any,
         marketplace: t.Any,
+        reason: str,
     ) -> None:
         """A mech or marketplace Pearl doesn't know is replaced by the default mech."""
         result = self._custom_contract_mech(tmp_path, agent_mech, marketplace)
@@ -737,6 +753,7 @@ class TestGetMechConfigs:
             warning
         )
         assert "activity_checker='0xchecker'" in warning
+        assert warning.endswith(f"using the default one: {reason}")
 
         assert not result.use_mech_marketplace
         assert result.mech_marketplace_address == ZERO_ADDRESS
@@ -746,15 +763,22 @@ class TestGetMechConfigs:
         ("agent_mech", "marketplace"),
         [
             (ConnectionError("rpc down"), next(iter(DEFAULT_PRIORITY_MECH))),
-            (ContractLogicError(), ConnectionError("rpc down")),
+            (ContractLogicError("execution reverted"), ConnectionError("rpc down")),
+            (
+                ContractLogicError("rate limit exceeded"),
+                next(iter(DEFAULT_PRIORITY_MECH)),
+            ),
+            (BadFunctionCallOutput(), ContractLogicError("rate limit exceeded")),
         ],
-        ids=["mech", "marketplace"],
+        ids=["mech", "marketplace", "mech-with-data", "marketplace-with-data"],
     )
     def test_custom_contract_mech_needs_an_answer(
         self, tmp_path: Path, agent_mech: t.Any, marketplace: t.Any
     ) -> None:
         """A failed read stops the deployment instead of choosing the default mech."""
-        with pytest.raises(ConnectionError):
+        with pytest.raises(
+            (ConnectionError, ContractLogicError), match="rpc down|rate limit"
+        ):
             self._custom_contract_mech(tmp_path, agent_mech, marketplace)
 
 
@@ -765,6 +789,7 @@ _AGENT = "0xaaaa"
 _NEW_SAFE = "0x5afe000000000000000000000000000000000002"
 _INITIAL_FUNDING = {_AGENT: {ZERO_ADDRESS: 5}}
 _STAKING_CONTRACT = STAKING[Chain.GNOSIS]["omenstrat_viii"]
+_CURRENT_STAKING_CONTRACT = STAKING[Chain.GNOSIS]["pearl_beta_2"]
 _STAKE = 50 * 10**18
 _STAKING_PARAMS: t.Dict[str, t.Any] = {
     "staking_contract": _STAKING_CONTRACT,
@@ -793,10 +818,18 @@ def _patch_wallet_and_staking(
         assert (chain, agent) == (Chain.GNOSIS, _AGENT)
         return NewAgentWallet(salt=service_id, address=_NEW_SAFE)
 
+    def _staking_contract(
+        chain: t.Union[Chain, str], staking_program_id: str
+    ) -> t.Optional[str]:
+        return {
+            (Chain.GNOSIS, "current_program"): _CURRENT_STAKING_CONTRACT,
+            (Chain.GNOSIS, "target_program"): staking_contract,
+        }[Chain(chain), staking_program_id]
+
     with (
         patch(
             "operate.services.manage.get_staking_contract",
-            return_value=staking_contract,
+            side_effect=_staking_contract,
         ),
         patch("operate.services.manage.get_asset_balance", return_value=10**30),
         patch("operate.services.manage.new_agent_wallet", side_effect=_new_wallet),
@@ -1959,6 +1992,34 @@ class TestDeployRecoveryModuleGate:
                 "erc20_contract": OLAS[Chain.GNOSIS],
             }
         ] * approvals
+
+    @pytest.mark.parametrize(
+        ("service_state", "in_batch"),
+        [(OnChainState.PRE_REGISTRATION, True), (OnChainState.NON_EXISTENT, False)],
+        ids=["batch", "mint"],
+    )
+    def test_a_switch_of_programs_stakes_in_the_new_one(
+        self, tmp_path: Path, service_state: OnChainState, in_batch: bool
+    ) -> None:
+        """The checks, the slots, the rewards and the stake all use the target program."""
+        run = self._run_staked_deploy(tmp_path, service_state, _STAKING_PARAMS)
+
+        assert run["raised"] is None
+        sftxb = run["sftxb"]
+        contracts = [
+            call.kwargs["staking_contract"]
+            for call in sftxb.get_staking_params.mock_calls
+        ]
+        assert contracts[0] == _STAKING_CONTRACT  # checked before anything else
+        assert _CURRENT_STAKING_CONTRACT in contracts
+        slots = sftxb.staking_slots_available
+        assert slots.called
+        for call in slots.mock_calls[::2]:
+            assert call.kwargs == {"staking_contract": _STAKING_CONTRACT}
+        if in_batch:
+            sftxb.staking_rewards_available.assert_called_once_with(_STAKING_CONTRACT)
+            for build in (sftxb.get_staking_approval_data, sftxb.get_staking_data):
+                assert build.call_args.kwargs["staking_contract"] == _STAKING_CONTRACT
 
     @_both_paths
     @pytest.mark.parametrize(
@@ -3233,7 +3294,7 @@ class TestDrain:
             config.chain_data.initial_funding_due = _INITIAL_FUNDING
         chain_data = service.chain_configs[_CHAIN].chain_data
         stored: t.List[t.Any] = []
-        service.store.side_effect = lambda: stored.append(
+        service.store_confirmed.side_effect = lambda: stored.append(
             chain_data.initial_funding_due
         )
         if failing is not None:
@@ -3248,6 +3309,32 @@ class TestDrain:
         assert stored == ([] if failing else [None])
         on_base = service.chain_configs["base"].chain_data
         assert on_base.initial_funding_due == _INITIAL_FUNDING
+
+    def test_a_withdrawal_that_was_not_written_is_logged(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Everything was withdrawn, so it isn't reported as failed."""
+        manager = _make_manager(tmp_path)
+        service = make_service(tmp_path)
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
+        service.store_confirmed()
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        ):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        saved = Service.load(service.path).chain_configs[_CHAIN].chain_data
+        assert saved.initial_funding_due == {_NEW_SAFE: {ZERO_ADDRESS: 5}}
+        (message,) = [
+            record.getMessage()
+            for record in caplog.records
+            if "couldn't save" in record.getMessage()
+        ]
+        assert f"{service.service_config_id} on {_CHAIN}" in message
+        assert _NEW_SAFE in message
 
     def test_drain_acquires_withdrawal_lock(self, tmp_path: Path) -> None:
         """drain() holds the per-(service, chain) withdrawal lock while draining.

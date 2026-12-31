@@ -32,7 +32,7 @@ HASH = "bafybeidicxsruh3r4a2xarawzan6ocwyvpn3ofv42po5kxf7x6ck7kn22u"
 
 
 def write_service_config(service_dir: Path, **overrides: t.Any) -> None:
-    """Write a minimal v9 service config.json to service_dir."""
+    """Write a minimal service config.json to service_dir."""
     cfg: t.Dict[str, t.Any] = {
         "version": 9,
         "service_config_id": "sc-00000000-0000-0000-0000-000000000000",

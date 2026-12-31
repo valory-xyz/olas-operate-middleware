@@ -79,7 +79,8 @@ from operate.utils.gnosis import (
     NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
     get_owners,
-    read_pearl_wallet_owners,
+    is_rpc_error,
+    log_unexpected_owners,
 )
 from operate.wallet.master import EthereumMasterWallet, MasterWalletManager
 
@@ -180,17 +181,29 @@ def _get_service_registry_contract(
     )
 
 
-def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional[bool]:
+def _safe_owners(ledger_api: t.Any, chain: Chain, address: str) -> t.List[str]:
+    """Return the owners of the Safe at *address*, or none if it is no Safe."""
+    if not ledger_api.api.eth.get_code(address):
+        return []
+    try:
+        return get_owners(ledger_api=ledger_api, safe=address)
+    except NO_SUCH_FUNCTION_ERRORS as exc:
+        if is_rpc_error(exc):
+            raise
+        logger.info(f"{address} on {chain.value} is no Safe: {exc!r}")
+        return []
+
+
+def _is_safe_owner(
+    ledger_api: t.Any, chain: Chain, safe: str, eoa_address: str
+) -> t.Optional[bool]:
     """Return whether *eoa_address* owns the Safe *safe*, or None if that could not be read."""
     try:
-        if not ledger_api.api.eth.get_code(safe):
-            return False
-        owners = get_owners(ledger_api=ledger_api, safe=safe)
-    except NO_SUCH_FUNCTION_ERRORS as exc:
-        logger.info(f"Mint recipient {safe} is no Safe: {type(exc).__name__}")
-        return False
+        owners = _safe_owners(ledger_api, chain, safe)
     except Exception as exc:  # pylint: disable=broad-except
-        logger.warning(f"Could not read the owners of mint recipient {safe}: {exc}")
+        logger.warning(
+            f"Could not read the owners of mint recipient {safe} on {chain.value}: {exc!r}"
+        )
         return None
     return eoa_address.lower() in (o.lower() for o in owners)
 
@@ -234,7 +247,7 @@ def _enumerate_services_minted_to_owned_safes(
     service_ids: t.List[int] = []
     for recipient, token_id in sorted(mints, key=lambda mint: mint[1]):
         if recipient not in owned_by_eoa:
-            owned = _is_safe_owner(ledger_api, recipient, eoa_address)
+            owned = _is_safe_owner(ledger_api, chain, recipient, eoa_address)
             if owned is None:
                 is_complete = False
                 continue  # not cached, so the recipient's next mint retries
@@ -388,13 +401,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             master_safe_cs = Web3.to_checksum_address(master_safe)
 
             # Verify that the recovery EOA is actually an owner of this safe.
-            owners = (
-                read_pearl_wallet_owners(
-                    ledger_api, chain, master_safe_cs, [eoa_address], None
-                )
-                if ledger_api.api.eth.get_code(master_safe_cs)
-                else []  # an EOA, so no Safe
-            )
+            owners = _safe_owners(ledger_api, chain, master_safe_cs)
+            log_unexpected_owners(chain, master_safe_cs, owners, [eoa_address], None)
             if eoa_address.lower() not in [o.lower() for o in owners]:
                 logger.warning(
                     "Resolved MasterSafe %s for service %s does not have EOA %s "
@@ -409,8 +417,9 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
 
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "Failed to resolve MasterSafe for service %s: %s",
+                "Failed to resolve MasterSafe for service %s on %s: %s",
                 svc_id,
+                chain.value,
                 exc,
             )
             if errors is not None:

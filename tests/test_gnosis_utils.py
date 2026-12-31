@@ -24,7 +24,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from autonomy.chain.exceptions import ChainInteractionError
-from web3.exceptions import ContractLogicError
+from web3 import Web3
+from web3.exceptions import (
+    BadFunctionCallOutput,
+    ContractLogicError,
+    Web3Exception,
+)
+from web3.providers import BaseProvider
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import InsufficientFundsException
@@ -48,6 +54,7 @@ from operate.utils.gnosis import (
     get_owners,
     get_prev_owner,
     hash_payload_to_hex,
+    is_rpc_error,
     normalize_multisend_sub_tx,
     normalize_tx_data_to_bytes,
     remove_owner,
@@ -61,6 +68,68 @@ from operate.utils.gnosis import (
     transfer_erc20_from_eoa,
     transfer_erc20_from_safe,
 )
+
+
+class _ErrorProvider(BaseProvider):
+    """Answers eth_call with a JSON-RPC error."""
+
+    def __init__(self, error: t.Dict[str, t.Any]) -> None:
+        """Set the error."""
+        super().__init__()
+        self.error = error
+
+    def make_request(self, method: t.Any, params: t.Any) -> t.Any:
+        """Answer one request."""
+        if method != "eth_call":
+            return {"jsonrpc": "2.0", "id": 1, "result": "0x64"}
+        return {"jsonrpc": "2.0", "id": 1, "error": self.error}
+
+
+class TestIsRpcError:
+    """Tests for is_rpc_error, with the exceptions that web3 raises."""
+
+    @staticmethod
+    def _raised(error: t.Dict[str, t.Any]) -> ContractLogicError:
+        """What web3 raises when a call is answered with this error."""
+        with pytest.raises(Web3Exception) as raised:
+            Web3(_ErrorProvider(error)).eth.call({"to": ZERO_ADDRESS})
+        assert isinstance(raised.value, ContractLogicError)
+        return raised.value
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": -32005, "message": "rate limit exceeded", "data": None},
+            {"code": -32000, "message": "header not found", "data": None},
+            {"code": 429, "message": "rate limit exceeded", "data": {"wait": 1}},
+            {"code": 429, "message": "limited", "data": "too many requests"},
+        ],
+        ids=["null", "null-header", "object", "text"],
+    )
+    def test_an_ordinary_error_with_data(self, error: t.Dict[str, t.Any]) -> None:
+        """The RPC didn't run the call, so the contract gave no answer."""
+        assert is_rpc_error(self._raised(error))
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": 3, "message": "execution reverted", "data": "0x"},
+            {"code": 3, "message": "execution reverted: GS013", "data": "0x08c379a0"},
+            {"code": -32000, "message": "execution reverted"},
+            {"code": -32000, "message": "execution reverted", "data": None},
+            {"code": -32000, "message": "", "data": None},
+            {"code": -32015, "message": "VM execution error.", "data": "Reverted 0x"},
+            {"code": -32000, "message": "VM error", "data": "0xdeadbeef"},
+            {"code": -32000, "message": "VM Exception: revert", "data": {"a": "b"}},
+        ],
+    )
+    def test_a_revert(self, error: t.Dict[str, t.Any]) -> None:
+        """The contract answered, however the RPC words it."""
+        assert not is_rpc_error(self._raised(error))
+
+    def test_other_errors(self) -> None:
+        """Only a revert can be an RPC error in disguise."""
+        assert not is_rpc_error(BadFunctionCallOutput("empty data"))
 
 
 class TestSafeOperation:

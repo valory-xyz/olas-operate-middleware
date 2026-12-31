@@ -120,6 +120,7 @@ from operate.services.service import (
 from operate.utils.gnosis import (
     NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
+    is_rpc_error,
     simulate_safe_sub_tx,
     transfer_erc20_from_safe,
 )
@@ -541,6 +542,8 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             reason = f"unknown mech {mech}"
             return self._default_mech(chain, staking_contract, activity_checker, reason)
         except NO_SUCH_FUNCTION_ERRORS as e:
+            if is_rpc_error(e):
+                raise
             self.logger.debug(f"No direct mech: {type(e).__name__}")
 
         marketplace = None
@@ -561,6 +564,8 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             )
             return marketplace_mech(marketplace)
         except (*NO_SUCH_FUNCTION_ERRORS, KeyError) as e:
+            if is_rpc_error(e):
+                raise
             reason = f"{type(e).__name__} for {marketplace=}"
             return self._default_mech(chain, staking_contract, activity_checker, reason)
 
@@ -2831,8 +2836,15 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
         )
         chain_data = service.chain_configs[chain_str].chain_data
         if chain_data.initial_funding_due:
-            chain_data.initial_funding_due = None
-            service.store()
+            due, chain_data.initial_funding_due = chain_data.initial_funding_due, None
+            try:
+                service.store_confirmed()
+            except OSError:
+                # Everything was withdrawn, so that must not be reported as failed.
+                self.logger.exception(
+                    f"Withdrew from {service_config_id} on {chain_str}, but couldn't "
+                    f"save that its initial funding is no longer due: {due}."
+                )
 
     def service_maintenance(self) -> t.Dict[str, t.List[str]]:
         """Maintenance of the service to sync it with on-chain data"""

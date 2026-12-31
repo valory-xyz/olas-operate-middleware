@@ -873,7 +873,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             r.status != ProviderRequestStatus.QUOTE_DONE
             for r in fresh.provider_requests
         ):
-            # Storing the new requests would keep today's limit for every later retry.
+            # Later retries couldn't read the gas of requests without a quote.
             raise FundingRunConflictError(
                 f"Funding run {run.id} can't be retried now: no quote within its limit."
             )
@@ -882,23 +882,28 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         )
 
     @staticmethod
-    def _unswept_params(run: FundingRun, request: ProviderRequest) -> t.Dict:
+    def _was_swept(run: FundingRun, request: ProviderRequest) -> bool:
+        return "amount" in request.params["from"] and run.unswept_to_amount is not None
+
+    @staticmethod
+    def _delivers_native(run: FundingRun, request: ProviderRequest) -> bool:
+        """Whether it is the source request that a sweep adds the leftover to."""
+        to = request.params["to"]
+        return to["chain"] == run.destination_chain and to["token"] == NATIVE
+
+    def _unswept_params(self, run: FundingRun, request: ProviderRequest) -> t.Dict:
         """Params as quoted before the sweep, so a retry sweeps the current balance."""
         params = copy.deepcopy(request.params)
-        if "amount" in params["from"] and run.unswept_to_amount is not None:
+        if self._was_swept(run, request):
             del params["from"]["amount"]
-            params["to"]["amount"] = int(run.unswept_to_amount)
+            params["to"]["amount"] = int(t.cast(BigInt, run.unswept_to_amount))
             params["to"].pop("min_amount", None)
         return params
 
-    @staticmethod
-    def _limit_depends_on_gas(run: FundingRun, request: ProviderRequest) -> bool:
+    def _limit_depends_on_gas(self, run: FundingRun, request: ProviderRequest) -> bool:
         """Whether the limit is worked out with today's gas, as none was saved at the sweep."""
-        return (
-            run.source_token == NATIVE
-            and "amount" in request.params["from"]
-            and run.unswept_to_amount is not None
-            and run.unswept_max_from_amount is None
+        return run.unswept_max_with_gas is not None and self._delivers_native(
+            run, request
         )
 
     def _unswept_limit(
@@ -906,7 +911,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     ) -> t.Optional[BigInt]:
         """Most the user was shown for the request, before the sweep added the leftover."""
         shown = self.bridge_manager.provider_for(request).shown_limit(request)
-        if "amount" not in request.params["from"] or run.unswept_to_amount is None:
+        if self._limit_depends_on_gas(run, request):
+            return self._limit_with_current_gas(run)
+        if not self._was_swept(run, request):
             return shown
         if run.unswept_max_from_amount is not None:
             return run.unswept_max_from_amount
@@ -922,15 +929,26 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             - int(run.usdc_gas_cap or 0)
             - self._kept_amount(run)
         )
-        if self._limit_depends_on_gas(run, request):
-            # Today's gas, so the leg and its gas together stay within what was shown.
-            try:
-                left -= self._native_gas(run)
-            except _QuoteError as e:
-                raise FundingRunConflictError(
-                    f"Funding run {run.id} can't be retried now: {e}"
-                ) from e
-        return BigInt(left if shown is None else min(left, shown))
+        limit = BigInt(left if shown is None else min(left, shown))
+        if run.source_token != NATIVE:
+            return limit
+        # Both are saved, as the limit of a retry only fits the gas at that time.
+        run.unswept_max_from_amount = limit
+        run.unswept_max_with_gas = BigInt(left)
+        return self._limit_with_current_gas(run)
+
+    def _limit_with_current_gas(self, run: FundingRun) -> BigInt:
+        """Limit that keeps the native leg and its gas together within what was shown."""
+        try:
+            gas = self._native_gas(run)
+        except _QuoteError as e:
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried now: {e}"
+            ) from e
+        with_gas = int(t.cast(BigInt, run.unswept_max_with_gas))
+        return BigInt(
+            min(with_gas - gas, int(t.cast(BigInt, run.unswept_max_from_amount)))
+        )
 
     def _replace_requests(
         self, run: FundingRun, mapping: t.Dict[str, ProviderRequest]
@@ -1629,16 +1647,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _sweep_leftover(self, run: FundingRun) -> None:
         """Have the leg delivering destination native spend everything received."""
-        destination = Chain(run.destination_chain)
         token = run.source_token
         leg = next(
-            (
-                r
-                for r in run.source_requests
-                if r.params["to"]["chain"] == destination.value
-                and r.params["to"]["token"] == NATIVE
-            ),
-            None,
+            (r for r in run.source_requests if self._delivers_native(run, r)), None
         )
         # A leg that already carries from.amount was swept before a retry.
         if leg is None or "amount" in leg.params["from"]:
@@ -1678,7 +1689,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             reason = f"it would deliver less than {promised}"
         else:
             run.unswept_to_amount = BigInt(promised)
-            run.unswept_max_from_amount = self._unswept_limit(run, leg)
+            if run.unswept_max_with_gas is None:
+                run.unswept_max_from_amount = self._unswept_limit(run, leg)
             self._replace_requests(run, {leg.id: fresh})
             return
         # The requested tokens still arrive; the leftover stays behind.

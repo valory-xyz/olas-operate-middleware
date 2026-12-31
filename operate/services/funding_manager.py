@@ -1407,7 +1407,14 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             address: {asset: due[address][asset] for asset in assets}
             for address, assets in unsent.items()
         } or None
-        service.store()
+        try:
+            service.store_confirmed()
+        except OSError:
+            # The transfers went through, so the deployment goes on and saves again later.
+            self.logger.exception(
+                f"Sent the initial funding of {service.service_config_id} on "
+                f"{chain.value}, but couldn't save what is still due of {due}: {unsent}."
+            )
         if unsent:
             self.logger.error(
                 f"Initial funding of {service.service_config_id} on {chain.value} is "
@@ -1544,25 +1551,36 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                             f"Failed to fund from Master Safe: Address {address} is not an agent EOA or service Safe for service {service.service_config_id}."
                         )
 
-            unsent = ChainAmounts()
+            incomplete: t.List[str] = []
             with self.master_eoa_lock:
                 for chain_str, addresses in amounts.items():
                     not_sent = self.fund_chain_amounts(
                         ChainAmounts({chain_str: addresses})
                     )
                     if not_sent:
+                        requested, missing = (
+                            sum(
+                                amount > 0
+                                for a in wallets.values()
+                                for amount in a.values()
+                            )
+                            for wallets in (addresses, not_sent[chain_str])
+                        )
+                        incomplete.append(
+                            f"requested {requested} transfer(s), "
+                            f"executed {requested - missing} on {chain_str}"
+                        )
                         # Logged now, as the next chain may raise its own error.
                         self.logger.error(
                             f"Funding of {service.service_config_id} is incomplete: "
                             f"not sent: {not_sent.json}."
                         )
-                    unsent.update(not_sent)
                     self._settle_initial_funding(
                         service, chain_str, addresses, not_sent.get(chain_str, {})
                     )
-            if unsent:
+            if incomplete:
                 raise ValueError(
-                    f"Failed to fund from Master Safe: not sent: {unsent.json}."
+                    f"Failed to fund from Master Safe: {'; '.join(incomplete)}."
                 )
         finally:
             # Thread-safe cleanup: clear in-progress flag and set cooldown atomically
