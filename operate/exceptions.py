@@ -29,6 +29,10 @@ from operate.ledger.profiles import DEFAULT_EOA_TOPUPS
 from operate.operate_types import Chain
 
 
+class ReplyRefusedError(RuntimeError):
+    """An outside reply doesn't match the request; the text is for the logs."""
+
+
 class InsufficientFundsException(Exception):
     """Insufficient funds exception carrying the chain where gas is missing."""
 

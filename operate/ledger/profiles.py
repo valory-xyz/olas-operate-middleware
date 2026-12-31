@@ -377,6 +377,53 @@ DEFAULT_PRIORITY_MECH = {  # maps mech marketplace address to its default priori
 }
 
 
+#: Service manager of each chain. A change on-chain needs a Pearl release.
+SERVICE_MANAGERS: t.Dict[Chain, str] = {
+    Chain.ARBITRUM_ONE: "0xD421f433e36465B3e558B1121F584ac09Fc33DF8",
+    Chain.BASE: "0x1262136cac6a06A782DC94eb3a3dF0b4d09FF6A6",
+    Chain.CELO: "0x84B4DA67B37B1EA1dea9c7044042C1d2297b80a0",
+    Chain.ETHEREUM: "0x94a1892D91c05D0C61c3f49F42205D2285b914c9",
+    Chain.GNOSIS: "0x068a4f0946cF8c7f9C1B58a3b5243Ac8843bf473",
+    Chain.MODE: "0xcDdD9D9ABaB36fFa882530D69c73FeE5D4001C2d",
+    Chain.OPTIMISM: "0xA5C7FbCCFf28441b7d250412b0Fb87AA1c8b14AD",
+    Chain.POLYGON: "0xE3e5Df46060370af5Fd37B2aA11e7dac3cCB4bd0",
+    Chain.ROBINHOOD: "0x63e66d7ad413C01A7b49C7FF4e3Bb765C4E4bd1b",
+}
+
+
+class RelayContracts(t.NamedTuple):
+    """The Relay contracts Pearl pays or approves, in lower case."""
+
+    depository: str
+    swap_contracts: t.FrozenSet[str]
+    spenders: t.FrozenSet[str]
+
+
+_RELAY_DEPOSITORY = "0x4cd00e387622c35bddb9b4c962c136462338bc31"
+_RELAY_ROUTERS = frozenset(
+    {
+        "0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f",  # v3
+        "0x0729e2a4716d9f7dd17858d5d504426d228697f7",  # v3.2
+    }
+)
+_RELAY_APPROVAL_PROXIES = frozenset(
+    {
+        "0xccc88a9d1b4ed6b0eaba998850414b24f1c315be",  # v3
+        "0x5567954cd026cebfe486062cb75848e0f1c12e58",  # v3.2
+    }
+)
+#: From https://api.relay.link/chains; the same on every supported chain. A swap
+#: of an ERC-20 is paid through an approval proxy, a swap of native to a router.
+RELAY_CONTRACTS: t.Dict[Chain, RelayContracts] = {
+    chain: RelayContracts(
+        depository=_RELAY_DEPOSITORY,
+        swap_contracts=_RELAY_ROUTERS | _RELAY_APPROVAL_PROXIES,
+        spenders=_RELAY_APPROVAL_PROXIES | {_RELAY_DEPOSITORY},
+    )
+    for chain in SERVICE_MANAGERS
+}
+
+
 # ERC20 token addresses
 OLAS: t.Dict[Chain, str] = {
     Chain.ARBITRUM_ONE: "0x064F8B858C2A603e1b106a2039f5446D32dc81c1",
