@@ -33,6 +33,7 @@ from operate.wallet.wallet_recovery_manager import (
     WalletRecoveryError,
     WalletRecoveryManager,
     WalletRecoveryStatus,
+    _read_owners,
 )
 
 CHAIN = Chain.GNOSIS
@@ -84,6 +85,21 @@ def logged_owners_() -> t.Iterator[MagicMock]:
         wraps=log_unexpected_owners,
     ) as logged:
         yield logged
+
+
+def test_unknown_owner_is_logged_although_a_backup_owner_is_linked() -> None:
+    """The warning names the owner that is neither one of Pearl's keys nor the linked one."""
+    unknown = "0x" + "9" * 40
+    wallet = _make_wallet_mock()
+    module = "operate.wallet.wallet_recovery_manager"
+    with (
+        patch(f"{module}.get_default_ledger_api"),
+        patch(f"{module}.get_owners", return_value=[wallet.address, unknown]),
+        patch("operate.utils.gnosis.logger") as logger,
+    ):
+        assert _read_owners(CHAIN, SAFE_ADDR, wallet) == [wallet.address, unknown]
+
+    assert unknown in logger.warning.call_args.args[0]
 
 
 # ---------------------------------------------------------------------------

@@ -1312,13 +1312,13 @@ class EthereumMasterWallet(
             salt = pearl_wallet_salt(self.address)
         expected = expected_pearl_wallet(chain, self.address, salt)
         master_only = [self.address]
-        with_backup = [self.address, *([backup_owner] if backup_owner else [])]
 
         tx_hash = None
         allowed = [master_only]
         if ledger_api.api.eth.get_code(expected):
             logger.info(f"Safe {expected} already exists on {chain.value}.")
-            allowed.append(with_backup)
+            if backup_owner is not None:
+                allowed.append([self.address, backup_owner])
         else:
             safe, tx_hash = create_gnosis_safe(
                 ledger_api=ledger_api, crypto=self.crypto, salt_nonce=salt
@@ -1369,6 +1369,20 @@ class EthereumMasterWallet(
         owners = self._owners_on(chain, ledger_api)
         return len(owners) == 1 and same_address(owners[0], self.address)
 
+    def _missing_backup_owner(
+        self, chain: Chain, ledger_api: LedgerApi, backup_owner: t.Optional[str]
+    ) -> t.Optional[str]:
+        """The backup owner that the saved Safe on `chain` still has to get, if any."""
+        known = backup_owner or self.canonical_backup_owner
+        has_other_safes = len(self.safes) > 1
+        if not (known or has_other_safes) or not self._lacks_backup_owner(
+            chain, ledger_api
+        ):
+            return None
+        return known or _shared_backup_owner(
+            Web3.to_checksum_address(self.address), self._safe_owners(without=chain)
+        )
+
     def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals
         self,
         chain: Chain,
@@ -1384,14 +1398,13 @@ class EthereumMasterWallet(
         ledger_api = self.ledger_api(chain=chain)
         create_tx = None
 
-        known_backup_owner = backup_owner or self.canonical_backup_owner
-        is_saved = self.safes is not None and chain in self.safes
+        is_incomplete = self.safes is None or chain not in self.safes
         try:
             # An earlier run may have stopped before it added the backup owner.
-            is_incomplete = not is_saved or (
-                known_backup_owner is not None
-                and self._lacks_backup_owner(chain, ledger_api)
-            )
+            if not is_incomplete:
+                missing = self._missing_backup_owner(chain, ledger_api, backup_owner)
+                if missing is not None:
+                    is_incomplete, backup_owner = True, missing
         except Exception as e:  # pylint: disable=broad-except
             return self._safe_creation_failed(chain, e)
         if is_incomplete:
@@ -1687,10 +1700,12 @@ class EthereumMasterWallet(
             raise BackupOwnerInvalidError("The Master EOA cannot be a backup owner.")
         return checksummed
 
-    def _safe_owners(self) -> t.List[t.List[str]]:
+    def _safe_owners(self, without: t.Optional[Chain] = None) -> t.List[t.List[str]]:
         """Checksummed owners of each existing Safe; raise if any cannot be read."""
         safe_owners = []
         for chain, safe in (self.safes or {}).items():
+            if chain == without:
+                continue
             try:
                 owners = [
                     Web3.to_checksum_address(owner) for owner in self._owners_on(chain)

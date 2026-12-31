@@ -175,10 +175,7 @@ class WalletRecoveryManager:
         new_root.mkdir(parents=True, exist_ok=False)
         UserAccount.new(new_password, new_root / USER_JSON)
 
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(
-            path=new_wallets_path, password=new_password
-        )
+        new_wallet_manager = self._new_wallets(bundle_id, new_password)
         new_wallet_manager.setup()
 
         for wallet in self.wallet_manager:
@@ -212,11 +209,16 @@ class WalletRecoveryManager:
         bundle_id = self.data.last_prepared_bundle_id
         if bundle_id is None:
             return []
-        wallets_path = self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR / WALLETS_DIR
-        return [
-            wallet.address
-            for wallet in MasterWalletManager(path=wallets_path, password=None)
-        ]
+        return [wallet.address for wallet in self._new_wallets(bundle_id)]
+
+    def _new_wallets(
+        self, bundle_id: str, password: t.Optional[str] = None
+    ) -> MasterWalletManager:
+        """The new Master Wallets of a bundle."""
+        return MasterWalletManager(
+            path=self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR / WALLETS_DIR,
+            password=password,
+        )
 
     def _load_bundle(  # pylint: disable=too-many-locals
         self, bundle_id: str, new_password: t.Optional[str] = None
@@ -229,10 +231,7 @@ class WalletRecoveryManager:
         ):
             raise ValueError(MSG_INVALID_PASSWORD)
 
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(
-            path=new_wallets_path, password=new_password
-        )
+        new_wallet_manager = self._new_wallets(bundle_id, new_password)
 
         num_safes = 0
         num_safes_with_new_wallet = 0
@@ -328,9 +327,7 @@ class WalletRecoveryManager:
         requirements = ChainAmounts()
         pending_backup_owner_swaps: t.Dict = {}
 
-        new_root = self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(path=new_wallets_path, password=None)
+        new_wallet_manager = self._new_wallets(bundle_id)
 
         for wallet in self.wallet_manager:
             new_wallet = next(
@@ -460,7 +457,7 @@ class WalletRecoveryManager:
                 f"Recovery bundle {bundle_id} has been executed already."
             )
 
-        new_wallet_manager = MasterWalletManager(path=new_wallets_path, password=None)
+        new_wallet_manager = self._new_wallets(bundle_id)
 
         ledger_types = {item.ledger_type for item in self.wallet_manager}
         new_ledger_types = {item.ledger_type for item in new_wallet_manager}

@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from operate.constants import ZERO_ADDRESS
+from operate.exceptions import BackupOwnerNotLinkedError
 from operate.operate_types import Chain
 from operate.utils.gnosis import log_unexpected_owners
 from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
@@ -219,7 +220,8 @@ def test_retry_uses_existing_wallet(
 
 
 @pytest.mark.parametrize(
-    ("linked", "given"), [(BACKUP, None), (BACKUP, BACKUP), (None, BACKUP)]
+    ("linked", "given"),
+    [(BACKUP, None), (BACKUP, BACKUP), (None, BACKUP), (None, None)],
 )
 def test_retry_adds_a_missing_backup_owner(
     chain: FakeChain,
@@ -231,7 +233,7 @@ def test_retry_adds_a_missing_backup_owner(
     failed = RuntimeError("rpc down")
     wallet.canonical_backup_owner = linked
     other_safe = "0x" + "5" * 40
-    wallet.safes = {Chain.BASE: other_safe}  # where a given one is looked up
+    wallet.safes = {Chain.BASE: other_safe}  # shares it, or shows a given one
     chain.owners[other_safe] = [OWNER, BACKUP]
     with (
         patch.object(wallet, "transfer") as transfer,
@@ -266,11 +268,58 @@ def test_saved_wallet_with_unreadable_owners_is_not_funded(
     wallet.create_safe(Chain.GNOSIS)
     chain.read_error = ConnectionError("rpc down")
 
-    with patch.object(wallet, "transfer") as transfer:
+    with (
+        patch.object(wallet, "transfer") as transfer,
+        patch(f"{MODULE}.logger") as logger,
+    ):
         result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
 
     assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
     transfer.assert_not_called()
+    assert "Safe on gnosis" in logger.error.call_args.args[0]
+    assert "rpc down" in logger.error.call_args.args[0]
+
+
+def test_saved_wallet_refuses_a_backup_owner_that_is_not_linked(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """A saved wallet that lacks its backup owner gets only the linked one."""
+    with patch(f"{MODULE}.add_owner", side_effect=RuntimeError("rpc down")):
+        wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+    assert chain.owners[EXPECTED] == [OWNER]
+
+    with pytest.raises(BackupOwnerNotLinkedError):
+        wallet.create_safe_and_transfer_excess(Chain.GNOSIS, OTHER)
+
+    assert chain.owners[EXPECTED] == [OWNER]
+
+
+def test_saved_wallet_without_a_shared_backup_owner_is_left_as_it_is(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """If no other wallet has a backup owner either, there is none to add."""
+    wallet.create_safe(Chain.GNOSIS)
+    other_safe = "0x" + "5" * 40
+    chain.owners = {EXPECTED: [OWNER], other_safe: [OWNER]}
+    wallet.safes[Chain.BASE] = other_safe
+    wallet.canonical_backup_owner = None
+
+    result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert result["status"] != CreateSafeStatus.SAFE_CREATION_FAILED
+    assert chain.owners[EXPECTED] == [OWNER]
+
+
+def test_missing_backup_owner_is_noticed_in_any_case(
+    chain: FakeChain, wallet: EthereumMasterWallet
+) -> None:
+    """The main key is recognised however the RPC spells its address."""
+    wallet.create_safe(Chain.GNOSIS)
+    chain.owners[EXPECTED] = [OWNER.lower()]
+
+    wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+
+    assert len(chain.owners[EXPECTED]) == 2
 
 
 def test_wallet_of_another_single_owner_gets_no_backup_owner(
