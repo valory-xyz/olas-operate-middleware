@@ -262,7 +262,7 @@ class TestOperateAppMissingCoverage:
     """Cover lines missed by the integration tests in test_operate_cli.py."""
 
     def test_backup_path_already_exists_uses_timestamp(self, tmp_path: Path) -> None:
-        """Cover lines 227-228: backup path already exists → timestamped variant."""
+        """A second copy for the same version gets a timestamp in its name."""
         obj = _make_bare_operate_app(tmp_path)
         # Pre-create the "standard" backup directory so the if-branch runs.
         backup_dir = tmp_path / f"{OPERATE}_v0.10.21_bak"
