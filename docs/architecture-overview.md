@@ -42,7 +42,7 @@ This is why the middleware is best understood as a coordinator rather than as a 
 
 ## Files at start
 
-`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields its version needs; `settings.json` must also have the supported version. A damaged or missing file is replaced with its backup, and the start goes on. The newest backup is the one with the lowest number: after a crash there can be no `.0.bak`, and a copy that fails leaves the older backups as they are, so the newest one can be one or more saves behind. The log says when the restored one was saved.
+`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields its version needs; `settings.json` must also have the supported version. A damaged or missing file is replaced with its backup, and the start goes on. The newest backup is the one with the lowest number: after a crash or a refused rename there can be no `.0.bak`, and a copy that fails leaves the older backups as they are, so the newest one can be one or more saves behind. The log says when the restored one was saved.
 
 | File | Backups allowed | Damaged, none works | Missing, none works |
 |---|---|---|---|
