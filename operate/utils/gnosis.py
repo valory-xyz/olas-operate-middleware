@@ -28,7 +28,7 @@ from enum import Enum
 from aea.crypto.base import Crypto, LedgerApi
 from aea.helpers.logging import setup_logger
 from autonomy.chain.base import registry_contracts
-from autonomy.chain.exceptions import ChainInteractionError
+from autonomy.chain.exceptions import ChainInteractionError, TxNotConfirmedError
 from autonomy.chain.tx import TxSettler
 from web3 import Web3
 from web3.exceptions import ContractLogicError
@@ -39,7 +39,7 @@ from operate.constants import (
     ON_CHAIN_INTERACT_TIMEOUT,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, TransactionReverted
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     EOA_DRAIN_RETRY_GAS_MULTIPLIER_STEP,
@@ -51,6 +51,7 @@ from operate.ledger import (
 from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
+from operate.utils.transactions import Transfer, confirm
 
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
@@ -80,14 +81,6 @@ class MultiSendOperation(Enum):
 
     CALL = 0
     DELEGATE_CALL = 1
-
-
-class Transfer(t.NamedTuple):
-    """A single transfer instruction; ``asset == ZERO_ADDRESS`` is native."""
-
-    to: str
-    asset: str
-    amount: int
 
 
 class BatchResult(t.NamedTuple):
@@ -239,7 +232,7 @@ def create_safe(
     with wrap_gas_spike_as_insufficient_funds(
         chain.value, "create Safe", ledger_api=ledger_api, signer_address=crypto.address
     ):
-        tx_settler = (
+        tx_settler = confirm(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -251,9 +244,8 @@ def create_safe(
                     1.125 if chain == Chain.POLYGON else 1.0
                 ),  # TODO: remove after safe creation failure is recoverable
                 tx_builder=_build,
-            )
-            .transact()
-            .settle()
+            ).transact(),
+            chain=chain,
         )
     (event,) = tx_settler.get_events(
         contract=registry_contracts.gnosis_safe_proxy_factory.get_instance(
@@ -280,8 +272,9 @@ def send_safe_txs(
     ledger_api: LedgerApi,
     crypto: Crypto,
     to: t.Optional[str] = None,
+    transfers: t.Sequence[Transfer] = (),
 ) -> str:
-    """Send internal safe transaction."""
+    """Send internal safe transaction; ``transfers`` is what it moves."""
     owner = ledger_api.api.to_checksum_address(
         crypto.address,
     )
@@ -327,7 +320,7 @@ def send_safe_txs(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return confirm(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -336,11 +329,10 @@ def send_safe_txs(
                 timeout=ON_CHAIN_INTERACT_TIMEOUT,
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
-            )
-            .transact()
-            .settle()
-            .tx_hash
-        )
+            ).transact(),
+            chain=chain,
+            transfers=transfers,
+        ).tx_hash
 
 
 def add_owner(
@@ -499,7 +491,7 @@ def transfer(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return confirm(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -508,11 +500,10 @@ def transfer(
                 timeout=ON_CHAIN_INTERACT_TIMEOUT,
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
-            )
-            .transact()
-            .settle()
-            .tx_hash
-        )
+            ).transact(),
+            chain=chain,
+            transfers=[Transfer(to=to, asset=ZERO_ADDRESS, amount=amount)],
+        ).tx_hash
 
 
 def transfer_erc20_from_safe(
@@ -542,6 +533,7 @@ def transfer_erc20_from_safe(
         ledger_api=ledger_api,
         crypto=crypto,
         to=token,
+        transfers=[Transfer(to=to, asset=token, amount=amount)],
     )
 
 
@@ -610,6 +602,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
     multisend_address: str,
     ledger_api: LedgerApi,
     crypto: Crypto,
+    transfers: t.Sequence[Transfer] = (),
 ) -> str:
     """Send multiple sub-transactions as one Safe MultiSend transaction.
 
@@ -617,7 +610,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
     which sets the defaults for its optional fields. The batch executes as a single Safe
     transaction that DELEGATE_CALLs into the MultiSend contract, so every
     sub-transaction runs with the Safe as ``msg.sender`` and the batch
-    succeeds or reverts atomically.
+    succeeds or reverts atomically. ``transfers`` is what the batch moves.
     """
     if not txs:
         raise ValueError("send_safe_multisend_txs called with an empty txs list")
@@ -677,7 +670,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        settler = (
+        return confirm(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -686,19 +679,10 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
                 timeout=ON_CHAIN_INTERACT_TIMEOUT,
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
-            )
-            .transact()
-            .settle()
-        )
-
-    # A Safe tx whose inner MultiSend reverts is mined with status 0 and
-    # moves nothing; TxSettler does not raise on a reverted receipt.
-    receipt = settler.tx_receipt
-    if receipt is not None and receipt.get("status") == 0:
-        raise ChainInteractionError(
-            f"MultiSend batch transaction {settler.tx_hash} reverted on-chain."
-        )
-    return settler.tx_hash
+            ).transact(),
+            chain=chain,
+            transfers=transfers,
+        ).tx_hash
 
 
 def transfer_batch_from_safe(  # pylint: disable=too-many-locals
@@ -822,6 +806,7 @@ def transfer_batch_from_safe(  # pylint: disable=too-many-locals
         multisend_address=multisend_address,
         ledger_api=ledger_api,
         crypto=crypto,
+        transfers=kept,
     )
     return BatchResult(tx_hash=tx_hash, sent=kept)
 
@@ -870,7 +855,7 @@ def transfer_erc20_from_eoa(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return confirm(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -879,11 +864,10 @@ def transfer_erc20_from_eoa(
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
                 tx_builder=_build_transfer_tx,
-            )
-            .transact()
-            .settle()
-            .tx_hash
-        )
+            ).transact(),
+            chain=chain,
+            transfers=[Transfer(to=to, asset=token, amount=amount)],
+        ).tx_hash
 
 
 def gas_fees_spent_in_tx(
@@ -1007,7 +991,7 @@ def drain_eoa(
             return tx
 
         try:
-            return (
+            return confirm(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=crypto,
@@ -1016,11 +1000,14 @@ def drain_eoa(
                     retries=ON_CHAIN_INTERACT_RETRIES,
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
-                )
-                .transact()
-                .settle()
-                .tx_hash
-            )
+                ).transact(),
+                chain=chain,
+                transfers=[
+                    Transfer(to=withdrawal_address, asset=ZERO_ADDRESS, amount=balance)
+                ],
+            ).tx_hash
+        except (TxNotConfirmedError, TransactionReverted):
+            raise
         except (ValueError, ChainInteractionError) as e:
             last_exc = e
             if not is_gas_spike_error(str(e)):

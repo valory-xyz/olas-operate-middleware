@@ -26,11 +26,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from autonomy.chain.exceptions import ChainInteractionError, ChainTimeoutError
+from autonomy.chain.exceptions import (
+    ChainInteractionError,
+    ChainTimeoutError,
+    TxNotConfirmedError,
+)
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from web3 import Web3
-from web3.exceptions import TimeExhausted
 
 from operate.constants import (
     CLEAR_DELEGATION_GAS_ESTIMATE_MULTIPLIER,
@@ -2419,6 +2422,7 @@ class TestTransferFromEoaDrainModeRetry:
                 return self
 
             tx_hash = "0xok"
+            tx_receipt = None
 
         mock_api = MagicMock()
 
@@ -3252,7 +3256,11 @@ class TestClearDelegation:
         assert auth.authority.hex().lower() == account.address[2:].lower()
 
     @pytest.mark.parametrize(
-        "error", [TimeExhausted("receipt"), ChainTimeoutError("not synced")]
+        "error",
+        [
+            TxNotConfirmedError("no receipt", tx_hash="0xclear"),
+            ChainTimeoutError("not synced"),
+        ],
     )
     def test_unmined_clearing_returns_its_hash(
         self, tmp_path: Path, error: Exception

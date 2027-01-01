@@ -24,9 +24,9 @@ from contextlib import contextmanager
 
 from aea.crypto.base import LedgerApi
 from aea_ledger_ethereum import EIP1559, get_default_gas_strategy
-from autonomy.chain.exceptions import ChainInteractionError
+from autonomy.chain.exceptions import ChainInteractionError, TxNotConfirmedError
 
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, TransactionReverted
 from operate.ledger import is_gas_spike_error
 from operate.operate_types import Chain
 
@@ -94,11 +94,14 @@ def wrap_gas_spike_as_insufficient_funds(
 
     Performs a pre-flight gas check on *signer_address* before entering the
     guarded block, raising InsufficientFundsException immediately when the
-    signer cannot cover gas for even a minimal transaction.
+    signer cannot cover gas for even a minimal transaction. Errors about a
+    transaction that is already out pass through unchanged.
     """
     _preflight_signer_gas(ledger_api, signer_address, chain)
     try:
         yield
+    except (TxNotConfirmedError, TransactionReverted):
+        raise
     except (ValueError, ChainInteractionError) as exc:
         if is_gas_spike_error(str(exc)):
             raise InsufficientFundsException(

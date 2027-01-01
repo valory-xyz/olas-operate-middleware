@@ -31,13 +31,12 @@ from aea.crypto.base import Crypto, LedgerApi
 from aea.helpers.logging import setup_logger
 from aea_ledger_ethereum.ethereum import EthereumApi, EthereumCrypto
 from autonomy.chain.base import registry_contracts
-from autonomy.chain.exceptions import ChainInteractionError, ChainTimeoutError
+from autonomy.chain.exceptions import ChainInteractionError, TxNotConfirmedError
 from autonomy.chain.tx import TxSettler
 from cryptography.fernet import InvalidToken
 from eth_account.datastructures import SignedSetCodeAuthorization
 from eth_account.signers.local import LocalAccount
 from web3 import Account, Web3
-from web3.exceptions import TimeExhausted
 
 from operate.constants import (
     CLEAR_DELEGATION_GAS_ESTIMATE_MULTIPLIER,
@@ -59,6 +58,7 @@ from operate.exceptions import (
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
     InsufficientFundsException,
+    TransactionReverted,
 )
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
@@ -102,6 +102,7 @@ from operate.utils.gnosis import (
     transfer_batch_from_safe,
     transfer_erc20_from_safe,
 )
+from operate.utils.transactions import confirm
 
 logger = setup_logger(name="master_wallet")
 
@@ -478,7 +479,7 @@ class EthereumMasterWallet(
                 return tx
 
             try:
-                return (
+                return confirm(
                     TxSettler(
                         ledger_api=ledger_api,
                         crypto=self.crypto,
@@ -487,11 +488,12 @@ class EthereumMasterWallet(
                         retries=ON_CHAIN_INTERACT_RETRIES,
                         sleep=ON_CHAIN_INTERACT_SLEEP,
                         tx_builder=_build_drain_tx,
-                    )
-                    .transact()
-                    .settle()
-                    .tx_hash
-                )
+                    ).transact(),
+                    chain=chain,
+                    transfers=[Transfer(to=to, asset=ZERO_ADDRESS, amount=balance)],
+                ).tx_hash
+            except (TxNotConfirmedError, TransactionReverted):
+                raise
             except (ValueError, ChainInteractionError) as exc:
                 last_exc = exc
                 if not is_gas_spike_error(str(exc)):
@@ -560,7 +562,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return confirm(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -569,11 +571,10 @@ class EthereumMasterWallet(
                     retries=ON_CHAIN_INTERACT_RETRIES,
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
-                )
-                .transact()
-                .settle()
-                .tx_hash
-            )
+                ).transact(),
+                chain=chain,
+                transfers=[Transfer(to=to, asset=ZERO_ADDRESS, amount=amount)],
+            ).tx_hash
 
     def _transfer_from_safe(
         self, to: str, amount: int, chain: Chain, rpc: t.Optional[str] = None
@@ -654,7 +655,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return confirm(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -663,11 +664,10 @@ class EthereumMasterWallet(
                     retries=ON_CHAIN_INTERACT_RETRIES,
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_transfer_tx,
-                )
-                .transact()
-                .settle()
-                .tx_hash
-            )
+                ).transact(),
+                chain=chain,
+                transfers=[Transfer(to=to, asset=token, amount=amount)],
+            ).tx_hash
 
     def transfer(  # pylint: disable=too-many-arguments
         self,
@@ -1477,8 +1477,8 @@ class EthereumMasterWallet(
                 tx_builder=_build_tx,
             ).transact()
             try:
-                settler.settle()
-            except (TimeExhausted, ChainTimeoutError):
+                confirm(settler, chain=chain)
+            except TxNotConfirmedError:
                 # Not mined within the short timeout (e.g. Ethereum blocks):
                 # the caller confirms the clearing on-chain later.
                 logger.warning(

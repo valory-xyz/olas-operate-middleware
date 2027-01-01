@@ -1588,8 +1588,11 @@ def _calling_txsettler_cls(
     _events = events if events is not None else []
 
     class _Fake:
-        def __init__(self, *, tx_builder: t.Callable, **_kwargs: t.Any) -> None:
+        def __init__(
+            self, *, tx_builder: t.Callable, crypto: t.Any, **_kwargs: t.Any
+        ) -> None:
             self._tx_builder = tx_builder
+            self.crypto = crypto
             self.tx_hash = tx_hash
             self.tx_receipt = tx_receipt if tx_receipt is not None else {"status": 1}
 

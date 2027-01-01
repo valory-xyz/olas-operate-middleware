@@ -52,6 +52,19 @@ class InsufficientFundsException(Exception):
         }
 
 
+class TransactionReverted(ChainInteractionError):
+    """A mined transaction that moved nothing."""
+
+    def __init__(self, message: str, tx_hash: str) -> None:
+        """Initialise with message and the hash of the reverted transaction."""
+        super().__init__(message, tx_hash)
+        self.tx_hash = tx_hash
+
+    def __str__(self) -> str:
+        """Return only the message, not the full args tuple."""
+        return self.args[0]
+
+
 class ServicePackageDownloadError(Exception):
     """The service package, or the agent release that vouches for it, could not be fetched, verified or read."""
 
