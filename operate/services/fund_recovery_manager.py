@@ -74,7 +74,7 @@ from operate.services.funding_manager import FundingManager
 from operate.services.manage import ServiceManager
 from operate.services.protocol import StakingManager
 from operate.services.service import NON_EXISTENT_MULTISIG
-from operate.utils import same_address
+from operate.utils import is_one_of
 from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import (
     NO_SUCH_FUNCTION_ERRORS,
@@ -195,11 +195,6 @@ def _safe_owners(ledger_api: t.Any, chain: Chain, address: str) -> t.List[str]:
         return []
 
 
-def _is_owner(address: str, owners: t.List[str]) -> bool:
-    """Whether *address* is one of the owners."""
-    return any(same_address(address, owner) for owner in owners)
-
-
 def _is_safe_owner(
     ledger_api: t.Any, chain: Chain, safe: str, eoa_address: str
 ) -> t.Optional[bool]:
@@ -211,7 +206,7 @@ def _is_safe_owner(
             f"Could not read the owners of mint recipient {safe} on {chain.value}: {exc!r}"
         )
         return None
-    return _is_owner(eoa_address, owners)
+    return is_one_of(eoa_address, *owners)
 
 
 def _enumerate_services_minted_to_owned_safes(
@@ -409,7 +404,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             # Verify that the recovery EOA is actually an owner of this safe.
             owners = _safe_owners(ledger_api, chain, master_safe_cs)
             log_unexpected_owners(chain, master_safe_cs, owners, [eoa_address], None)
-            if not _is_owner(eoa_address, owners):
+            if not is_one_of(eoa_address, *owners):
                 logger.warning(
                     "Resolved MasterSafe %s for service %s on %s does not have EOA %s "
                     "as owner; skipping.",

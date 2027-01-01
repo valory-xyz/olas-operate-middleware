@@ -889,7 +889,7 @@ def _make_bare_manager(
         provider_id=MAYAN_PROVIDER_ID,
     )
     for provider in mgr._providers.values():
-        t.cast(MagicMock, provider).is_unseen.return_value = False
+        t.cast(MagicMock, provider).fail_unseen.return_value = False
     return mgr
 
 
@@ -1307,7 +1307,7 @@ class TestQuoteBundleFallbackMultiRequest:
         # Add a third mock provider for the 3-deep chain
         native_mock = MagicMock()
         native_mock.provider_id = "native-ethereum-to-base"
-        native_mock.is_unseen.return_value = False
+        native_mock.fail_unseen.return_value = False
         mgr._providers["native-ethereum-to-base"] = native_mock
 
         def always_fail(req: ProviderRequest, **_: t.Any) -> None:

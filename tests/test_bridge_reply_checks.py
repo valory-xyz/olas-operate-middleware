@@ -42,6 +42,7 @@ from operate.bridge.providers.mayan_provider import MayanProvider
 from operate.bridge.providers.provider import (
     MESSAGE_EXECUTION_FAILED_QUOTE_FAILED,
     MESSAGE_QUOTE_FAILED,
+    MESSAGE_QUOTE_UNSEEN,
     MESSAGE_REQUIREMENTS_QUOTE_FAILED,
     Provider,
     ProviderRequest,
@@ -1144,6 +1145,18 @@ def test_next_provider_is_not_asked_for_an_unseen_request(
     assert request.provider_id == RELAY_PROVIDER_ID
     assert request.status == ProviderRequestStatus.QUOTE_FAILED
     mayan_api.assert_not_called()
+
+
+def test_an_unseen_quote_says_why_it_failed(manager: BridgeManager) -> None:
+    """The reason replaces the empty message of the saved quote."""
+    request = _relay_quote(manager, "bridge_native")
+    assert not _relay(manager).fail_unseen(request)
+
+    with patch.object(_relay(manager), "shown_limit", return_value=None):
+        assert _relay(manager).fail_unseen(request)
+
+    assert request.quote_data is not None
+    assert request.quote_data.message == MESSAGE_QUOTE_UNSEEN
 
 
 def test_requests_after_an_unseen_one_are_quoted(manager: BridgeManager) -> None:

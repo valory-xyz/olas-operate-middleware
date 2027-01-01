@@ -59,6 +59,7 @@ BRIDGE_TX_UNREADABLE_TIMEOUT_SECONDS = 6 * 3600
 PROVIDER_REQUEST_PREFIX = "r-"
 MESSAGE_QUOTE_ZERO = "Zero-amount quote requested."
 MESSAGE_QUOTE_FAILED = "Quote failed."
+MESSAGE_QUOTE_UNSEEN = "The amount shown for this request isn't known."
 MESSAGE_EXECUTION_SKIPPED = "Execution skipped."
 MESSAGE_EXECUTION_FAILED = "Execution failed:"
 MESSAGE_EXECUTION_FAILED_ETA = f"{MESSAGE_EXECUTION_FAILED} ETA exceeded."
@@ -381,6 +382,20 @@ class Provider(ABC):
             and self.shown_limit(provider_request) is None
         )
 
+    def fail_unseen(self, provider_request: ProviderRequest) -> bool:
+        """Mark an unseen request as failed, as a new quote could spend any amount."""
+        if not self.is_unseen(provider_request):
+            return False
+        self.logger.warning(
+            f"[PROVIDER] Request {provider_request.id} "
+            f"({provider_request.provider_id}) isn't quoted again: "
+            f"{MESSAGE_QUOTE_UNSEEN}"
+        )
+        provider_request.status = ProviderRequestStatus.QUOTE_FAILED
+        if provider_request.quote_data is not None:
+            provider_request.quote_data.message = MESSAGE_QUOTE_UNSEEN
+        return True
+
     @staticmethod
     def is_zero(provider_request: ProviderRequest) -> bool:
         """Whether the request moves nothing, so there is no quote to check."""
@@ -614,18 +629,8 @@ class Provider(ABC):
             return
 
         self._check_executable(provider_request)
-        try:
-            txs = self._matching_txs(provider_request)
-        except ReplyRefusedError:  # logged where it is raised
-            self._fail_unsent(provider_request, MESSAGE_EXECUTION_FAILED_QUOTE_FAILED)
-            return
-        except RuntimeError as e:
-            self.logger.error(
-                f"[PROVIDER] Failed to build txs for request "
-                f"{provider_request.id}: {e}",
-                exc_info=True,
-            )
-            self._fail_unsent(provider_request, f"{MESSAGE_EXECUTION_FAILED} {e}")
+        txs = self._txs_to_send(provider_request)
+        if txs is None:
             return
 
         if not txs:
@@ -733,6 +738,23 @@ class Provider(ABC):
                 provider_data=None,
             )
             provider_request.status = ProviderRequestStatus.EXECUTION_FAILED
+
+    def _txs_to_send(
+        self, provider_request: ProviderRequest
+    ) -> t.Optional[t.List[t.Tuple[str, t.Dict]]]:
+        """Transactions of the quote, or None if that failed the request."""
+        try:
+            return self._matching_txs(provider_request)
+        except ReplyRefusedError:  # logged where it is raised
+            self._fail_unsent(provider_request, MESSAGE_EXECUTION_FAILED_QUOTE_FAILED)
+        except RuntimeError as e:
+            self.logger.error(
+                f"[PROVIDER] Failed to build txs for request "
+                f"{provider_request.id}: {e}",
+                exc_info=True,
+            )
+            self._fail_unsent(provider_request, f"{MESSAGE_EXECUTION_FAILED} {e}")
+        return None
 
     @staticmethod
     def _check_executable(provider_request: ProviderRequest) -> None:

@@ -376,7 +376,6 @@ class TestPrepareRecovery:
         mock_new_wm = MagicMock()
         mock_new_wm.create.return_value = (mock_new_wallet, None)
 
-        # Service with agent_addresses → covers the creation of new agent keys
         mock_service = MagicMock()
         mock_service.service_config_id = "svc-id"
         mock_service.agent_addresses = [EOA_ADDR]
@@ -1083,10 +1082,6 @@ class TestCompleteRecovery:
         logger_mock = MagicMock()
         manager.logger = logger_mock
 
-        # 3 owners: new_wallet + EOA_ADDR (old wallet) + BACKUP_ADDR
-        # len(3) != 2 → _report_issue for len != 2
-        # wallet.address (EOA_ADDR) in owners → _report_issue for inconsistent
-        # all_backup_owners = {EOA_ADDR, BACKUP_ADDR} (len=2 != 1) → _report_issue for the backup owners
         with (
             patch(
                 "operate.wallet.wallet_recovery_manager.MasterWalletManager",

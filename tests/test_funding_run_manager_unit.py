@@ -37,6 +37,7 @@ from web3.exceptions import TransactionNotFound
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import (
     ExecutionData,
+    MESSAGE_QUOTE_UNSEEN,
     Provider,
     ProviderRequest,
     ProviderRequestStatus,
@@ -157,9 +158,13 @@ class FakeProvider:
         """The limit saved with the request."""
         return request.max_from_amount
 
-    def is_unseen(self, request: ProviderRequest) -> bool:
-        """Whether no limit is known."""
-        return self.shown_limit(request) is None
+    def fail_unseen(self, request: ProviderRequest) -> bool:
+        """Fail a request without a known limit."""
+        if self.shown_limit(request) is not None:
+            return False
+        request.status = ProviderRequestStatus.QUOTE_FAILED
+        t.cast(QuoteData, request.quote_data).message = MESSAGE_QUOTE_UNSEEN
+        return True
 
     is_zero = staticmethod(Provider.is_zero)
 
@@ -4603,7 +4608,7 @@ class TestExecutionEdgeCases:
         assert env.bridge.quote_count == 0
         assert env.bridge.executed == []
         assert env.reload(run).status == FundingRunStatus.FAILED
-        assert _logged(env, f"swap {swap.id} isn't quoted again")
+        assert _logged(env, MESSAGE_QUOTE_UNSEEN)
 
     @pytest.mark.parametrize(
         ("quote_data", "message"),

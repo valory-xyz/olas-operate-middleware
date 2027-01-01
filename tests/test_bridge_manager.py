@@ -1072,7 +1072,7 @@ class TestBridgeManagerQuoteBundle:
         manager = _make_bridge_manager(tmp_path)
 
         mock_provider = MagicMock()
-        mock_provider.is_unseen.return_value = False
+        mock_provider.fail_unseen.return_value = False
         manager._providers["relay-provider"] = (
             mock_provider  # pylint: disable=protected-access
         )

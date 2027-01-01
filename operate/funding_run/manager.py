@@ -1870,13 +1870,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 or _now()
                 > request.quote_data.timestamp + DEFAULT_BUNDLE_VALIDITY_PERIOD
             ):
-                if provider.is_unseen(request):
-                    self.logger.warning(
-                        f"[FUNDING RUN] {run.id}: swap {request.id} isn't quoted "
-                        "again: the amount shown for it isn't known."
-                    )
-                    request.status = ProviderRequestStatus.QUOTE_FAILED
-                else:
+                if not provider.fail_unseen(request):
                     provider.quote(request)
             if request.status == ProviderRequestStatus.QUOTE_FAILED:
                 step.status = FundingStepStatus.FAILED

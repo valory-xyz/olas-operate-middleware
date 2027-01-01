@@ -23,7 +23,7 @@ import typing as t
 from operate.exceptions import ReplyRefusedError
 from operate.ledger.profiles import CONTRACTS, DEFAULT_PRIORITY_MECH, OLAS, STAKING
 from operate.operate_types import Chain
-from operate.utils import same_address
+from operate.utils import is_one_of, same_address
 
 
 class MechChoice(t.NamedTuple):
@@ -262,7 +262,7 @@ def get_staking_terms(
 def is_known_mech(mech: str) -> bool:
     """Whether Pearl uses this mech, directly or through a marketplace."""
     known = (DIRECT_MECH.mech, *(mech_ for mech_, _ in DEFAULT_PRIORITY_MECH.values()))
-    return any(same_address(mech, mech_) for mech_ in known)
+    return is_one_of(mech, *known)
 
 
 def _comparable(value: t.Any) -> t.Any:

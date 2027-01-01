@@ -3393,6 +3393,20 @@ class TestDrain:
         assert f"{service.service_config_id} on {_CHAIN}" in message
         assert _NEW_SAFE in message
 
+    def test_a_withdrawal_whose_service_cannot_be_read_again_is_logged(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Everything was withdrawn, so any error afterwards is only logged."""
+        manager = _make_manager(tmp_path)
+        service = make_service(tmp_path)
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
+
+        with patch.object(manager, "load", side_effect=[service, ValueError("json")]):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        assert "couldn't save" in caplog.text
+
     def test_drain_acquires_withdrawal_lock(self, tmp_path: Path) -> None:
         """drain() holds the per-(service, chain) withdrawal lock while draining.
 

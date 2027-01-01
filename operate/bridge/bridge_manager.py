@@ -53,6 +53,7 @@ from operate.exceptions import InsufficientFundsException
 from operate.operate_types import Chain, ChainAmounts
 from operate.resource import LocalResource
 from operate.serialization import BigInt
+from operate.utils import is_one_of
 from operate.utils.gnosis import get_assets_balances
 from operate.wallet.master import MasterWalletManager
 
@@ -120,13 +121,6 @@ PREFERRED_ROUTES = {
         for chain, token_out in BALANCER_POOLS
     },
 }
-
-
-def _is_one_of(address: t.Optional[str], *candidates: t.Optional[str]) -> bool:
-    """Whether ``address`` is one of ``candidates``, ignoring letter case."""
-    if address is None:
-        return False
-    return address.lower() in {c.lower() for c in candidates if c is not None}
 
 
 @dataclass
@@ -371,16 +365,7 @@ class BridgeManager:
         requests_params: t.List[t.Dict],
         max_from_amounts: t.Optional[t.Sequence[t.Optional[BigInt]]] = None,
     ) -> ProviderRequestBundle:
-        """Create and quote a bundle without caching it.
-
-        ``max_from_amounts`` is the most of the ``from`` token each request may
-        spend; without it, these quotes are the first ones shown.
-
-        Unlike ``bridge_refill_requirements``, this never touches
-        ``last_requested_bundle``, so callers with their own persistence (the
-        funding run) do not overwrite a bundle the Transak/bridge flow is
-        waiting to execute.
-        """
+        """Create and quote a bundle without caching it; each request spends at most its `max_from_amounts`, if given."""
         self._sanitize(requests_params)
         self._raise_if_invalid(requests_params)
         return self._create_quoted_bundle(requests_params, max_from_amounts)
@@ -450,7 +435,7 @@ class BridgeManager:
             from_address = params["from"]["address"]
 
             wallet = self.wallet_manager.load(Chain(from_chain).ledger_type)
-            if not _is_one_of(
+            if not is_one_of(
                 from_address, wallet.address, wallet.safes.get(Chain(from_chain))
             ):
                 raise ValueError(
@@ -460,7 +445,7 @@ class BridgeManager:
             to_chain = params["to"]["chain"]
             to_address = params["to"]["address"]
             to_wallet = self.wallet_manager.load(Chain(to_chain).ledger_type)
-            if not _is_one_of(
+            if not is_one_of(
                 to_address, to_wallet.address, to_wallet.safes.get(Chain(to_chain))
             ):
                 raise ValueError(
@@ -621,13 +606,7 @@ class BridgeManager:
         """
         for i, provider_request in enumerate(bundle.provider_requests):
             provider = self._providers[provider_request.provider_id]
-            if not shown_to_user and provider.is_unseen(provider_request):
-                self.logger.warning(
-                    f"[BRIDGE MANAGER] Request {provider_request.id} "
-                    f"({provider_request.provider_id}) isn't quoted again: the user "
-                    "hasn't seen an amount for it."
-                )
-                provider_request.status = ProviderRequestStatus.QUOTE_FAILED
+            if not shown_to_user and provider.fail_unseen(provider_request):
                 continue
             provider.quote(provider_request, shown_to_user=shown_to_user)
 
