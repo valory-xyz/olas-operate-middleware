@@ -175,6 +175,11 @@ class TestMasterWalletAbstractMethods:
         with pytest.raises(NotImplementedError):
             self._base().transfer_batch(Chain.GNOSIS, [("0x", ZERO_ADDRESS, 1)])
 
+    def test_check_batch_raises(self) -> None:
+        """Test that base check_batch() raises NotImplementedError."""
+        with pytest.raises(NotImplementedError):
+            self._base().check_batch(Chain.GNOSIS, [])
+
     def test_transfer_batch_from_safe_then_eoa_raises(self) -> None:
         """Test that base transfer_batch_from_safe_then_eoa() raises NotImplementedError."""
         with pytest.raises(NotImplementedError):
@@ -604,6 +609,24 @@ class TestEthereumDrain:
         assert call_kwargs["amount"] == 100
         assert call_kwargs["from_safe"] is False
         assert list(moved.values()) == [100]
+
+    @pytest.mark.parametrize("from_safe", [True, False])
+    def test_drain_stops_at_an_unconfirmed_transaction(
+        self, tmp_path: Path, from_safe: bool
+    ) -> None:
+        """It may still land, so nothing else is sent and the caller hears of it."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
+        )
+        lost = TxNotConfirmedError("no receipt", tx_hash="0x1")
+        with (
+            patch.object(wallet, "get_balance", return_value=100),
+            patch.object(wallet, "transfer", side_effect=lost) as mock_transfer,
+            patch.object(wallet, "transfer_batch", side_effect=lost) as mock_batch,
+            pytest.raises(TxNotConfirmedError),
+        ):
+            wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=from_safe)
+        assert mock_transfer.call_count + mock_batch.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2524,6 +2547,12 @@ class TestTransferBatch:
         with pytest.raises(ValueError, match="does not have a Safe"):
             wallet.transfer_batch(Chain.GNOSIS, [(EOA_ADDR, ZERO_ADDRESS, 1)])
 
+    def test_check_raises_without_safe(self, tmp_path: Path) -> None:
+        """Test that check_batch raises ValueError when chain has no Safe."""
+        wallet = _make_wallet(tmp_path)
+        with pytest.raises(ValueError, match="does not have a Safe"):
+            wallet.check_batch(Chain.GNOSIS, [Transfer(EOA_ADDR, ZERO_ADDRESS, 1)])
+
     def test_empty_transfers_returns_none(self, tmp_path: Path) -> None:
         """Test that an empty transfer list short-circuits to None."""
         wallet = _make_wallet(
@@ -2589,15 +2618,19 @@ def _batch_ctx(
     Yields the (transfer_batch, transfer) mocks; ``balances`` feeds
     ``get_balance`` in call order. The transfer_batch fake mirrors a fully
     executed batch (``sent`` = requested transfers) unless ``batch_hash``
-    is None, which mimics an all-pre-filtered batch.
+    is None, which mimics a transfer that can't be made.
     """
 
     def _fake_batch(
-        chain: Chain, transfers: t.List, rpc: t.Optional[str] = None
+        chain: Chain,
+        transfers: t.List,
+        rpc: t.Optional[str] = None,
+        require_all: bool = False,
     ) -> BatchResult:
         del chain, rpc
+        assert require_all
         if batch_hash is None:
-            return BatchResult(tx_hash=None, sent=[])
+            raise ValueError("it exceeds the remaining Safe balance")
         return BatchResult(tx_hash=batch_hash, sent=list(transfers))
 
     with (
@@ -2730,19 +2763,18 @@ class TestTransferBatchFromSafeThenEoa:
         assert eoa_kwargs["amount"] == 60
         assert eoa_kwargs["from_safe"] is False
 
-    def test_batch_none_with_safe_leg_raises(self, tmp_path: Path) -> None:
-        """A None batch despite a due Safe leg aborts before the EOA legs."""
+    def test_refused_safe_leg_raises(self, tmp_path: Path) -> None:
+        """A Safe leg that can't be made aborts before the EOA legs."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
         # ERC20: safe=50, eoa=100; amount 120 → safe leg 50 is due, but the
-        # batch sends nothing (fully pre-filtered) → infrastructure failure
-        # or balance race → fail loudly, EOA legs must not run.
+        # Safe changed since → fail loudly, EOA legs must not run.
         with _batch_ctx(wallet, balances=[50, 100], batch_hash=None) as (
             _mock_batch,
             mock_transfer,
         ):
-            with pytest.raises(RuntimeError, match="executed 0 of 1"):
+            with pytest.raises(ValueError, match="exceeds the remaining"):
                 wallet.transfer_batch_from_safe_then_eoa(
                     Chain.GNOSIS, [(EOA_ADDR, TOKEN_ADDR, 120)]
                 )

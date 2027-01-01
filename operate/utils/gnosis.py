@@ -685,38 +685,37 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
         ).tx_hash
 
 
-def transfer_batch_from_safe(  # pylint: disable=too-many-locals
+def prepare_batch_from_safe(  # pylint: disable=too-many-locals
     ledger_api: LedgerApi,
-    crypto: Crypto,
     safe: str,
-    multisend_address: str,
     transfers: t.List[Transfer],
-) -> BatchResult:
-    """Transfer multiple ``(to, asset, amount)`` entries from a Safe in one tx.
+    require_all: bool = False,
+) -> t.List[t.Tuple[Transfer, MultiSendSubTx]]:
+    """Pair each transfer a Safe can make with its sub-tx, without sending anything.
 
-    ``asset == ZERO_ADDRESS`` denotes the chain's native asset. Entries are
-    pre-filtered before batching: non-positive amounts, amounts exceeding the
-    Safe's remaining per-asset balance (cumulative across the batch), and
-    sub-txs whose ``eth_call`` simulation reverts are dropped and logged
-    instead of failing the whole batch. Returns a ``BatchResult`` whose
-    ``sent`` lists exactly the executed transfers (the batch is atomic) —
-    empty, with ``tx_hash is None``, when nothing survives the pre-filter.
-    A single surviving transfer is routed to the single-tx path —
-    ``transfer`` for native assets, ``transfer_erc20_from_safe`` for ERC20
-    (no DELEGATECALL in either case).
+    Left out are non-positive amounts, amounts above the Safe's remaining
+    per-asset balance (cumulative across the batch) and sub-txs whose
+    ``eth_call`` simulation reverts. They are logged, or raise ``ValueError``
+    with ``require_all``.
     """
-    sub_txs: t.List[MultiSendSubTx] = []
-    kept: t.List[Transfer] = []
+    batch: t.List[t.Tuple[Transfer, MultiSendSubTx]] = []
     spent_per_asset: t.Dict[str, int] = {}
     balance_per_asset: t.Dict[str, int] = {}
 
+    def _skip(transfer_: Transfer, reason: str) -> None:
+        message = (
+            f"Transfer of {transfer_.amount} of {transfer_.asset} to {transfer_.to} "
+            f"from {safe} cannot be made: {reason}"
+        )
+        if require_all:
+            raise ValueError(message)
+        logger.warning(f"[BATCH TRANSFER] Skipping. {message}")
+
     for to, asset, amount in transfers:
-        amount = int(amount)
+        entry = Transfer(to=to, asset=asset, amount=int(amount))
+        amount = entry.amount
         if amount <= 0:
-            logger.warning(
-                f"[BATCH TRANSFER] Skipping non-positive amount {amount} "
-                f"of {asset} to {to} from {safe}"
-            )
+            _skip(entry, "the amount is not positive")
             continue
 
         if asset not in balance_per_asset:
@@ -727,10 +726,10 @@ def transfer_batch_from_safe(  # pylint: disable=too-many-locals
             )
         spent = spent_per_asset.get(asset, 0)
         if spent + amount > balance_per_asset[asset]:
-            logger.warning(
-                f"[BATCH TRANSFER] Skipping transfer of {amount} of {asset} "
-                f"to {to}: exceeds remaining Safe balance "
-                f"({balance_per_asset[asset] - spent} of {balance_per_asset[asset]})"
+            _skip(
+                entry,
+                "it exceeds the remaining Safe balance "
+                f"({balance_per_asset[asset] - spent} of {balance_per_asset[asset]})",
             )
             continue
 
@@ -759,15 +758,39 @@ def transfer_batch_from_safe(  # pylint: disable=too-many-locals
 
         error = simulate_safe_sub_tx(ledger_api=ledger_api, safe=safe, tx=sub_tx)
         if error is not None:
-            logger.warning(
-                f"[BATCH TRANSFER] Skipping transfer of {amount} of {asset} "
-                f"to {to}: simulation failed: {error}"
-            )
+            _skip(entry, f"simulation failed: {error}")
             continue
 
         spent_per_asset[asset] = spent + amount
-        sub_txs.append(sub_tx)
-        kept.append(Transfer(to=to, asset=asset, amount=amount))
+        batch.append((entry, sub_tx))
+
+    return batch
+
+
+def transfer_batch_from_safe(  # pylint: disable=too-many-arguments
+    ledger_api: LedgerApi,
+    crypto: Crypto,
+    safe: str,
+    multisend_address: str,
+    transfers: t.List[Transfer],
+    require_all: bool = False,
+) -> BatchResult:
+    """Transfer multiple ``(to, asset, amount)`` entries from a Safe in one tx.
+
+    ``asset == ZERO_ADDRESS`` denotes the chain's native asset. Entries go
+    through ``prepare_batch_from_safe`` first: one that can't be made is
+    dropped, or raises before anything is sent with ``require_all``. Returns a
+    ``BatchResult`` whose ``sent`` lists exactly the executed transfers (the
+    batch is atomic), empty with ``tx_hash is None`` when none is left.
+    A single remaining transfer is routed to the single-tx path:
+    ``transfer`` for native assets, ``transfer_erc20_from_safe`` for ERC20
+    (no DELEGATECALL in either case).
+    """
+    batch = prepare_batch_from_safe(
+        ledger_api=ledger_api, safe=safe, transfers=transfers, require_all=require_all
+    )
+    kept = [entry for entry, _ in batch]
+    sub_txs = [sub_tx for _, sub_tx in batch]
 
     if not sub_txs:
         logger.warning(

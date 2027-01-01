@@ -94,6 +94,7 @@ from operate.utils.gnosis import (
     get_asset_balance,
     get_assets_balances,
     get_owners,
+    prepare_batch_from_safe,
     remove_owner,
     swap_owner,
 )
@@ -102,9 +103,21 @@ from operate.utils.gnosis import (
     transfer_batch_from_safe,
     transfer_erc20_from_safe,
 )
-from operate.utils.transactions import confirm
+from operate.utils.transactions import confirm, current_transfer_log
 
 logger = setup_logger(name="master_wallet")
+
+
+def _normalized(transfers: t.Iterable[Transfer]) -> t.List[Transfer]:
+    """The transfers with checksummed addresses and whole amounts."""
+    return [
+        Transfer(
+            to=Web3.to_checksum_address(to),
+            asset=Web3.to_checksum_address(asset),
+            amount=int(amount),
+        )
+        for to, asset, amount in transfers
+    ]
 
 
 def _shared_backup_owner(
@@ -234,8 +247,18 @@ class MasterWallet(LocalResource):
         chain: Chain,
         transfers: t.List[Transfer],
         rpc: t.Optional[str] = None,
+        require_all: bool = False,
     ) -> BatchResult:
         """Transfer multiple (to, asset, amount) entries from the Master Safe in one tx."""
+        raise NotImplementedError()
+
+    def check_batch(
+        self,
+        chain: Chain,
+        transfers: t.List[Transfer],
+        rpc: t.Optional[str] = None,
+    ) -> None:
+        """Raise ``ValueError`` unless the Master Safe can make every transfer."""
         raise NotImplementedError()
 
     def transfer_batch_from_safe_then_eoa(
@@ -783,6 +806,7 @@ class EthereumMasterWallet(
         chain: Chain,
         transfers: t.List[Transfer],
         rpc: t.Optional[str] = None,
+        require_all: bool = False,
     ) -> BatchResult:
         """Transfer multiple ``(to, asset, amount)`` entries from the Master Safe in one tx.
 
@@ -791,30 +815,42 @@ class EthereumMasterWallet(
         failing simulation) instead of failing the whole batch; the returned
         ``BatchResult.sent`` lists exactly the executed transfers — empty,
         with ``tx_hash is None``, when nothing survives the pre-filter.
+        With ``require_all``, an entry that can't be made raises
+        ``ValueError`` before anything is sent.
         """
-        if chain not in self.safes:
-            raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
-
+        self._require_safe(chain)
         if not transfers:
             return BatchResult(tx_hash=None, sent=[])
 
-        normalized = [
-            Transfer(
-                to=Web3.to_checksum_address(to),
-                asset=Web3.to_checksum_address(asset),
-                amount=int(amount),
-            )
-            for to, asset, amount in transfers
-        ]
         return transfer_batch_from_safe(
             ledger_api=self.ledger_api(chain=chain, rpc=rpc),
             crypto=self.crypto,
             safe=self.safes[chain],
             multisend_address=CONTRACTS[chain]["multisend"],
-            transfers=normalized,
+            transfers=_normalized(transfers),
+            require_all=require_all,
         )
 
-    def transfer_batch_from_safe_then_eoa(  # pylint: disable=too-many-locals
+    def check_batch(
+        self,
+        chain: Chain,
+        transfers: t.List[Transfer],
+        rpc: t.Optional[str] = None,
+    ) -> None:
+        """Raise ``ValueError`` unless the Master Safe can make every transfer."""
+        self._require_safe(chain)
+        prepare_batch_from_safe(
+            ledger_api=self.ledger_api(chain=chain, rpc=rpc),
+            safe=self.safes[chain],
+            transfers=_normalized(transfers),
+            require_all=True,
+        )
+
+    def _require_safe(self, chain: Chain) -> None:
+        if chain not in self.safes:
+            raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
+
+    def transfer_batch_from_safe_then_eoa(  # pylint: disable=too-many-locals,too-many-statements
         self,
         chain: Chain,
         transfers: t.List[Transfer],
@@ -837,6 +873,8 @@ class EthereumMasterWallet(
         # also makes the batch-gas deduction target (the first native
         # shortfall) deterministic.
         transfers.sort(key=lambda transfer: transfer.asset == ZERO_ADDRESS)
+
+        log = current_transfer_log()
 
         # Aggregate per-asset funds check (mirrors transfer_from_safe_then_eoa).
         safe_balances: t.Dict[str, int] = {}
@@ -865,6 +903,9 @@ class EthereumMasterWallet(
                     f"Missing: {format_asset_amount(chain, asset, amount - balance)}.",
                     chain=chain.value,
                 )
+            if asset == ZERO_ADDRESS:
+                excess = amount - safe_balances[asset] - eoa_balances[asset]
+                log.lower_due(chain, max(0, excess))
 
         # Split each entry into its Safe contribution and EOA shortfall.
         remaining_safe = dict(safe_balances)
@@ -882,27 +923,21 @@ class EthereumMasterWallet(
 
         tx_hashes: t.List[str] = []
         if safe_leg:
-            batch = self.transfer_batch(chain=chain, transfers=safe_leg, rpc=rpc)
-            if batch.tx_hash is None or len(batch.sent) != len(safe_leg):
-                # The aggregate funds check passed, so any pre-filtered
-                # entry means an infrastructure failure or a balance race —
-                # fail loudly instead of silently skipping Safe transfers.
-                raise RuntimeError(
-                    f"Safe batch transfer on chain {chain.name} executed "
-                    f"{len(batch.sent)} of {len(safe_leg)} due transfer(s) "
-                    f"(tx={batch.tx_hash!r}); aborting before the EOA legs."
-                )
-            tx_hashes.append(batch.tx_hash)
+            batch = self.transfer_batch(
+                chain=chain, transfers=safe_leg, rpc=rpc, require_all=True
+            )
+            batch_hash = t.cast(str, batch.tx_hash)
+            tx_hashes.append(batch_hash)
             # The Master EOA paid the batch tx gas: deduct it once from the
             # first native shortfall (mirrors transfer_from_safe_then_eoa).
-            gas_spent = gas_fees_spent_in_tx(
-                ledger_api=self.ledger_api(chain=chain, rpc=rpc),
-                tx_hash=batch.tx_hash,
-            )
             for i, shortfall in enumerate(shortfalls):
                 if shortfall.asset == ZERO_ADDRESS:
                     shortfalls[i] = shortfall._replace(
-                        amount=shortfall.amount - gas_spent
+                        amount=shortfall.amount
+                        - gas_fees_spent_in_tx(
+                            ledger_api=self.ledger_api(chain=chain, rpc=rpc),
+                            tx_hash=batch_hash,
+                        )
                     )
                     break
 
@@ -929,9 +964,26 @@ class EthereumMasterWallet(
                     amount,
                 )
                 continue
-            tx_hash = self.transfer(
-                to=to, amount=amount, chain=chain, asset=asset, from_safe=False, rpc=rpc
-            )
+            try:
+                tx_hash = self.transfer(
+                    to=to,
+                    amount=amount,
+                    chain=chain,
+                    asset=asset,
+                    from_safe=False,
+                    rpc=rpc,
+                )
+            except InsufficientFundsException:
+                # Earlier fees can leave a rest that is worth less than its own.
+                if not (tx_hashes and asset == ZERO_ADDRESS and amount <= DUST[chain]):
+                    raise
+                logger.info(
+                    "Leaving %d wei of dust on %s: it can't pay its own fee.",
+                    amount,
+                    chain,
+                )
+                log.lower_due(chain, amount)
+                continue
             if tx_hash:
                 tx_hashes.append(tx_hash)
 
@@ -979,7 +1031,7 @@ class EthereumMasterWallet(
                     ],
                     rpc=rpc,
                 )
-            except InsufficientFundsException:
+            except (InsufficientFundsException, TxNotConfirmedError):
                 # preserve the standardized error contract for callers
                 raise
             except Exception as exc:  # pylint: disable=broad-except
@@ -1004,6 +1056,8 @@ class EthereumMasterWallet(
                     rpc=rpc,
                 )
                 moved[asset] = balance
+            except TxNotConfirmedError:
+                raise
             except Exception as exc:  # pylint: disable=broad-except
                 logger.warning(
                     "Failed to transfer asset %s on chain %s: %s",
