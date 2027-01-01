@@ -65,6 +65,7 @@ from operate.utils import (
     replacing,
     safe_file_operation,
 )
+from operate.wallet.wallet_recovery_manager import RECOVERY_OLD_OBJECTS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -135,11 +136,19 @@ def _has_files(folder: Path) -> bool:
     return bool(unlisted)
 
 
+def _has_replaced_wallet(home: Path) -> bool:
+    """Whether a wallet recovery moved the files of an earlier wallet aside."""
+    return any(
+        _has_files(folder)
+        for folder in (home / WALLET_RECOVERY_DIR).glob(f"*/{RECOVERY_OLD_OBJECTS_DIR}")
+    )
+
+
 def holds_account_data(home: Path) -> bool:
-    """Whether ``home`` holds wallet, key or agent data."""
+    """Whether ``home`` holds wallet, key or agent data, also of a wallet that a recovery moved aside."""
     return any(
         _has_files(home / name) for name in (WALLETS_DIR, KEYS_DIR, SERVICES_DIR)
-    )
+    ) or _has_replaced_wallet(home)
 
 
 class _FileState(Enum):
@@ -281,6 +290,9 @@ def finished_wallet_signs(home: Path) -> t.List[str]:
         "a backup of it": bool(_backups_of(home / _WALLET_FILE)),
         KEYS_DIR: _has_files(home / KEYS_DIR),
         SERVICES_DIR: _has_files(home / SERVICES_DIR),
+        f"{WALLET_RECOVERY_DIR}/*/{RECOVERY_OLD_OBJECTS_DIR}": _has_replaced_wallet(
+            home
+        ),
     }
     return [name for name, is_there in signs.items() if is_there]
 

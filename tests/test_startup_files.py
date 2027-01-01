@@ -22,15 +22,15 @@
 import asyncio
 import errno
 import json
+import logging
 import os
 import shutil
-import stat
+import sys
 import typing as t
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -38,9 +38,10 @@ import pytest
 from eth_account import Account
 
 from operate.cli import OperateApp, _daemon, create_app
+from operate.cli import logger as cli_logger
 from operate.constants import KILL_FILE, OPERATE, VERSION_FILE, ZERO_ADDRESS
 from operate.migration import DEFAULT_TRADER_ENV_VARS
-from operate.operate_types import DeploymentStatus, LedgerType
+from operate.operate_types import Chain, DeploymentStatus, LedgerType
 from operate.services.service import Service
 from operate.startup_files import (
     StartFailure,
@@ -52,7 +53,12 @@ from operate.startup_files import (
 from operate.utils import is_disk_full
 from operate.wallet.master import EthereumMasterWallet
 
-from tests.constants import LAUNCH_HEADERS, TEST_LAUNCH_CONFIG, launch_client
+from tests.constants import (
+    CORRECT_PASSWORD,
+    LAUNCH_HEADERS,
+    TEST_LAUNCH_CONFIG,
+    launch_client,
+)
 from tests.stored_files import (
     DEPLOYMENT,
     DEPLOYMENT_FILE,
@@ -61,12 +67,11 @@ from tests.stored_files import (
     SERVICE_ID,
     forbid_reads,
     full_disk,
+    junction_status,
     locked_once,
     write_agent,
     write_file,
 )
-
-PASSWORD = "correct-password"  # nosec B105
 
 UNENCRYPTED_KEY = "0x" + "1" * 64
 KEY_ADDRESS = Account.from_key(UNENCRYPTED_KEY).address
@@ -175,7 +180,7 @@ class TestRestore:
     def test_preferences_use_any_backup(
         self, home: Path, file: str, position: int
     ) -> None:
-        """The newest readable one of the five is used."""
+        """The newest readable backup is used."""
         write_file(home, file, "")
         for i in range(position):
             write_file(home, f"{file}.{i}.bak", "")
@@ -266,9 +271,10 @@ class TestRestore:
     ) -> None:
         """Defaults or an empty store would take the place of a good backup."""
         write_file(home, f"{file}.0.bak", GOOD[file])
-        write_file(home, file, "")
         if is_missing:
             (home / file).unlink()
+        else:
+            write_file(home, file, "")
         before = _snapshot(home)
         with patch("operate.utils.os.replace", side_effect=PermissionError):
             assert _failure(home).file == Path(file)
@@ -315,6 +321,28 @@ class TestRestore:
             f"Restored the damaged {home / file} from {backup.name}, "
             "saved at 2026-12-31T19:44:05+00:00; any later changes are lost."
         ) in caplog.text
+
+    @pytest.mark.parametrize(
+        ("file", "content"),
+        [
+            ("user.json", {"password_hash": 1}),
+            (WALLET_FILE, {**WALLET, "safes": None}),
+            (WALLET_FILE, {**WALLET, "safe_chains": None}),
+            ("pearl_store.json", {**STORE, "data": None}),
+            ("pearl_store.json", {**STORE, "version": "1"}),
+            (SERVICE_FILE, {**SERVICE, "version": "9"}),
+            (SERVICE_FILE, {"name": "an agent"}),
+            (DEPLOYMENT_FILE, {**DEPLOYMENT, "nodes": None}),
+        ],
+    )
+    def test_unusable_content_is_damaged(
+        self, home: Path, file: str, content: t.Dict[str, t.Any]
+    ) -> None:
+        """A field of the wrong type, or an older agent config without its hash."""
+        write_file(home, file, content)
+        backup = write_file(home, f"{file}.0.bak", GOOD[file])
+        _check(home)
+        assert (home / file).read_bytes() == backup.read_bytes()
 
     @pytest.mark.parametrize(
         ("content", "reason"),
@@ -449,15 +477,28 @@ class TestForbiddenAndNewer:
         self._assert_stops_unchanged(home, file, file, monkeypatch)
         assert "Permission denied" in caplog.text
 
+    def test_failing_disk_counts_as_forbidden(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A shared file stops the start with its name, and an agent's only makes that agent unreadable."""
+        for file in ("user.json", SERVICE_FILE):
+            write_file(home, f"{file}.0.bak", GOOD[file])
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / "user.json", errno.EIO)
+            assert str(_failure(home)) == "FILE_UNREADABLE: user.json"
+        forbid_reads(monkeypatch, home / SERVICE_FILE, errno.EIO)
+        assert StartupFilesCheck(home).run() == {SERVICE_ID}
+
     @pytest.mark.parametrize("is_missing", [True, False])
     @pytest.mark.parametrize("file", SHARED_FILES)
     def test_forbidden_backup_stops(
         self, home: Path, file: str, is_missing: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """It may be good, so no older backup, defaults or empty file take its place."""
-        write_file(home, file, "")
         if is_missing:
             (home / file).unlink()
+        else:
+            write_file(home, file, "")
         write_file(home, f"{file}.0.bak", GOOD[file])
         write_file(home, f"{file}.1.bak", GOOD[file])
         self._assert_stops_unchanged(home, file, f"{file}.0.bak", monkeypatch)
@@ -527,7 +568,7 @@ class TestMissingWallet:
         assert {path.name: path.read_text() for path in aside.iterdir()} == {
             name: name for name in leftovers
         }
-        app.password = PASSWORD
+        app.password = CORRECT_PASSWORD
         app.wallet_manager.create(LedgerType.ETHEREUM)
         assert app.wallet_manager.exists(LedgerType.ETHEREUM)
 
@@ -574,6 +615,17 @@ class TestMissingWallet:
             in caplog.text
         )
 
+    def test_linked_wallet_whose_target_is_missing_stops(
+        self, unfinished: Path
+    ) -> None:
+        """Its drive may only not be connected, so nothing moves."""
+        wallet = unfinished / WALLET_FILE
+        wallet.symlink_to(unfinished / "not-connected/ethereum.json")
+        key = write_file(unfinished, "wallets/ethereum.txt", "key")
+        assert _failure(unfinished).file == Path(WALLET_FILE)
+        assert sorted((unfinished / "wallets").iterdir()) == [wallet, key]
+        assert wallet.is_symlink()
+
     @pytest.mark.parametrize(
         "failing_write",
         [
@@ -590,7 +642,7 @@ class TestMissingWallet:
     ) -> None:
         """Whichever file could not be written, the next try needs no restart."""
         app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
-        app.state.operate.password = PASSWORD
+        app.state.operate.password = CORRECT_PASSWORD
         with launch_client(app) as client:
             with monkeypatch.context() as patched:
                 patched.setattr(*failing_write, full_disk)
@@ -626,7 +678,7 @@ class TestMissingWallet:
     ) -> None:
         """Its files may hold funds, and a new wallet would hide that they are gone."""
         app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
-        app.state.operate.password = PASSWORD
+        app.state.operate.password = CORRECT_PASSWORD
         if has_leftover:
             write_file(unfinished, "wallets/ethereum.mnemonic.json", "x")
         write_file(unfinished, file, "{}")
@@ -636,6 +688,66 @@ class TestMissingWallet:
         assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         assert _snapshot(unfinished / "wallets") == before
         assert f"there is data of a finished one: {sign}." in caplog.text
+
+
+class TestStoppedRecovery:
+    """A wallet recovery that stopped after it moved the earlier wallet aside."""
+
+    @pytest.fixture
+    def recovering(self, empty_home: Path) -> t.Iterator[OperateApp]:
+        """An app whose wallet has a Safe, and whose prepared recovery can be completed."""
+        backup_owner = "0x" + "2" * 40
+        app = OperateApp(home=empty_home)
+        app.create_user_account(password=CORRECT_PASSWORD)
+        wallet, _ = app.create_wallet(LedgerType.ETHEREUM)
+        wallet.safes = {Chain.GNOSIS: "0x" + "3" * 40}
+        wallet.safe_chains = [Chain.GNOSIS]
+        wallet.store()
+
+        app = OperateApp(home=empty_home)
+        module = "operate.wallet.wallet_recovery_manager"
+        with (
+            patch(f"{module}.get_default_ledger_api"),
+            patch(
+                f"{module}.get_owners", return_value=[wallet.address, backup_owner]
+            ) as get_owners,
+        ):
+            bundle = app.wallet_recovery_manager.prepare_recovery("new-password")
+            new_address = bundle["wallets"][0]["new_wallet"]["address"]
+            get_owners.return_value = [new_address, backup_owner]
+            yield app
+
+    def test_account_file_that_stays_stops_the_start(
+        self, empty_home: Path, recovering: OperateApp, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The account is there, and its wallet is not."""
+        move = shutil.move
+
+        def _move(src: t.Any, dst: t.Any) -> t.Any:
+            if Path(src).name == "user.json":
+                raise PermissionError("in use")
+            return move(src, dst)
+
+        with (
+            patch("shutil.move", side_effect=_move),
+            pytest.raises(RuntimeError),
+        ):
+            recovering.wallet_recovery_manager.complete_recovery()
+
+        assert _failure(empty_home).file == Path(WALLET_FILE)
+        assert "data of a finished wallet: wallet_recovery/*/old." in caplog.text
+
+    def test_new_wallet_that_cannot_be_copied_leaves_the_account_missing(
+        self, empty_home: Path, recovering: OperateApp
+    ) -> None:
+        """No account, and so no wallet, is created in place of the earlier one."""
+        with (
+            patch("shutil.copytree", side_effect=full_disk),
+            pytest.raises(RuntimeError),
+        ):
+            recovering.wallet_recovery_manager.complete_recovery()
+
+        assert OperateApp(home=empty_home).account_status == "missing"
 
 
 class TestAgents:
@@ -687,6 +799,13 @@ class TestAgents:
         before = config.read_bytes(), deployment.read_bytes()
         assert self._validity(home) == ({SERVICE_ID: "newer_version"}, [])
         assert (config.read_bytes(), deployment.read_bytes()) == before
+
+    def test_newer_backup_of_a_damaged_agent(self, home: Path) -> None:
+        """It is restored, so that the user is told to update."""
+        write_file(home, SERVICE_FILE, "")
+        backup = write_file(home, f"{SERVICE_FILE}.0.bak", {**SERVICE, "version": 99})
+        assert self._validity(home) == ({SERVICE_ID: "newer_version"}, [])
+        assert (home / SERVICE_FILE).read_bytes() == backup.read_bytes()
 
     @pytest.mark.parametrize(
         "content", ["", {"status": 1}, {**DEPLOYMENT, "status": 99}]
@@ -795,11 +914,13 @@ class TestAgents:
 class TestAccountStatus:
     """`GET` and `POST /api/account`."""
 
-    def _account(self, home: Path) -> t.Tuple[t.Any, int]:
+    def _account(
+        self, home: Path, password: str = CORRECT_PASSWORD
+    ) -> t.Tuple[t.Any, int]:
         """The account answer, and the status of a try to create one."""
         with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
             answer = client.get("/api/account").json()
-            created = client.post("/api/account", json={"password": PASSWORD})
+            created = client.post("/api/account", json={"password": password})
             return answer, created.status_code
 
     def test_ready_after_restoring(self, home: Path) -> None:
@@ -819,6 +940,19 @@ class TestAccountStatus:
             HTTPStatus.CONFLICT,
         )
         assert not (empty_home / "user.json").exists()
+
+    @pytest.mark.parametrize(
+        ("file", "status"), [("user.json", "ready"), ("keys/a-file", "missing")]
+    )
+    def test_refusal_comes_before_the_password_length(
+        self, empty_home: Path, file: str, status: str
+    ) -> None:
+        """A longer password would not help."""
+        write_file(empty_home, file, USER)
+        assert self._account(empty_home, password="short") == (  # nosec B106
+            {"is_setup": status == "ready", "status": status},
+            HTTPStatus.CONFLICT,
+        )
 
     def test_missing_when_a_folder_cannot_be_listed(
         self, empty_home: Path, caplog: pytest.LogCaptureFixture
@@ -857,7 +991,7 @@ class TestAccountStatus:
         write_file(empty_home, file, content)
         before = _snapshot(empty_home)
         with pytest.raises(FileExistsError, match=reason):
-            app.create_user_account(password=PASSWORD)
+            app.create_user_account(password=CORRECT_PASSWORD)
         assert app.password is None
         assert _snapshot(empty_home) == before
 
@@ -873,7 +1007,7 @@ class TestAccountStatus:
             if len(started) == 2:
                 both_started.set()
             await asyncio.wait_for(both_started.wait(), timeout=10)
-            yield json.dumps({"password": PASSWORD}).encode()
+            yield json.dumps({"password": CORRECT_PASSWORD}).encode()
 
         app = create_app(home=empty_home, launch=TEST_LAUNCH_CONFIG)
         async with httpx.AsyncClient(
@@ -927,7 +1061,7 @@ class TestUpgradeCopy:
             yield
 
     def test_contents(self, home: Path, caplog: pytest.LogCaptureFixture) -> None:
-        """Only the listed files are copied; links, sockets and pipes are left out and logged."""
+        """Only the listed files are copied; links and pipes are left out."""
         kept = [
             "x-quickstart-config.json",
             "keys/0x1",
@@ -969,12 +1103,7 @@ class TestUpgradeCopy:
 
         def _lstat(path: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
             status = lstat(path, *args, **kwargs)
-            if Path(path) != junction:
-                return status
-            return SimpleNamespace(
-                st_mode=status.st_mode,
-                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
-            )
+            return junction_status(status) if Path(path) == junction else status
 
         with patch("operate.startup_files.os.lstat", side_effect=_lstat):
             make_upgrade_copy(home, home.parent / "copy")
@@ -1204,6 +1333,7 @@ class TestUpgradeWrites:
             (home / DEPLOYMENT_FILE).unlink()
         trader = {"name": "trader", "env_variables": DEFAULT_TRADER_ENV_VARS}
         write_file(home, SERVICE_FILE, {**SERVICE, **trader})
+        write_file(home, "wallets/ethereum.txt", "key")
         write_text = Path.write_text
 
         def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -1265,12 +1395,18 @@ class TestDaemon:
     def test_known_failure(
         self, home: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The reason is the last line of stderr, and the exit code is not 0."""
+        """The reason is the last line of stderr, after the log, and the exit code is not 0."""
         write_file(home, WALLET_FILE, "secret-content")
-        with pytest.raises(SystemExit) as raised:
-            self._run(home)
+        handler = logging.StreamHandler(sys.stderr)
+        cli_logger.addHandler(handler)
+        try:
+            with pytest.raises(SystemExit) as raised:
+                self._run(home)
+        finally:
+            cli_logger.removeHandler(handler)
         assert raised.value.code == 1
         stderr = capsys.readouterr().err
+        assert "Cannot start: FILE_UNREADABLE" in stderr
         assert stderr.splitlines()[-1] == (
             'PEARL_START_FAILURE {"code": "FILE_UNREADABLE", "file": "wallets/ethereum.json"}'
         )

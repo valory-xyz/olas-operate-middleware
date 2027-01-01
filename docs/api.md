@@ -153,7 +153,7 @@ Get account setup status.
 | `status` | Meaning |
 |---|---|
 | `ready` | `user.json` is there |
-| `missing` | `user.json` is not there, but a file in `wallets/`, `keys/` or `services/` is |
+| `missing` | `user.json` is not there, but a file in `wallets/`, `keys/`, `services/` or `wallet_recovery/*/old/` is |
 | `none` | there is no account data; the system's own files, such as `.DS_Store`, do not count |
 
 `is_setup` is `true` only for `ready`.

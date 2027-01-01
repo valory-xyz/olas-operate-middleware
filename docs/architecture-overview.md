@@ -47,7 +47,7 @@ This is why the middleware is best understood as a coordinator rather than as a 
 | File | Backups allowed | Damaged, none works | Missing, none works |
 |---|---|---|---|
 | `user.json` | newest | the start stops | the account is `missing` or `none` |
-| `wallets/ethereum.json` | newest | the start stops | with an account: the start stops if keys, agents or a wallet backup exist, else what an unfinished creation left moves to `wallets/incomplete_*`, as `POST /api/wallet` also does. Without one, the start goes on |
+| `wallets/ethereum.json` | newest | the start stops | with an account: the start stops if keys, agents, a wallet backup or the wallet that a recovery moved to `wallet_recovery/*/old/` exist, else what an unfinished creation left moves to `wallets/incomplete_*`, as `POST /api/wallet` also does. Without one, the start goes on |
 | `pearl_store.json` | any, newest first | the start stops | as on a first start |
 | `settings.json` | any, newest first | defaults | defaults |
 | an agent's `config.json` | newest | the agent is unreadable | the agent is unreadable |
