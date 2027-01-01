@@ -740,7 +740,7 @@ class TestStoppedRecovery:
     def test_new_wallet_that_cannot_be_copied_leaves_the_account_missing(
         self, empty_home: Path, recovering: OperateApp
     ) -> None:
-        """No account, and so no wallet, is created in place of the earlier one."""
+        """The earlier wallet, moved aside, still counts as account data."""
         with (
             patch("shutil.copytree", side_effect=full_disk),
             pytest.raises(RuntimeError),
@@ -968,6 +968,15 @@ class TestAccountStatus:
             assert app.account_status == "missing"
         assert "Could not list all of" in caplog.text
 
+    def test_missing_when_the_recoveries_cannot_be_listed(
+        self, empty_home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One of them may hold an earlier wallet."""
+        app = OperateApp(home=empty_home)
+        with patch.object(Path, "iterdir", side_effect=PermissionError):
+            assert app.account_status == "missing"
+        assert f"Could not list all of {empty_home / 'wallet_recovery'}" in caplog.text
+
     @pytest.mark.parametrize(
         ("file", "content", "reason"),
         [
@@ -1026,9 +1035,12 @@ class TestAccountStatus:
         ]
 
     def test_none(self, empty_home: Path) -> None:
-        """Empty folders, preferences and the system's own files are no account data."""
+        """Empty folders, preferences, a prepared recovery and the system's own files are no account data."""
         write_file(empty_home, "pearl_store.json", STORE)
         write_file(empty_home, "keys/.DS_Store", "")
+        write_file(empty_home, "wallet_recovery/wallet_recovery.json", "{}")
+        write_file(empty_home, "wallet_recovery/eb-1/new/user.json", USER)
+        write_file(empty_home, "wallet_recovery/eb-1/old/.DS_Store", "")
         (empty_home / "services/sc-empty").mkdir()
         assert self._account(empty_home) == (
             {"is_setup": False, "status": "none"},

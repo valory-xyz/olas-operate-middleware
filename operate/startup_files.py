@@ -137,11 +137,19 @@ def _has_files(folder: Path) -> bool:
 
 
 def _has_replaced_wallet(home: Path) -> bool:
-    """Whether a wallet recovery moved the files of an earlier wallet aside."""
-    return any(
-        _has_files(folder)
-        for folder in (home / WALLET_RECOVERY_DIR).glob(f"*/{RECOVERY_OLD_OBJECTS_DIR}")
-    )
+    """Whether a wallet recovery moved the files of an earlier wallet aside; also when that cannot be seen."""
+    recoveries = home / WALLET_RECOVERY_DIR
+    try:
+        return any(
+            _has_files(bundle / RECOVERY_OLD_OBJECTS_DIR)
+            for bundle in recoveries.iterdir()
+            if bundle.is_dir()
+        )
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        logger.warning(f"Could not list all of {recoveries}: {e!r}")
+        return True
 
 
 def holds_account_data(home: Path) -> bool:
