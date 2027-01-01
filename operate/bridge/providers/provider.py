@@ -373,7 +373,7 @@ class Provider(ABC):
         return None if saved is None else BigInt(saved)
 
     def _is_unseen(self, provider_request: ProviderRequest) -> bool:
-        """Whether the request was quoted, but no amount of it was shown to the user."""
+        """Whether the request was quoted, but the amount shown for it isn't known."""
         return (
             provider_request.status
             in (ProviderRequestStatus.QUOTE_DONE, ProviderRequestStatus.QUOTE_FAILED)

@@ -162,15 +162,10 @@ class FakeProvider:
         """The limit saved with the request."""
         return request.max_from_amount
 
-    def fail_unseen(self, request: ProviderRequest) -> bool:
-        """Fail a request without a known limit."""
-        if self.shown_limit(request) is not None:
-            return False
-        request.status = ProviderRequestStatus.QUOTE_FAILED
-        t.cast(QuoteData, request.quote_data).message = PROVIDER_QUOTE_FAILED
-        return True
-
+    logger = MagicMock()
     is_zero = staticmethod(Provider.is_zero)
+    _is_unseen = Provider._is_unseen  # pylint: disable=protected-access
+    fail_unseen = Provider.fail_unseen
 
     def quote(self, request: ProviderRequest) -> None:
         """Re-quote in place."""
