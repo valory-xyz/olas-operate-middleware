@@ -49,10 +49,11 @@ def _back_up(path: Path) -> None:
     with replacing(backups[0]) as tmp_path:
         safe_file_operation(shutil.copy2, path, tmp_path)
         # Only up to the first gap: a refused move leaves one, and moving the backups after it would lose the oldest.
-        gap = next((i for i, backup in enumerate(backups) if not backup.exists()), None)
-        if gap is None:
-            gap = len(backups) - 1
-            safe_file_operation(backups[gap].unlink)
+        gap = next(
+            (i for i, backup in enumerate(backups) if not backup.exists()),
+            len(backups) - 1,
+        )
+        safe_file_operation(backups[gap].unlink, missing_ok=True)
         for i in range(gap, 0, -1):
             safe_file_operation(backups[i - 1].rename, backups[i])
 

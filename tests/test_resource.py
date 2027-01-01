@@ -277,7 +277,7 @@ def _key_with_all_backups(tmp_path: Path) -> Key:
 
 
 def test_refused_saves_cost_no_backup(tmp_path: Path) -> None:
-    """A save that did not replace the file makes no backup of the old content."""
+    """However many saves are refused, the good backups stay."""
     key = _key_with_all_backups(tmp_path)
     with patch("operate.utils.os.replace", _refuse_replace_of(tmp_path / "key.json")):
         for private_key in ("0x5", "0x6"):
