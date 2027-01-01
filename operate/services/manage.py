@@ -28,6 +28,7 @@ import threading
 import traceback
 import typing as t
 from collections import Counter
+from contextlib import suppress
 from http import HTTPStatus
 from pathlib import Path
 
@@ -44,6 +45,7 @@ from operate.constants import (
     AGENT_LOG_ENV_VAR,
     AGENT_PERSISTENT_STORAGE_DIR,
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
+    DEPLOYMENT_JSON,
     IPFS_ADDRESS,
     MIN_AGENT_BOND,
     NO_STAKING_PROGRAM_ID,
@@ -83,6 +85,7 @@ from operate.operate_types import (
     OnChainState,
     ServiceEnvProvisionType,
     ServiceTemplate,
+    ServiceValidity,
     StakeFlowOutcome,
     StakingEvictionState,
     StakingReconcileOutcome,
@@ -228,6 +231,12 @@ def _ledger_rpc_env_vars(ledger_config: LedgerConfig) -> t.Dict[str, str]:
     return env
 
 
+def _check_deployment_readable(service_path: Path) -> None:
+    """Raise if the service has a deployment file that Pearl may not read."""
+    with suppress(FileNotFoundError):
+        (service_path / DEPLOYMENT_JSON).open("rb").close()
+
+
 class ServiceManager:
     """Service manager."""
 
@@ -294,6 +303,7 @@ class ServiceManager:
                     success = False
                     continue
 
+                _check_deployment_readable(path)
                 services.append(service)
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.error(
@@ -302,6 +312,19 @@ class ServiceManager:
                 success = False
 
         return services, success
+
+    def get_services_validity(self) -> t.Dict[str, ServiceValidity]:
+        """Whether each service can be read, or that it was written by a newer version."""
+        readable = {service.service_config_id for service in self.get_all_services()[0]}
+        validity: t.Dict[str, ServiceValidity] = {}
+        for service_id in self.get_all_service_ids():
+            if service_id in readable:
+                validity[service_id] = True
+            elif Service.is_from_newer_version(self.path / service_id):
+                validity[service_id] = "newer_version"
+            else:
+                validity[service_id] = False
+        return validity
 
     def validate_services(self) -> bool:
         """

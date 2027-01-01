@@ -24,7 +24,6 @@ import atexit
 import functools
 import multiprocessing
 import os
-import shutil
 import signal
 import sys
 import traceback
@@ -60,8 +59,6 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
-    AGENT_RUNNER_PREFIX,
-    DEPLOYMENT_DIR,
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_PAGE_LIMIT_MAX,
     FUNDING_RUNS_DIR,
@@ -118,6 +115,7 @@ from operate.operate_http.route_checks import (
     declares,
 )
 from operate.operate_types import (
+    AccountStatus,
     Chain,
     ChainAmounts,
     ChatRequest,
@@ -152,7 +150,19 @@ from operate.services.service import (
     resulting_package_source,
 )
 from operate.settings import Settings
-from operate.utils import kill_file, kill_route, operate_home
+from operate.startup_files import (
+    StartupFilesCheck,
+    holds_account_data,
+    make_upgrade_copy,
+    start_failure_of,
+)
+from operate.utils import (
+    is_disk_full,
+    kill_file,
+    kill_route,
+    operate_home,
+    replace_file_text,
+)
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
@@ -297,6 +307,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._services = self._path / SERVICES_DIR
         self._keys = self._path / KEYS_DIR
         self.setup()
+        StartupFilesCheck(self._path, logger).run()
         self._backup_operate_if_new_version()
 
         # Taken out of the environment so no agent or other child process inherits it.
@@ -363,16 +374,15 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         current_version = Version(__version__)
         backup_required = False
         version_file = self._path / VERSION_FILE
-        if not version_file.exists():
+        found_version = self._stored_version(version_file)
+        if found_version is None:
             backup_required = True
-            found_version = "0.10.21"  # first version with version file
-        else:
-            found_version = Version(version_file.read_text())
-            if current_version.major > found_version.major or (
-                current_version.major == found_version.major
-                and current_version.minor > found_version.minor
-            ):
-                backup_required = True
+            found_version = Version("0.10.21")  # first version with version file
+        elif current_version.major > found_version.major or (
+            current_version.major == found_version.major
+            and current_version.minor > found_version.minor
+        ):
+            backup_required = True
 
         if not backup_required:
             return
@@ -385,20 +395,32 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             )
 
         logger.info(f"Backing up existing {OPERATE} directory to {backup_path}")
-        shutil.copytree(self._path, backup_path, ignore_dangling_symlinks=True)
-        version_file.write_text(str(current_version))
+        try:
+            make_upgrade_copy(self._path, backup_path)
+            logger.info("Backup completed.")
+        except Exception:  # pylint: disable=broad-except
+            logger.error("Backup failed; starting without it.", exc_info=True)
 
-        # remove recoverable files from the backup to save space
-        service_dir = backup_path / SERVICES_DIR
-        for service_path in service_dir.iterdir():
-            deployment_dir = service_path / DEPLOYMENT_DIR
-            if deployment_dir.exists():
-                shutil.rmtree(deployment_dir)
+        # Recorded after a failed copy too: by the next start the upgrade has changed the files.
+        try:
+            replace_file_text(version_file, str(current_version))
+        except OSError:
+            logger.error(
+                f"Could not record the new version in {version_file}.", exc_info=True
+            )
 
-            for agent_runner_path in service_path.glob(f"{AGENT_RUNNER_PREFIX}*"):
-                agent_runner_path.unlink()
-
-        logger.info("Backup completed.")
+    @staticmethod
+    def _stored_version(version_file: Path) -> t.Optional[Version]:
+        """The version recorded by the last start, if it can be read."""
+        try:
+            return Version(version_file.read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            logger.warning(
+                f"Cannot read {version_file}; treating it as missing.", exc_info=True
+            )
+            return None
 
     def create_user_account(self, password: str) -> UserAccount:
         """Create a user account."""
@@ -542,6 +564,13 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         return None
 
     @property
+    def account_status(self) -> AccountStatus:
+        """Whether there is an account, or other data says that its file is missing."""
+        if self.user_account is not None:
+            return "ready"
+        return "missing" if holds_account_data(self._path) else "none"
+
+    @property
     def keys_manager(self) -> KeysManager:
         """Load keys manager."""
         return self._keys_manager
@@ -637,7 +666,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     kill_route_id = uuid.uuid4().hex
     kill_endpoint = kill_route(kill_route_id)
-    operate.kill_file.write_text(kill_route_id)
+    try:
+        operate.kill_file.write_text(kill_route_id)
+    except OSError as e:
+        if not is_disk_full(e):
+            raise
+        # The next start can still stop this one through the shutdown route or its port.
+        logger.warning("Could not write the kill file: the disk is full.")
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
     # Only the event loop touches this, so asyncio.Lock needs no thread guard.
     service_update_locks: t.DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -715,13 +750,20 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             service_config_id = entry["service_config_id"]
             if not service_manager.exists(service_config_id=service_config_id):
                 continue
-            deployment = service_manager.load(
-                service_config_id=service_config_id
-            ).deployment
-            if deployment.recover_stale_transition_status():
-                logger.warning(
-                    f"Recovered service {service_config_id} from a stale "
-                    f"transitional deployment status (set to BUILT)."
+            try:
+                deployment = service_manager.load(
+                    service_config_id=service_config_id
+                ).deployment
+                if deployment.recover_stale_transition_status():
+                    logger.warning(
+                        f"Recovered service {service_config_id} from a stale "
+                        f"transitional deployment status (set to BUILT)."
+                    )
+            except Exception as e:  # pylint: disable=broad-except
+                if is_disk_full(e):
+                    raise
+                logger.exception(
+                    f"Could not check the deployment of {service_config_id}. but continue"
                 )
 
     def pause_all_services_on_startup() -> None:
@@ -748,15 +790,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 service_config_id=service_config_id
             ):
                 continue
-            deployment = (
-                operate.service_manager()
-                .load(service_config_id=service_config_id)
-                .deployment
-            )
-            if deployment.status == DeploymentStatus.DELETED:
-                continue
-            logger.info(f"stopping service {service_config_id}")
             try:
+                deployment = (
+                    operate.service_manager()
+                    .load(service_config_id=service_config_id)
+                    .deployment
+                )
+                if deployment.status == DeploymentStatus.DELETED:
+                    continue
+                logger.info(f"stopping service {service_config_id}")
                 deployment.stop(force=True)
             except Exception:  # pylint: disable=broad-except
                 logger.exception(
@@ -949,7 +991,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Get account information."""
 
         def _fn() -> JSONResponse:
-            return JSONResponse(content={"is_setup": operate.user_account is not None})
+            status = operate.account_status
+            return JSONResponse(
+                content={"is_setup": status == "ready", "status": status}
+            )
 
         return await run_in_executor(_fn)
 
@@ -961,9 +1006,16 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _setup_account(request: Request) -> t.Dict:
         """Setup account."""
-        if operate.user_account is not None:
+        status = operate.account_status
+        if status != "none":
             return JSONResponse(
-                content={"error": "Account already exists."},
+                content={
+                    "error": (
+                        "Account already exists."
+                        if status == "ready"
+                        else "The account file is missing, but other account data exists."
+                    )
+                },
                 status_code=HTTPStatus.CONFLICT,
             )
 
@@ -1536,16 +1588,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Validate all services."""
 
         def _fn() -> JSONResponse:
-            service_manager = operate.service_manager()
-            service_ids = service_manager.get_all_service_ids()
-            _services = [
-                service.service_config_id
-                for service in service_manager.get_all_services()[0]
-            ]
             return JSONResponse(
-                content={
-                    service_id: service_id in _services for service_id in service_ids
-                }
+                content=operate.service_manager().get_services_validity()
             )
 
         return await run_in_executor(_fn)
@@ -3016,7 +3060,16 @@ def _daemon(
         app_single_instance = AppSingleInstance(port, kill_file=kill_file(home))
         app_single_instance.shutdown_previous_instance()
 
-    app = create_app(home=home, launch=launch)
+    try:
+        app = create_app(home=home, launch=launch)
+    except Exception as e:  # pylint: disable=broad-except
+        failure = start_failure_of(e)
+        if failure is None:
+            raise
+        logger.error(f"Cannot start: {failure}", exc_info=True)
+        # Last, as Pearl reads the reason from the output's final line.
+        print(failure.line, file=sys.stderr, flush=True)
+        sys.exit(1)
 
     config_kwargs = {
         "app": app,

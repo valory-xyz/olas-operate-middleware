@@ -122,6 +122,7 @@ from operate.operate_types import (
     OnChainUserParams,
     ServiceEnvProvisionType,
     ServiceTemplate,
+    is_newer_format,
 )
 from operate.redaction import register_user_env_value
 from operate.resource import LocalResource
@@ -1234,6 +1235,15 @@ class Service(LocalResource):
         service: Service = super().load(path)  # type: ignore
         service.register_user_env_values()
         return service
+
+    @classmethod
+    def is_from_newer_version(cls, path: Path) -> bool:
+        """Whether the config stored at ``path`` was written by a newer middleware."""
+        try:
+            data = json.loads((path / cls._file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and is_newer_format(data, SERVICE_CONFIG_VERSION)
 
     def register_user_env_values(self) -> None:
         """Hold every user-entered env value, so it is redacted from the output."""

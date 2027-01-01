@@ -470,6 +470,16 @@ class MechMarketplaceConfig:
     priority_mech_service_id: int
 
 
+AccountStatus = t.Literal["ready", "missing", "none"]
+ServiceValidity = t.Union[bool, t.Literal["newer_version"]]
+
+
+def is_newer_format(data: t.Dict[str, t.Any], supported_version: int) -> bool:
+    """Whether a stored file's ``version`` is higher than ``supported_version``; checked before its fields, which may have changed."""
+    version = data.get("version")
+    return isinstance(version, int) and version > supported_version
+
+
 class Version:
     """Version class."""
 

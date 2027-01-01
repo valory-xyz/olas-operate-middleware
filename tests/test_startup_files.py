@@ -1,0 +1,763 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2027 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for the start's check of the stored files, the upgrade copy and the reported start failures."""
+
+import errno
+import json
+import logging
+import os
+import shutil
+import typing as t
+from http import HTTPStatus
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from operate.cli import OperateApp, _daemon, create_app
+from operate.constants import OPERATE, VERSION_FILE
+from operate.migration import MigrationManager
+from operate.operate_types import DeploymentStatus, LedgerType
+from operate.services.service import SERVICE_CONFIG_VERSION, Service
+from operate.startup_files import (
+    StartFailure,
+    StartFailureCode,
+    StartupFilesCheck,
+    make_upgrade_copy,
+    start_failure_of,
+)
+from operate.utils import is_disk_full, replace_file_text
+
+from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+
+PASSWORD = "correct-password"  # nosec B105
+SERVICE_ID = "sc-1"
+LOGGER = logging.getLogger("test_startup_files")
+
+USER = {"password_hash": "some-hash"}  # nosec B105
+WALLET: t.Dict[str, t.Any] = {
+    "address": "0x" + "1" * 40,
+    "safes": {},
+    "safe_chains": [],
+    "ledger_type": "ethereum",
+    "safe_nonce": None,
+    "canonical_backup_owner": None,
+}
+STORE = {"version": 1, "data": {"autoRun": {"enabled": True}}}
+SETTINGS = {"version": 1, "eoa_topups": {"gnosis": {"0x" + "0" * 40: "123"}}}
+SERVICE = {
+    "name": "an agent",
+    "version": SERVICE_CONFIG_VERSION,
+    "service_config_id": SERVICE_ID,
+    "package_path": "package",
+    "hash": "bafybei",
+    "hash_history": {},
+    "agent_release": {},
+    "agent_addresses": [],
+    "home_chain": "gnosis",
+    "chain_configs": {},
+    "description": "",
+    "env_variables": {},
+}
+DEPLOYMENT = {"status": 1, "nodes": {"agent": [], "tendermint": []}}
+
+WALLET_FILE = "wallets/ethereum.json"
+SERVICE_FILE = f"services/{SERVICE_ID}/config.json"
+DEPLOYMENT_FILE = f"services/{SERVICE_ID}/deployment.json"
+GOOD: t.Dict[str, t.Dict[str, t.Any]] = {
+    "user.json": USER,
+    WALLET_FILE: WALLET,
+    "pearl_store.json": STORE,
+    "settings.json": SETTINGS,
+    SERVICE_FILE: SERVICE,
+    DEPLOYMENT_FILE: DEPLOYMENT,
+}
+DAMAGED = ["", "{", "[]", "{}", "\x00\x00"]
+
+
+def _write(home: Path, file: str, content: t.Any) -> Path:
+    """Write ``content``, as JSON unless it is text already."""
+    path = home / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        content if isinstance(content, str) else json.dumps(content), encoding="utf-8"
+    )
+    return path
+
+
+def _snapshot(home: Path) -> t.Dict[str, bytes]:
+    """Every file under ``home``, with its content."""
+    return {
+        path.relative_to(home).as_posix(): path.read_bytes()
+        for path in home.rglob("*")
+        if path.is_file()
+    }
+
+
+def _check(home: Path) -> None:
+    StartupFilesCheck(home, LOGGER).run()
+
+
+def _failure(home: Path) -> StartFailure:
+    """The failure the check raises."""
+    with pytest.raises(StartFailure) as raised:
+        _check(home)
+    return raised.value
+
+
+def _full_disk(*_: t.Any, **__: t.Any) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _forbid(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Refuse every read of ``path``, as the system does without the permission."""
+    for name in ("read_bytes", "read_text", "open"):
+        original = getattr(Path, name)
+
+        def _refuse(
+            self: Path, *args: t.Any, _original: t.Any = original, **kwargs: t.Any
+        ) -> t.Any:
+            if self == path:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, _refuse)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    """An operate home with one good file of each kind, already started by this version."""
+    path = tmp_path / OPERATE
+    for folder in ("services", "keys", "wallets"):
+        (path / folder).mkdir(parents=True)
+    for file, content in GOOD.items():
+        _write(path, file, content)
+    _write(
+        path,
+        f"services/{SERVICE_ID}/package/service.yaml",
+        "{author: a, name: b, version: 0.1.0}",
+    )
+    _write(path, VERSION_FILE, "0.0.0")
+    return path
+
+
+@pytest.fixture
+def empty_home(tmp_path: Path) -> Path:
+    """An operate home with its folders and no file."""
+    path = tmp_path / OPERATE
+    for folder in ("services", "keys", "wallets"):
+        (path / folder).mkdir(parents=True)
+    return path
+
+
+class TestRestore:
+    """Damaged and missing files, and which backup may replace them."""
+
+    def test_good_files_are_left_alone(self, home: Path) -> None:
+        """Nothing is written when nothing is damaged."""
+        before = _snapshot(home)
+        _check(home)
+        assert _snapshot(home) == before
+
+    @pytest.mark.parametrize("content", [None, *DAMAGED])
+    @pytest.mark.parametrize("file", GOOD)
+    def test_restored_from_the_newest_backup(
+        self, home: Path, file: str, content: t.Optional[str]
+    ) -> None:
+        """A damaged or missing file ends up equal to its backup."""
+        if (file, content) == ("pearl_store.json", "{}"):
+            pytest.skip("An empty object is a valid store in the older format.")
+        if content is None:
+            (home / file).unlink()
+        else:
+            _write(home, file, content)
+        backup = _write(home, f"{file}.0.bak", GOOD[file])
+
+        _check(home)
+
+        assert (home / file).read_bytes() == backup.read_bytes()
+
+    @pytest.mark.parametrize("position", range(5))
+    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    def test_preferences_use_any_backup(
+        self, home: Path, file: str, position: int
+    ) -> None:
+        """The newest readable one of the five is used."""
+        _write(home, file, "")
+        for i in range(position):
+            _write(home, f"{file}.{i}.bak", "")
+        backup = _write(home, f"{file}.{position}.bak", GOOD[file])
+        if position < 4:
+            _write(home, f"{file}.4.bak", {**GOOD[file], "stale": True})
+
+        _check(home)
+
+        assert (home / file).read_bytes() == backup.read_bytes()
+
+    @pytest.mark.parametrize("file", ["user.json", WALLET_FILE])
+    def test_account_files_never_use_an_older_backup(
+        self, home: Path, file: str
+    ) -> None:
+        """With the newest backup damaged too, the start stops and every file stays as it was."""
+        _write(home, file, "")
+        _write(home, f"{file}.0.bak", "{")
+        _write(home, f"{file}.1.bak", GOOD[file])
+        before = _snapshot(home)
+
+        failure = _failure(home)
+
+        assert failure.line == (
+            f'PEARL_START_FAILURE {{"code": "FILE_UNREADABLE", "file": "{file}"}}'
+        )
+        assert _snapshot(home) == before
+
+    def test_damaged_store_without_backup_stops(self, home: Path) -> None:
+        """The user's choices are never replaced with defaults."""
+        _write(home, "pearl_store.json", {"version": 1})
+        assert str(_failure(home)) == "FILE_UNREADABLE: pearl_store.json"
+
+    def test_lowest_numbered_backup_is_the_newest(self, home: Path) -> None:
+        """A crash while backups rotate can leave no `.0.bak`."""
+        _write(home, "user.json", "")
+        backup = _write(home, "user.json.1.bak", USER)
+        _check(home)
+        assert (home / "user.json").read_bytes() == backup.read_bytes()
+
+    @pytest.mark.parametrize(
+        "content", ["", {**SETTINGS, "eoa_topups": []}, {**SETTINGS, "version": 0}]
+    )
+    def test_settings_start_from_defaults(
+        self, home: Path, content: t.Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Settings hold only default amounts, so they never stop the start."""
+        _write(home, "settings.json", content)
+        _write(home, "settings.json.0.bak", "")
+        _check(home)
+        assert not (home / "settings.json").exists()
+        assert "Starting from defaults" in caplog.text
+
+    def test_defaults_that_cannot_replace_the_file(self, home: Path) -> None:
+        """A damaged file that stays would be read again."""
+        _write(home, "settings.json", "")
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            assert _failure(home).file == Path("settings.json")
+
+    def test_failed_restore_counts_as_no_backup(self, home: Path) -> None:
+        """A backup that cannot be put in place does not work."""
+        _write(home, "user.json", "")
+        _write(home, "user.json.0.bak", USER)
+        with patch("operate.startup_files.shutil.copy2", side_effect=PermissionError):
+            assert _failure(home).file == Path("user.json")
+
+    @pytest.mark.parametrize("file", ["user.json", SERVICE_FILE])
+    def test_disk_full_while_restoring(self, home: Path, file: str) -> None:
+        """The start stops, and the original file stays as it was."""
+        _write(home, file, "{")
+        _write(home, f"{file}.0.bak", GOOD[file])
+        before = _snapshot(home)
+        with (
+            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
+            pytest.raises(OSError, match="No space left") as raised,
+        ):
+            _check(home)
+        failure = start_failure_of(raised.value)
+        assert failure is not None
+        assert failure.line == 'PEARL_START_FAILURE {"code": "DISK_FULL"}'
+        assert _snapshot(home) == before
+
+
+class TestOlderFormats:
+    """A file in an older format is readable, and then upgraded."""
+
+    @pytest.mark.parametrize(
+        ("file", "old", "upgraded"),
+        [
+            (
+                "user.json",
+                {"password_sha": "abc"},  # nosec B105
+                {"password_hash": "abc"},  # nosec B105
+            ),
+            ("pearl_store.json", {"a": 1}, {"version": 1, "data": {"a": 1}}),
+            (
+                WALLET_FILE,
+                {
+                    "address": WALLET["address"],
+                    "safe": "0x2",
+                    "safe_chains": [2],
+                    "ledger_type": 0,
+                    "safe_nonce": None,
+                    "canonical_backup_owner": None,
+                },
+                {**WALLET, "safes": {"gnosis": "0x2"}, "safe_chains": ["gnosis"]},
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("from_backup", [False, True])
+    def test_upgraded(
+        self, home: Path, file: str, old: t.Any, upgraded: t.Any, from_backup: bool
+    ) -> None:
+        """Also when it came from a backup older than the last upgrade."""
+        _write(home, f"{file}.0.bak" if from_backup else file, old)
+        if from_backup:
+            _write(home, file, "")
+        _write(home, "wallets/ethereum.txt", "key")
+        OperateApp(home=home)
+        assert json.loads((home / file).read_text()) == upgraded
+
+    def test_old_service_config_is_readable(self, home: Path) -> None:
+        """Only the fields every version had are asked of it."""
+        _write(home, SERVICE_FILE, {"name": "an agent", "hash": "bafybei"})
+        _write(home, f"{SERVICE_FILE}.0.bak", SERVICE)
+        before = _snapshot(home)
+        _check(home)
+        assert _snapshot(home) == before
+
+
+class TestForbiddenAndNewer:
+    """Files Pearl may not read, and files written by a newer version."""
+
+    @pytest.mark.parametrize(
+        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
+    )
+    def test_forbidden_file_is_never_replaced(
+        self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its backup is not used."""
+        _write(home, f"{file}.0.bak", GOOD[file])
+        before = _snapshot(home)
+        with monkeypatch.context() as context:
+            _forbid(context, home / file)
+            failure = _failure(home)
+        assert (failure.code, failure.file) == (
+            StartFailureCode.FILE_UNREADABLE,
+            Path(file),
+        )
+        assert _snapshot(home) == before
+
+    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    def test_newer_shared_file_stops(self, home: Path, file: str) -> None:
+        """Also without today's fields, and before anything else is restored."""
+        _write(home, file, {"version": 99})
+        _write(home, f"{file}.0.bak", GOOD[file])
+        _write(home, "user.json", "")
+        _write(home, "user.json.0.bak", USER)
+        before = _snapshot(home)
+        assert _failure(home).line == 'PEARL_START_FAILURE {"code": "NEWER_VERSION"}'
+        assert _snapshot(home) == before
+
+    def test_newer_backup_of_a_damaged_shared_file(self, home: Path) -> None:
+        """The data was last used by a newer version, so older backups are not."""
+        _write(home, "pearl_store.json", "")
+        _write(home, "pearl_store.json.0.bak", {"version": 99})
+        _write(home, "pearl_store.json.1.bak", STORE)
+        assert _failure(home).code is StartFailureCode.NEWER_VERSION
+
+
+class TestMissingWallet:
+    """An account without a wallet file."""
+
+    @pytest.fixture
+    def unfinished(self, empty_home: Path) -> Path:
+        """A home where only the account was created."""
+        _write(empty_home, "user.json", USER)
+        return empty_home
+
+    @pytest.mark.parametrize(
+        "leftovers",
+        [
+            ["ethereum.mnemonic.json"],
+            ["ethereum.mnemonic.json", "ethereum.mnemonic.json.0.bak"],
+            ["ethereum.mnemonic.json", "ethereum.txt"],
+            ["ethereum.mnemonic.json", "ethereum.txt", ".ethereum.json.tmp"],
+        ],
+    )
+    def test_leftovers_move_aside(
+        self, unfinished: Path, leftovers: t.List[str]
+    ) -> None:
+        """Whichever step was reached, nothing is deleted and a wallet can be created."""
+        for name in leftovers:
+            _write(unfinished, f"wallets/{name}", name)
+
+        app = OperateApp(home=unfinished)
+
+        (aside,) = (unfinished / "wallets").iterdir()
+        assert aside.name.startswith("incomplete_")
+        assert {path.name: path.read_text() for path in aside.iterdir()} == {
+            name: name for name in leftovers
+        }
+        app.password = PASSWORD
+        app.wallet_manager.create(LedgerType.ETHEREUM)
+        assert app.wallet_manager.exists(LedgerType.ETHEREUM)
+
+    def test_nothing_to_move(self, unfinished: Path) -> None:
+        """Earlier leftovers stay where they are."""
+        _write(unfinished, "wallets/incomplete_1/ethereum.txt", "x")
+        before = _snapshot(unfinished)
+        _check(unfinished)
+        assert _snapshot(unfinished) == before
+
+    def test_no_wallets_folder(self, unfinished: Path) -> None:
+        """The account exists, and the wallet was never started."""
+        (unfinished / "wallets").rmdir()
+        _check(unfinished)
+        assert not (unfinished / "wallets").exists()
+
+    @pytest.mark.parametrize("file", ["keys/0x1", SERVICE_FILE, f"{WALLET_FILE}.0.bak"])
+    def test_lost_wallet_stops(self, unfinished: Path, file: str) -> None:
+        """Keys, agents or a backup say that the wallet was finished; nothing moves."""
+        _write(unfinished, "wallets/ethereum.txt", "key")
+        _write(unfinished, file, "")
+        before = _snapshot(unfinished)
+        assert _failure(unfinished).file == Path(WALLET_FILE)
+        assert _snapshot(unfinished) == before
+
+
+class TestAgents:
+    """Agents that cannot be read never stop the start."""
+
+    def _validity(self, home: Path) -> t.Tuple[t.Any, t.Any]:
+        """What the API says about the agents, and the ids it lists."""
+        with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
+            listed = client.get("/api/v2/services").json()
+            return (
+                client.get("/api/v2/services/validate").json(),
+                [service["service_config_id"] for service in listed],
+            )
+
+    def test_readable_agent(self, home: Path) -> None:
+        """A good agent is listed."""
+        assert self._validity(home) == ({SERVICE_ID: True}, [SERVICE_ID])
+
+    @pytest.mark.parametrize("content", [None, "", {**SERVICE, "version": "9"}])
+    def test_unreadable_agents(self, home: Path, content: t.Any) -> None:
+        """One is unreadable, the other still works."""
+        other = "services/sc-2/config.json"
+        _write(home, "services/sc-2/package/keep", "")
+        if content is not None:
+            _write(home, other, content)
+        _write(home, "services/a-file", "")
+        assert self._validity(home) == (
+            {SERVICE_ID: True, "sc-2": False},
+            [SERVICE_ID],
+        )
+
+    @pytest.mark.parametrize("file", [SERVICE_FILE, DEPLOYMENT_FILE])
+    def test_forbidden_agent_file(
+        self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The agent is unreadable, and its backup is not used."""
+        _write(home, f"{file}.0.bak", GOOD[file])
+        _forbid(monkeypatch, home / file)
+        assert self._validity(home) == ({SERVICE_ID: False}, [])
+
+    @pytest.mark.parametrize(
+        "content", [{**SERVICE, "version": 99}, {"version": 99, "other": 1}]
+    )
+    def test_newer_agent(self, home: Path, content: t.Any) -> None:
+        """Its files are left for the newer version."""
+        config = _write(home, SERVICE_FILE, content)
+        _write(home, f"{SERVICE_FILE}.0.bak", SERVICE)
+        deployment = _write(home, DEPLOYMENT_FILE, {"another": "format"})
+        before = config.read_bytes(), deployment.read_bytes()
+        assert self._validity(home) == ({SERVICE_ID: "newer_version"}, [])
+        assert (config.read_bytes(), deployment.read_bytes()) == before
+
+    @pytest.mark.parametrize(
+        "content", ["", {"status": 1}, {**DEPLOYMENT, "status": 99}]
+    )
+    def test_deployment_starts_from_defaults(self, home: Path, content: t.Any) -> None:
+        """The agent stays readable."""
+        _write(home, DEPLOYMENT_FILE, content)
+        _write(home, f"{DEPLOYMENT_FILE}.0.bak", "")
+        _write(home, f"{DEPLOYMENT_FILE}.1.bak", DEPLOYMENT)
+        assert self._validity(home) == ({SERVICE_ID: True}, [SERVICE_ID])
+        deployment = Service.load(home / f"services/{SERVICE_ID}").deployment
+        assert deployment.status != DeploymentStatus.DEPLOYED
+
+    def test_deployment_that_fails_to_load_does_not_stop_the_start(
+        self, home: Path
+    ) -> None:
+        """Whatever the check could not foresee is logged for that agent only."""
+        with patch(
+            "operate.services.service.Deployment.load", side_effect=KeyError("status")
+        ):
+            assert self._validity(home)[0] == {SERVICE_ID: True}
+
+
+class TestAccountStatus:
+    """`GET` and `POST /api/account`."""
+
+    def _account(self, home: Path) -> t.Tuple[t.Any, int]:
+        """The account answer, and the status of a try to create one."""
+        with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
+            answer = client.get("/api/account").json()
+            created = client.post("/api/account", json={"password": PASSWORD})
+            return answer, created.status_code
+
+    def test_ready_after_restoring(self, home: Path) -> None:
+        """A missing account file with a backup is an account."""
+        (home / "user.json").rename(home / "user.json.0.bak")
+        assert self._account(home) == (
+            {"is_setup": True, "status": "ready"},
+            HTTPStatus.CONFLICT,
+        )
+
+    @pytest.mark.parametrize("folder", ["wallets", "keys", f"services/{SERVICE_ID}"])
+    def test_missing(self, empty_home: Path, folder: str) -> None:
+        """Other data means the account file was lost, so no account is created."""
+        _write(empty_home, f"{folder}/a-file", "x")
+        assert self._account(empty_home) == (
+            {"is_setup": False, "status": "missing"},
+            HTTPStatus.CONFLICT,
+        )
+        assert not (empty_home / "user.json").exists()
+
+    def test_missing_when_a_folder_cannot_be_listed(self, empty_home: Path) -> None:
+        """What cannot be seen is never taken for a new user."""
+        app = OperateApp(home=empty_home)
+
+        def _walk(_: Path, onerror: t.Callable[[OSError], None]) -> t.Iterator[t.Any]:
+            onerror(PermissionError())
+            return iter(())
+
+        with patch("operate.startup_files.os.walk", side_effect=_walk):
+            assert app.account_status == "missing"
+
+    def test_none(self, empty_home: Path) -> None:
+        """Empty folders, preferences and the system's own files are no account data."""
+        _write(empty_home, "pearl_store.json", STORE)
+        _write(empty_home, "keys/.DS_Store", "")
+        (empty_home / "services/sc-empty").mkdir()
+        assert self._account(empty_home) == (
+            {"is_setup": False, "status": "none"},
+            HTTPStatus.OK,
+        )
+
+
+class TestUpgradeCopy:
+    """The copy made at an upgrade."""
+
+    def _upgrade(self, home: Path, version: str = "1.0.0") -> OperateApp:
+        with patch("operate.cli.__version__", version):
+            return OperateApp(home=home)
+
+    def _copies(self, home: Path) -> t.List[str]:
+        return sorted(path.name for path in home.parent.iterdir() if path != home)
+
+    def test_contents(self, home: Path) -> None:
+        """Only the small files are copied, without links, sockets and pipes."""
+        kept = [
+            "x-quickstart-config.json",
+            "keys/0x1",
+            "wallet_recovery/bundle/new/user.json",
+            "funding_runs/active.json",
+        ]
+        for file in kept:
+            _write(home, file, "{}")
+        _write(home, f"services/{SERVICE_ID}/persistent_data/history.db", "big")
+        _write(home, "other.txt", "x")
+        (home / "keys/link").symlink_to(home / "user.json")
+        (home / "wallets/linked").symlink_to(home / "keys", target_is_directory=True)
+        if hasattr(os, "mkfifo"):  # not on Windows
+            os.mkfifo(home / "wallets/pipe")
+        expected = [
+            *kept,
+            "user.json",
+            "settings.json",
+            "pearl_store.json",
+            WALLET_FILE,
+            SERVICE_FILE,
+        ]
+
+        make_upgrade_copy(home, home.parent / "copy")
+
+        copied = _snapshot(home.parent / "copy")
+        assert sorted(copied) == sorted(expected)
+        assert all(copied[file] == (home / file).read_bytes() for file in expected)
+
+    def test_linked_folder_is_not_copied(self, home: Path) -> None:
+        """Also when it is one of the folders to copy."""
+        (home / "keys").rmdir()
+        (home / "keys").symlink_to(home / "wallets", target_is_directory=True)
+        make_upgrade_copy(home, home.parent / "copy")
+        assert not (home.parent / "copy/keys").exists()
+
+    def test_failed_copy_is_deleted_and_not_tried_again(self, home: Path) -> None:
+        """The start goes on, and the new version is recorded."""
+        earlier = _write(home.parent / f"{OPERATE}_v0.0.0_bak", "user.json", "x")
+        with patch("operate.startup_files.shutil.copy2", side_effect=_full_disk):
+            self._upgrade(home)
+        assert self._copies(home) == [earlier.parent.name]
+        assert (home / VERSION_FILE).read_text() == "1.0.0"
+
+        self._upgrade(home)
+        assert self._copies(home) == [earlier.parent.name]
+
+    def test_version_cannot_be_recorded_either(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The next start treats it as the same upgrade."""
+        with (
+            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
+            patch("operate.utils.write_private_file", side_effect=_full_disk),
+        ):
+            self._upgrade(home)
+        assert "Could not record the new version" in caplog.text
+        assert (home / VERSION_FILE).read_text() == "0.0.0"
+
+        self._upgrade(home)
+        assert self._copies(home) == [f"{OPERATE}_v0.0.0_bak"]
+
+    @pytest.mark.parametrize("content", ["", "not a version"])
+    def test_damaged_version_file(self, home: Path, content: str) -> None:
+        """It counts as missing, or as the oldest version when empty."""
+        _write(home, VERSION_FILE, content)
+        self._upgrade(home)
+        assert len(self._copies(home)) == 1
+        assert (home / VERSION_FILE).read_text() == "1.0.0"
+
+
+class TestUpgradeWrites:
+    """Writes of upgraded files when the disk is full."""
+
+    @pytest.mark.parametrize(
+        ("file", "old"),
+        [
+            ("pearl_store.json", {"a": 1}),
+            (WALLET_FILE, {**WALLET, "safe_chains": [2]}),
+            (SERVICE_FILE, {**SERVICE, "name": "trader"}),
+        ],
+    )
+    def test_disk_full_while_upgrading(self, home: Path, file: str, old: t.Any) -> None:
+        """The start stops with the reason, also for an agent, and the file is intact."""
+        path = _write(home, file, old)
+        _write(home, "wallets/ethereum.txt", "key")
+        before = path.read_bytes()
+        with (
+            patch("operate.utils.write_private_file", side_effect=_full_disk),
+            pytest.raises(OSError, match="No space left") as raised,
+        ):
+            OperateApp(home=home)
+        assert is_disk_full(raised.value)
+        assert path.read_bytes() == before
+
+    def test_disk_full_with_nothing_to_write(self, home: Path) -> None:
+        """Pearl starts, without a kill file."""
+        write_text = Path.write_text
+
+        def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
+            if self.is_relative_to(home):
+                _full_disk()
+            return write_text(self, *args, **kwargs)
+
+        with (
+            patch("operate.utils.write_private_file", side_effect=_full_disk),
+            patch.object(Path, "write_text", _write_text),
+        ):
+            create_app(home=home, launch=TEST_LAUNCH_CONFIG)
+
+    def test_kill_file_refused_for_another_reason(self, home: Path) -> None:
+        """Only a full disk is tolerated."""
+        (home / "operate.kill").mkdir()
+        with pytest.raises((IsADirectoryError, PermissionError)):
+            create_app(home=home, launch=TEST_LAUNCH_CONFIG)
+
+    def test_disk_full_while_resetting_a_deployment(self, home: Path) -> None:
+        """A status that must be reset is a write the start needs."""
+        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": 2})
+        with (
+            patch("operate.resource.os.replace", side_effect=_full_disk),
+            pytest.raises(OSError, match="No space left") as raised,
+        ):
+            create_app(home=home, launch=TEST_LAUNCH_CONFIG)
+        assert is_disk_full(raised.value)
+
+    @pytest.mark.parametrize("content", ["", "[]", '{"rpc": null}'])
+    def test_damaged_quickstart_config_is_skipped(
+        self, home: Path, content: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Pearl does not use it."""
+        config = _write(home, "a-quickstart-config.json", content)
+        MigrationManager(home, LOGGER).migrate_qs_configs()
+        assert config.read_text() == content
+        assert "Skipped the quickstart config" in caplog.text
+
+
+class TestHelpers:
+    """The file helpers in ``operate.utils``."""
+
+    def test_replace_keeps_permissions(self, tmp_path: Path) -> None:
+        """A replaced file keeps its mode, and no temporary file stays."""
+        path = _write(tmp_path, "file", "old")
+        path.chmod(0o640)
+        replace_file_text(path, "new")
+        assert path.read_text() == "new"
+        if os.name != "nt":
+            assert path.stat().st_mode & 0o777 == 0o640
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_is_disk_full(self) -> None:
+        """Also for a wrapped error and for the errors copytree collects."""
+        cause = OSError(errno.EDQUOT, "Quota exceeded")
+        wrapped = RuntimeError("failed")
+        wrapped.__cause__ = cause
+        assert is_disk_full(wrapped)
+        assert is_disk_full(
+            shutil.Error([("a", "b", str(OSError(errno.ENOSPC, "No space left")))])
+        )
+        assert not is_disk_full(shutil.Error([("a", "b", "[Errno 13] Denied")]))
+        assert not is_disk_full(PermissionError(errno.EACCES, "Denied"))
+
+
+class TestDaemon:
+    """What ``operate daemon`` says when it cannot start."""
+
+    def _run(self, home: Path) -> None:
+        with (
+            patch("operate.cli.read_launch_config", return_value=TEST_LAUNCH_CONFIG),
+            patch("operate.cli.detach_stdin"),
+            patch("operate.cli.AppSingleInstance"),
+        ):
+            _daemon(home=home)
+
+    def test_known_failure(
+        self, home: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The reason is the last line of stderr, and the exit code is not 0."""
+        _write(home, WALLET_FILE, "secret-content")
+        with pytest.raises(SystemExit) as raised:
+            self._run(home)
+        assert raised.value.code == 1
+        stderr = capsys.readouterr().err
+        assert stderr.splitlines()[-1] == (
+            'PEARL_START_FAILURE {"code": "FILE_UNREADABLE", "file": "wallets/ethereum.json"}'
+        )
+        assert "secret-content" not in stderr
+
+    def test_other_failure(
+        self, home: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Any other error gives no reason."""
+        with (
+            patch("operate.cli.create_app", side_effect=RuntimeError("other")),
+            pytest.raises(RuntimeError, match="other"),
+        ):
+            self._run(home)
+        assert "PEARL_START_FAILURE" not in capsys.readouterr().err

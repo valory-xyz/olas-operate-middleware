@@ -32,7 +32,7 @@ from contextlib import ExitStack, contextmanager
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional, Tuple
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import psutil
 import pytest
@@ -122,6 +122,9 @@ def _make_mock_operate() -> MagicMock:
     m = MagicMock()
     m.password = None
     m.user_account = None
+    type(m).account_status = PropertyMock(
+        side_effect=lambda: "none" if m.user_account is None else "ready"
+    )
     m.password_limiter = PasswordLimiter(load_account=lambda: m.user_account)
     # The real method, so the route's password change goes through the limiter.
     m.update_password = functools.partial(OperateApp.update_password, m)
@@ -258,17 +261,9 @@ class TestOperateAppMissingCoverage:
         backup_dir = tmp_path / f"{OPERATE}_v0.10.21_bak"
         backup_dir.mkdir(parents=True)
 
-        def _fake_copytree(src: Any, dst: Any, **kwargs: Any) -> None:
-            # Simulate copy: create the services sub-dir so iterdir() works.
-            dst.mkdir(parents=True, exist_ok=True)
-            (dst / SERVICES_DIR).mkdir(exist_ok=True)
+        obj._backup_operate_if_new_version()
 
-        with (
-            patch("operate.cli.shutil.copytree", side_effect=_fake_copytree),
-            patch("operate.cli.shutil.rmtree"),
-        ):
-            obj._backup_operate_if_new_version()
-        # No assertion needed — reaching here without error proves the branch ran.
+        assert len(list(tmp_path.glob(f"{OPERATE}_v0.10.21_bak_*"))) == 1
 
     def test_wallet_recovery_manager_property_instantiates(
         self, tmp_path: Path
@@ -1554,18 +1549,14 @@ class TestServiceRoutes:
     def test_validate_services(self) -> None:
         """Cover lines 1088-1096: GET /api/v2/services/validate."""
         m = _make_mock_operate()
-        svc = MagicMock()
-        svc.service_config_id = "svc1"
-        m.service_manager.return_value.get_all_service_ids.return_value = [
-            "svc1",
-            "svc2",
-        ]
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        validity = {"svc1": True, "svc2": False, "svc3": "newer_version"}
+        m.service_manager.return_value.get_services_validity.return_value = validity
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
                 resp = c.get("/api/v2/services/validate")
             assert resp.status_code == HTTPStatus.OK
+            assert resp.json() == validity
 
     def test_get_services_deployment(self) -> None:
         """Cover lines 1102-1109: GET /api/v2/services/deployment."""
