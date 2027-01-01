@@ -19,6 +19,7 @@
 
 """Utilities for format migration"""
 
+import copy
 import json
 import logging
 import shutil
@@ -49,7 +50,12 @@ from operate.services.service import (
     Service,
     download_verified,
 )
-from operate.utils import create_backup, unrecoverable_delete
+from operate.utils import (
+    create_backup,
+    is_disk_full,
+    replace_file_text,
+    unrecoverable_delete,
+)
 from operate.wallet.master import LEDGER_TYPE_TO_WALLET_CLASS, MasterWalletManager
 
 DEFAULT_TRADER_ENV_VARS = {
@@ -138,8 +144,7 @@ class MigrationManager:
 
         create_backup(path)
         new_data = {"password_hash": data["password_sha"]}
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(new_data, f, indent=4)
+        replace_file_text(path, json.dumps(new_data, indent=4))
 
         self.logger.info("[MIGRATION MANAGER] Migrated user.json.")
 
@@ -161,9 +166,8 @@ class MigrationManager:
 
         self.logger.info("Migrating wallet configs done.")
 
-    def _replace_retired_rpcs(self, data: t.Dict[str, t.Any], service_id: str) -> bool:
+    def _replace_retired_rpcs(self, data: t.Dict[str, t.Any], service_id: str) -> None:
         """Replace each chain's saved RPC on a retired host with that chain's default."""
-        replaced = False
         for chain_key, chain_config in data.get("chain_configs", {}).items():
             ledger_config = chain_config.get("ledger_config", {})
             rpc = ledger_config.get("rpc")
@@ -189,12 +193,10 @@ class MigrationManager:
                 continue
 
             ledger_config["rpc"] = default_rpc
-            replaced = True
             self.logger.info(
                 f"Service {service_id}: replacing the {chain.value} RPC on retired host "
                 f"{retired_host} with the default RPC."
             )
-        return replaced
 
     def _migrate_service(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
         self,
@@ -228,6 +230,7 @@ class MigrationManager:
             encoding="utf-8",
         ) as file:
             data = json.load(file)
+        stored_data = copy.deepcopy(data)
 
         version = data.get("version", 0)
         if version > SERVICE_CONFIG_VERSION:
@@ -236,27 +239,23 @@ class MigrationManager:
             )
 
         # Older configs get this after their version steps, once chains are keyed by name
-        rpcs_replaced = (
-            version == SERVICE_CONFIG_VERSION
-            and self._replace_retired_rpcs(data, path.name)
-        )
+        if version == SERVICE_CONFIG_VERSION:
+            self._replace_retired_rpcs(data, path.name)
 
         # Complete missing env vars for trader
-        is_trader = "trader" in data["name"].lower()
-        if is_trader:
+        if "trader" in data["name"].lower():
             data.setdefault("env_variables", {})
 
             for key, value in DEFAULT_TRADER_ENV_VARS.items():
                 if key not in data["env_variables"]:
                     data["env_variables"][key] = value
 
-        if is_trader or rpcs_replaced:
-            with open(
+        # Only on a change, so a full disk cannot stop a start that changes nothing
+        if data != stored_data:
+            replace_file_text(
                 path / Service._file,  # pylint: disable=protected-access
-                "w",
-                encoding="utf-8",
-            ) as file:
-                json.dump(data, file, indent=2)
+                json.dumps(data, indent=2),
+            )
 
         if version == SERVICE_CONFIG_VERSION:
             return False
@@ -460,12 +459,10 @@ class MigrationManager:
         )
         data["package_path"] = str(package_absolute_path.name)
 
-        with open(
+        replace_file_text(
             path / Service._file,  # pylint: disable=protected-access
-            "w",
-            encoding="utf-8",
-        ) as file:
-            json.dump(data, file, indent=2)
+            json.dumps(data, indent=2),
+        )
 
         return True
 
@@ -491,6 +488,8 @@ class MigrationManager:
                 if migrated:
                     self.logger.info(f"Folder {str(path)} has been migrated.")
             except Exception as e:  # pylint: disable=broad-except
+                if is_disk_full(e):
+                    raise
                 self.logger.error(
                     f"Failed to migrate service: {path.name}. Exception {e}: {traceback.format_exc()}"
                 )
@@ -510,8 +509,10 @@ class MigrationManager:
             raise RuntimeError("Pearl store root must be a JSON object.")
 
         if "version" not in data:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"version": PEARL_STORE_VERSION, "data": data}, f, indent=2)
+            replace_file_text(
+                path,
+                json.dumps({"version": PEARL_STORE_VERSION, "data": data}, indent=2),
+            )
             return True
 
         version = data["version"]
@@ -542,22 +543,29 @@ class MigrationManager:
                 continue  # pragma: no cover
 
             migrated = False
-            with open(qs_config, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            try:
+                with open(qs_config, "r", encoding="utf-8") as f:
+                    data = json.load(f)
 
-            if "optimistic" in data.get("rpc", {}):
-                data["rpc"]["optimism"] = data["rpc"].pop("optimistic")
-                migrated = True
+                if "optimistic" in data.get("rpc", {}):
+                    data["rpc"]["optimism"] = data["rpc"].pop("optimistic")
+                    migrated = True
 
-            if "optimistic" == data.get("principal_chain", ""):
-                data["principal_chain"] = "optimism"
-                migrated = True
+                if "optimistic" == data.get("principal_chain", ""):
+                    data["principal_chain"] = "optimism"
+                    migrated = True
+            except (OSError, ValueError, TypeError, AttributeError):
+                self.logger.warning(
+                    "[MIGRATION MANAGER] Skipped the quickstart config %s, which cannot be read.",
+                    qs_config.name,
+                    exc_info=True,
+                )
+                continue
 
             if not migrated:
                 continue
 
-            with open(qs_config, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            replace_file_text(qs_config, json.dumps(data, indent=2))
 
             self.logger.info(
                 "[MIGRATION MANAGER] Migrated quickstart config: %s.", qs_config.name
@@ -587,7 +595,6 @@ class MigrationManager:
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.error(
                     f"Failed to read key file: {key_file}\n"
-                    f"Key file content:\n{key_file.read_text(encoding='utf-8')}\n"
                     f"Exception {e}: {traceback.format_exc()}"
                 )
                 raise e
@@ -595,9 +602,6 @@ class MigrationManager:
             old_to_new_ledgers = {0: "ethereum", 1: "solana"}
             if data.get("ledger") in old_to_new_ledgers:
                 data["ledger"] = old_to_new_ledgers.get(data["ledger"])
-                with open(key_file, "w", encoding="utf-8") as file:
-                    json.dump(data, file, indent=2)
-
                 migrated = True
 
             private_key = data.get("private_key")
@@ -618,8 +622,7 @@ class MigrationManager:
                 migrated = True
 
             if migrated:
-                with open(key_file, "w", encoding="utf-8") as file:
-                    json.dump(data, file, indent=2)
+                replace_file_text(key_file, json.dumps(data, indent=2))
 
             if not backup_path.exists():
                 shutil.copyfile(key_file, backup_path)

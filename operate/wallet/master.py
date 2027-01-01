@@ -80,7 +80,7 @@ from operate.operate_types import Chain, EncryptedData, LedgerType
 from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.utils import create_backup, subtract_dicts
+from operate.utils import create_backup, replace_file_text, subtract_dicts
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     BatchResult,
@@ -1865,8 +1865,8 @@ class EthereumMasterWallet(
                 data["canonical_backup_owner"] = None
             migrated = True
 
-        with open(wallet_path, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=2)
+        if migrated:
+            replace_file_text(wallet_path, json.dumps(data, indent=2))
 
         return migrated
 

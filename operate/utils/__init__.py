@@ -20,6 +20,7 @@
 """Helper utilities."""
 
 import asyncio
+import errno
 import inspect
 import logging
 import os
@@ -159,6 +160,45 @@ def write_private_file(path: Path, text: str) -> None:
     finally:
         if fd != -1:
             os.close(fd)
+
+
+@contextmanager
+def replacing(path: Path) -> t.Generator[Path, None, None]:
+    """Yield a temporary path to write; it replaces ``path`` once written, and a failed write leaves ``path`` as it was."""
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        yield tmp_path
+        safe_file_operation(os.replace, tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def replace_file_text(path: Path, text: str) -> None:
+    """Replace the content of ``path`` in one step, keeping its permissions; a new file is readable by its owner only."""
+    with replacing(path) as tmp_path:
+        write_private_file(tmp_path, text)
+        if path.exists():
+            shutil.copymode(path, tmp_path)
+
+
+_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
+
+
+def is_disk_full(error: t.Optional[BaseException]) -> bool:
+    """Whether ``error``, or an error it was raised from, says that the disk or the user's quota is full."""
+    seen: t.Set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, OSError) and error.errno in _DISK_FULL_ERRNOS:
+            return True
+        # copytree collects the errors of its files as text.
+        if isinstance(error, shutil.Error) and any(
+            f"[Errno {number}]" in str(error) for number in _DISK_FULL_ERRNOS
+        ):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def secure_copy_private_key(src: Path, dst: Path) -> None:

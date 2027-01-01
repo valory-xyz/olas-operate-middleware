@@ -129,10 +129,10 @@ def _assert_rpc_kept_without_write(tmp_path: Path, rpc: str) -> None:
     config_file = service_dir / "config.json"
     before = config_file.read_text(encoding="utf-8")
 
-    with patch("operate.migration.json.dump") as dump:
+    with patch("operate.migration.replace_file_text") as write:
         manager._migrate_service(service_dir)  # pylint: disable=protected-access
 
-    dump.assert_not_called()
+    write.assert_not_called()
     assert config_file.read_text(encoding="utf-8") == before
 
 
