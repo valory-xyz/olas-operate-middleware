@@ -617,6 +617,14 @@ class TestEthereumMasterWalletNew:
         with pytest.raises(FileExistsError, match="Wallet file already exists"):
             EthereumMasterWallet.new("password", tmp_path)
 
+    def test_keeps_a_config_that_lost_its_key(self, tmp_path: Path) -> None:
+        """Test the config, which holds the Safes, is never replaced by a new wallet's."""
+        (tmp_path / "ethereum.json").write_text("existing", encoding="utf-8")
+        with pytest.raises(FileExistsError, match="Wallet config already exists"):
+            EthereumMasterWallet.new("password", tmp_path)
+        assert [path.name for path in tmp_path.iterdir()] == ["ethereum.json"]
+        assert (tmp_path / "ethereum.json").read_text("utf-8") == "existing"
+
     def test_raises_when_mnemonic_file_exists(self, tmp_path: Path) -> None:
         """Test FileExistsError raised when mnemonic file already exists."""
         (tmp_path / "ethereum.mnemonic.json").write_text("{}", encoding="utf-8")

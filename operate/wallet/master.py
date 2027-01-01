@@ -1027,6 +1027,12 @@ class EthereumMasterWallet(
         if eoa_wallet_path.exists():
             raise FileExistsError(f"Wallet file already exists at {eoa_wallet_path}.")
 
+        # It holds the Safes, and may be there without its key.
+        if (path / cls._file).exists():
+            raise FileExistsError(
+                f"Wallet config already exists at {path / cls._file}."
+            )
+
         if eoa_mnemonic_path.exists():
             raise FileExistsError(
                 f"Mnemonic file already exists at {eoa_mnemonic_path}."
