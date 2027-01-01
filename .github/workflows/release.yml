@@ -37,6 +37,7 @@ jobs:
       - name: Build wheels and source tarball
         run: |
           echo Processing olas-operate-middleware
+          uv version --frozen "${GITHUB_REF_NAME#v}"
           uv build
 
       - name: Publish olas-operate-middleware Framework to PyPI
@@ -44,7 +45,6 @@ jobs:
         with:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
-          skip_existing: true
           packages_dir: dist/
 
       - name: Fetch tags
