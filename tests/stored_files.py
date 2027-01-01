@@ -21,9 +21,12 @@
 
 import errno
 import json
+import os
+import stat
 import typing as t
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -99,8 +102,17 @@ def locked_once(owner: t.Any, operation: str) -> t.Iterator[t.List[t.Any]]:
     assert len(tries) > 1
 
 
-def forbid_reads(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
-    """Refuse every read of ``path``, as the system does without the permission."""
+def junction_status(status: os.stat_result) -> t.Any:
+    """The ``lstat`` result ``status`` of a folder, as Windows gives it for a junction."""
+    return SimpleNamespace(
+        st_mode=status.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def forbid_reads(
+    monkeypatch: pytest.MonkeyPatch, path: Path, error: int = errno.EACCES
+) -> None:
+    """Fail every read of ``path`` with ``error``, by default as the system does without the permission."""
     for name in ("read_bytes", "read_text", "open"):
         original = getattr(Path, name)
 
@@ -108,7 +120,7 @@ def forbid_reads(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
             self: Path, *args: t.Any, _original: t.Any = original, **kwargs: t.Any
         ) -> t.Any:
             if self == path:
-                raise PermissionError(errno.EACCES, "Permission denied")
+                raise OSError(error, os.strerror(error))
             return _original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, name, _refuse)
