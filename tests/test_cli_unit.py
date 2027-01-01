@@ -264,7 +264,6 @@ class TestOperateAppMissingCoverage:
     def test_backup_path_already_exists_uses_timestamp(self, tmp_path: Path) -> None:
         """Cover lines 227-228: backup path already exists → timestamped variant."""
         obj = _make_bare_operate_app(tmp_path)
-        # No VERSION_FILE → backup_required=True, found_version="0.10.21"
         # Pre-create the "standard" backup directory so the if-branch runs.
         backup_dir = tmp_path / f"{OPERATE}_v0.10.21_bak"
         backup_dir.mkdir(parents=True)

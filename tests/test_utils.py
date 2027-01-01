@@ -242,6 +242,23 @@ class TestReplaceFile:
         assert not path.is_symlink()
         assert target.read_text() == "old"
 
+    def test_stopped_write_leaves_the_file_as_it_was(self, tmp_path: Path) -> None:
+        """Also when it was no error that stopped it."""
+        path = tmp_path / "file"
+        path.write_text("old")
+
+        def _stopped(tmp: Path, text: str) -> None:
+            tmp.write_text(text[:1])
+            raise KeyboardInterrupt
+
+        with (
+            patch("operate.utils.write_private_file", _stopped),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            replace_file_text(path, "new")
+        assert path.read_text() == "old"
+        assert list(tmp_path.iterdir()) == [path]
+
     @pytest.mark.parametrize(
         ("owner", "operation"), [(os, "replace"), (Path, "unlink")]
     )

@@ -880,7 +880,11 @@ class TestCreateSafe:
         wallet._crypto = MagicMock()  # pylint: disable=protected-access
         with (
             patch.object(wallet, "ledger_api"),
-            patch.object(wallet, "resolve_new_safe_backup_owner"),
+            patch.object(wallet, "resolve_new_safe_backup_owner", return_value=None),
+            patch(
+                "operate.wallet.master.get_assets_balances",
+                return_value={EOA_ADDR: {ZERO_ADDRESS: 10**24}},
+            ),
             patch.object(wallet, "transfer") as transfer,
             patch(
                 "operate.wallet.master.create_gnosis_safe",
