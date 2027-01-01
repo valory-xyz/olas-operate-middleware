@@ -34,6 +34,7 @@ import pytest
 from operate.constants import ZERO_ADDRESS
 from operate.keys import Key
 from operate.operate_types import LedgerType
+from operate.resource import N_BACKUPS, backup_paths
 
 from tests.stored_files import forbid_reads, full_disk
 
@@ -234,7 +235,7 @@ def _full_disk_halfway(_: Path, target: Path) -> None:
 def test_failed_backup_copy_leaves_no_partial_backup(
     tmp_path: Path, has_newest_backup: bool
 ) -> None:
-    """A failed copy leaves no newest backup, rather than a partial one."""
+    """A failed copy leaves the backups as they were, and no partial one."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
     key.path = tmp_path / "key.json"
     key.store()
@@ -249,7 +250,44 @@ def test_failed_backup_copy_leaves_no_partial_backup(
         for path in tmp_path.iterdir()
         if path != key.path
     }
-    assert backups == ({"key.json.1.bak": "0xold"} if has_newest_backup else {})
+    assert backups == ({"key.json.0.bak": "0xold"} if has_newest_backup else {})
+
+
+def test_failed_backup_copies_cost_no_backup(tmp_path: Path) -> None:
+    """However many copies fail, the good backups stay, and the next copy that works is the newest."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0x0")
+    key.path = tmp_path / "key.json"
+
+    def _save(private_key: str) -> t.List[str]:
+        """Save, and return what the backups hold, newest first."""
+        key.private_key = private_key
+        key.store_confirmed()
+        return [
+            json.loads(path.read_text(encoding="utf-8"))["private_key"]
+            for path in backup_paths(key.path)
+        ]
+
+    for number in range(N_BACKUPS - 1):
+        key.private_key = f"0x{number}"
+        key.store()
+    assert _save("0x4") == ["0x4", "0x3", "0x2", "0x1", "0x0"]
+    with patch("operate.resource.shutil.copy2", full_disk):
+        for private_key in ("0x5", "0x6"):
+            assert _save(private_key) == ["0x4", "0x3", "0x2", "0x1", "0x0"]
+    assert _save("0x7") == ["0x7", "0x4", "0x3", "0x2", "0x1"]
+
+
+def test_missing_newest_backup_moves_no_other(tmp_path: Path) -> None:
+    """After a crash between the moves and the copy, the next save first fills the gap."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
+    key.path = tmp_path / "key.json"
+    key.store()
+    (tmp_path / "key.json.0.bak").rename(tmp_path / "key.json.1.bak")
+    key.private_key = "0xnew"
+    key.store()
+    assert [path.exists() for path in backup_paths(key.path)] == [True] * 3 + [
+        False
+    ] * 2
 
 
 def test_store_confirmed_saves_when_the_old_file_cannot_be_backed_up(

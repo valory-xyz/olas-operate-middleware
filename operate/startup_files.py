@@ -27,6 +27,7 @@ import stat
 import tempfile
 import typing as t
 from dataclasses import dataclass, fields
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from time import time
@@ -369,6 +370,9 @@ class StartupFilesCheck:
             if backup_state not in (_FileState.READABLE, _FileState.NEWER):
                 continue
             try:
+                saved_at = datetime.fromtimestamp(
+                    backup.stat().st_mtime, tz=timezone.utc
+                )
                 with replacing(path) as tmp_path:
                     shutil.copy2(backup, tmp_path)
             except OSError as e:
@@ -376,7 +380,10 @@ class StartupFilesCheck:
                     raise
                 logger.error(f"Could not restore {path}.", exc_info=True)
                 return _FileState.NOT_RESTORED
-            logger.warning(f"Restored the {state.value} {path} from {backup.name}.")
+            logger.warning(
+                f"Restored the {state.value} {path} from {backup.name}, "
+                f"saved at {saved_at.isoformat(timespec='seconds')}; any later changes are lost."
+            )
             return backup_state
 
         if state is _FileState.DAMAGED or backups:

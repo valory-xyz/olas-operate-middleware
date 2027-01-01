@@ -43,10 +43,16 @@ def backup_paths(path: Path) -> t.List[Path]:
     return [path.with_name(f"{path.name}.{i}.bak") for i in range(N_BACKUPS)]
 
 
-def _back_up(path: Path, backup: Path) -> None:
-    """Copy ``path`` to ``backup`` in one step, so that a failed copy never passes for the newest backup."""
-    with replacing(backup) as tmp_path:
+def _back_up(path: Path) -> None:
+    """Make ``path`` the newest backup; the older ones move only once the copy is there, so a failed one costs no backup."""
+    backups = backup_paths(path)
+    with replacing(backups[0]) as tmp_path:
         safe_file_operation(shutil.copy2, path, tmp_path)
+        for newer, older in reversed(list(zip(backups, backups[1:]))):
+            if backups[0].exists() and newer.exists():
+                if older.exists():
+                    safe_file_operation(older.unlink)
+                safe_file_operation(newer.rename, older)
 
 
 class LocalResource:
@@ -152,12 +158,10 @@ class LocalResource:
             raise RuntimeError(f"Cannot save {self}; Path value not provided.")
 
         path = self._stored_path()
-        backups = backup_paths(path)
-        bak0 = backups[0]
 
-        if path.exists() and not bak0.exists():
+        if path.exists() and not backup_paths(path)[0].exists():
             try:
-                _back_up(path, bak0)
+                _back_up(path)
             except OSError:
                 logger.error(f"Could not back up {path} before saving.", exc_info=True)
 
@@ -172,15 +176,7 @@ class LocalResource:
             logger.error(f"Could not replace {path}; it was not saved.", exc_info=True)
 
         self.load(self.path)  # Validate before making backup
-
-        # Rotate backup files
-        for newer, older in reversed(list(zip(backups, backups[1:]))):
-            if newer.exists():
-                if older.exists():
-                    safe_file_operation(older.unlink)
-                safe_file_operation(newer.rename, older)
-
-        _back_up(path, bak0)
+        _back_up(path)
 
     def store_confirmed(self) -> None:
         """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do; a failed backup is only logged."""

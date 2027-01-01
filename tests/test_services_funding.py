@@ -771,10 +771,29 @@ class TestFunding(OnFork):
         chains = (chain1,)
         c1_cfg = service_template["configurations"][chain1.value]
         c1_staking_bond = 50000000000000000000
+
+        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
+        client = launch_client(app)
+        response = client.post(
+            url="/api/account/login",
+            json={"password": password},
+        )
+        assert response.status_code == HTTPStatus.OK
+
+        # -----------------
+        # Create Master EOA
+        # -----------------
+        response = client.post(
+            url="/api/wallet",
+            json={"ledger_type": chain1.ledger_type.value},
+        )
+        assert response.status_code == HTTPStatus.OK
+        master_eoa = response.json()["wallet"]["address"]
+
         expected_json: t.Dict[str, t.Any] = {
             "balances": {
                 chain1.value: {
-                    "master_eoa": {
+                    master_eoa: {
                         ZERO_ADDRESS: "0",
                         OLAS[chain1]: "0",
                     },
@@ -791,7 +810,7 @@ class TestFunding(OnFork):
             },
             "total_requirements": {
                 chain1.value: {
-                    "master_eoa": {
+                    master_eoa: {
                         ZERO_ADDRESS: str(
                             DEFAULT_EOA_TOPUPS_WITHOUT_SAFE[chain1][ZERO_ADDRESS]
                         ),
@@ -810,7 +829,7 @@ class TestFunding(OnFork):
             },
             "refill_requirements": {
                 chain1.value: {
-                    "master_eoa": {
+                    master_eoa: {
                         ZERO_ADDRESS: str(
                             DEFAULT_EOA_TOPUPS_WITHOUT_SAFE[chain1][ZERO_ADDRESS]
                         ),
@@ -841,31 +860,6 @@ class TestFunding(OnFork):
             "agent_funding_requests_cooldown": False,
             "agent_funding_in_progress": False,
         }
-
-        app = create_app(home=operate._path, launch=TEST_LAUNCH_CONFIG)
-        client = launch_client(app)
-        response = client.post(
-            url="/api/account/login",
-            json={"password": password},
-        )
-        assert response.status_code == HTTPStatus.OK
-
-        # -----------------
-        # Create Master EOA
-        # -----------------
-        response = client.post(
-            url="/api/wallet",
-            json={"ledger_type": chain1.ledger_type.value},
-        )
-        assert response.status_code == HTTPStatus.OK
-        master_eoa = response.json()["wallet"]["address"]
-
-        # Changes: Master EOA placeholder with real address
-        for k in ("balances", "refill_requirements", "total_requirements"):
-            for chain in chains:
-                expected_json[k][chain.value][master_eoa] = expected_json[k][
-                    chain.value
-                ].pop("master_eoa")
 
         # ---------------------------------------------
         # Create service locally - Funding requirements

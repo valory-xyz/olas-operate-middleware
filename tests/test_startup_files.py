@@ -19,6 +19,7 @@
 
 """Tests for the start's check of the stored files, the upgrade copy and the reported start failures."""
 
+import asyncio
 import errno
 import json
 import os
@@ -26,11 +27,13 @@ import shutil
 import stat
 import typing as t
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from eth_account import Account
 
@@ -49,7 +52,7 @@ from operate.startup_files import (
 from operate.utils import is_disk_full
 from operate.wallet.master import EthereumMasterWallet
 
-from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+from tests.constants import LAUNCH_HEADERS, TEST_LAUNCH_CONFIG, launch_client
 from tests.stored_files import (
     DEPLOYMENT,
     DEPLOYMENT_FILE,
@@ -63,6 +66,9 @@ from tests.stored_files import (
 )
 
 PASSWORD = "correct-password"  # nosec B105
+
+UNENCRYPTED_KEY = "0x" + "1" * 64
+KEY_ADDRESS = Account.from_key(UNENCRYPTED_KEY).address
 
 USER = {"password_hash": "some-hash"}  # nosec B105
 WALLET: t.Dict[str, t.Any] = {
@@ -323,10 +329,15 @@ class TestRestore:
         """A file without one of its fields is damaged, and the log says why."""
         write_file(home, file, {k: v for k, v in GOOD[file].items() if k != field})
         backup = write_file(home, f"{file}.0.bak", GOOD[file])
+        saved_at = datetime(2026, 12, 31, 19, 44, 5, tzinfo=timezone.utc)
+        os.utime(backup, (saved_at.timestamp(),) * 2)
         _check(home)
         assert (home / file).read_bytes() == backup.read_bytes()
         assert f"{home / file} is damaged: " in caplog.text
-        assert f"Restored the damaged {home / file} from {backup.name}" in caplog.text
+        assert (
+            f"Restored the damaged {home / file} from {backup.name}, "
+            "saved at 2026-12-31T19:44:05+00:00; any later changes are lost."
+        ) in caplog.text
 
     @pytest.mark.parametrize(
         ("content", "reason"),
@@ -851,22 +862,61 @@ class TestAccountStatus:
         assert "Could not list all of" in caplog.text
 
     @pytest.mark.parametrize(
-        ("file", "reason"),
+        ("file", "content", "reason"),
         [
-            ("user.json", "Account already exists"),
-            ("keys/0x1", "The account file is missing"),
+            ("user.json", USER, "Account already exists"),
+            (
+                f"keys/{KEY_ADDRESS}",
+                {
+                    "ledger": "ethereum",
+                    "address": KEY_ADDRESS,
+                    "private_key": UNENCRYPTED_KEY,
+                },
+                "The account file is missing",
+            ),
         ],
     )
     def test_no_account_is_created_next_to_account_data(
-        self, empty_home: Path, file: str, reason: str
+        self, empty_home: Path, file: str, content: t.Dict[str, str], reason: str
     ) -> None:
-        """Whoever asks for it, and nothing is written."""
+        """Whoever asks for it: nothing is written, and no key is encrypted with the refused password."""
         app = OperateApp(home=empty_home)
-        write_file(empty_home, file, USER)
+        write_file(empty_home, file, content)
         before = _snapshot(empty_home)
         with pytest.raises(FileExistsError, match=reason):
             app.create_user_account(password=PASSWORD)
+        assert app.password is None
         assert _snapshot(empty_home) == before
+
+    async def test_overlapping_requests_create_one_account(
+        self, empty_home: Path
+    ) -> None:
+        """The second request is refused, even when both started before there was an account."""
+        both_started = asyncio.Event()
+        started = []
+
+        async def _body() -> t.AsyncIterator[bytes]:
+            started.append(True)
+            if len(started) == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=10)
+            yield json.dumps({"password": PASSWORD}).encode()
+
+        app = create_app(home=empty_home, launch=TEST_LAUNCH_CONFIG)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://localhost",
+            headers=LAUNCH_HEADERS,
+        ) as client:
+            answers = await asyncio.gather(
+                *(client.post("/api/account", content=_body()) for _ in range(2))
+            )
+        assert sorted(
+            (answer.status_code, answer.json()["error"]) for answer in answers
+        ) == [
+            (HTTPStatus.OK, None),
+            (HTTPStatus.CONFLICT, "Account already exists."),
+        ]
 
     def test_none(self, empty_home: Path) -> None:
         """Empty folders, preferences and the system's own files are no account data."""

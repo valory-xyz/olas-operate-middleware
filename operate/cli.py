@@ -1044,13 +1044,15 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _setup_account(request: Request) -> t.Dict:
         """Setup account."""
+        password = (await request.json()).get("password")
+
+        # After the last await, so that no other request can create the account in between.
         refusal = operate.account_refusal
         if refusal is not None:
             return JSONResponse(
                 content={"error": refusal}, status_code=HTTPStatus.CONFLICT
             )
 
-        password = (await request.json()).get("password")
         if not password or len(password) < MIN_PASSWORD_LENGTH:
             return JSONResponse(
                 content={
