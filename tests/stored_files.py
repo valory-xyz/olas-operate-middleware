@@ -22,7 +22,9 @@
 import errno
 import json
 import typing as t
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -74,6 +76,27 @@ def write_agent(home: Path, service_id: str = SERVICE_ID, **config: t.Any) -> Pa
 def full_disk(*_: t.Any, **__: t.Any) -> None:
     """Fail as a write does when the disk is full."""
     raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@contextmanager
+def locked_once(owner: t.Any, operation: str) -> t.Iterator[t.List[t.Any]]:
+    """Refuse the first ``operation`` of ``owner``, as Windows does while a file is in use; gives the tries."""
+    original = getattr(owner, operation)
+    tries: t.List[t.Any] = []
+
+    def _try(*args: t.Any, **kwargs: t.Any) -> t.Any:
+        tries.append(args)
+        if len(tries) == 1:
+            raise PermissionError("in use")
+        return original(*args, **kwargs)
+
+    with (
+        patch("operate.utils.platform.system", return_value="Windows"),
+        patch("operate.utils.time.sleep"),
+        patch.object(owner, operation, _try),
+    ):
+        yield tries
+    assert len(tries) > 1
 
 
 def forbid_reads(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:

@@ -50,6 +50,8 @@ from operate.utils import (
     unrecoverable_delete,
 )
 
+from tests.stored_files import locked_once
+
 
 class TestUtils:
     """TestUtils"""
@@ -240,28 +242,18 @@ class TestReplaceFile:
         assert not path.is_symlink()
         assert target.read_text() == "old"
 
-    @pytest.mark.parametrize("operation", ["os.replace", "Path.unlink"])
+    @pytest.mark.parametrize(
+        ("owner", "operation"), [(os, "replace"), (Path, "unlink")]
+    )
     def test_short_windows_lock_does_not_lose_the_write(
-        self, tmp_path: Path, operation: str
+        self, tmp_path: Path, owner: t.Any, operation: str
     ) -> None:
         """The replace, and the removal of a stale temporary file, are tried again."""
         path = tmp_path / "file"
         for file in (path, tmp_path / ".file.tmp"):
             file.write_text("old")
-        original: t.Callable = os.replace if operation == "os.replace" else Path.unlink
-        tries: t.List[t.Any] = []
 
-        def _locked_once(*args: t.Any, **kwargs: t.Any) -> t.Any:
-            tries.append(args)
-            if len(tries) == 1:
-                raise PermissionError("in use")
-            return original(*args, **kwargs)
-
-        with (
-            patch("operate.utils.platform.system", return_value="Windows"),
-            patch("operate.utils.time.sleep"),
-            patch(f"operate.utils.{operation}", _locked_once),
-        ):
+        with locked_once(owner, operation) as tries:
             replace_file_text(path, "new")
 
         assert len(tries) == 2

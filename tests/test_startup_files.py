@@ -38,7 +38,7 @@ import pytest
 from eth_account import Account
 
 from operate.cli import OperateApp, _daemon, create_app
-from operate.constants import OPERATE, VERSION_FILE
+from operate.constants import KILL_FILE, OPERATE, VERSION_FILE, ZERO_ADDRESS
 from operate.migration import DEFAULT_TRADER_ENV_VARS
 from operate.operate_types import DeploymentStatus, LedgerType
 from operate.services.service import Service
@@ -61,6 +61,7 @@ from tests.stored_files import (
     SERVICE_ID,
     forbid_reads,
     full_disk,
+    locked_once,
     write_agent,
     write_file,
 )
@@ -80,7 +81,7 @@ WALLET: t.Dict[str, t.Any] = {
     "canonical_backup_owner": None,
 }
 STORE = {"version": 1, "data": {"autoRun": {"enabled": True}}}
-SETTINGS = {"version": 1, "eoa_topups": {"gnosis": {"0x" + "0" * 40: "123"}}}
+SETTINGS = {"version": 1, "eoa_topups": {"gnosis": {ZERO_ADDRESS: "123"}}}
 
 WALLET_FILE = "wallets/ethereum.json"
 GOOD: t.Dict[str, t.Dict[str, t.Any]] = {
@@ -91,6 +92,8 @@ GOOD: t.Dict[str, t.Dict[str, t.Any]] = {
     SERVICE_FILE: SERVICE,
     DEPLOYMENT_FILE: DEPLOYMENT,
 }
+PREFERENCE_FILES = ["pearl_store.json", "settings.json"]
+SHARED_FILES = ["user.json", WALLET_FILE, *PREFERENCE_FILES]
 DAMAGED = [
     "",
     "{",
@@ -121,40 +124,6 @@ def _failure(home: Path) -> StartFailure:
     return raised.value
 
 
-@contextmanager
-def _locked_once(operation: str) -> t.Iterator[None]:
-    """Refuse the first ``Path`` ``operation``, as Windows does while a file is in use."""
-    original = getattr(Path, operation)
-    tries = []
-
-    def _try(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
-        tries.append(self)
-        if len(tries) == 1:
-            raise PermissionError("in use")
-        return original(self, *args, **kwargs)
-
-    with (
-        patch("operate.utils.platform.system", return_value="Windows"),
-        patch("operate.utils.time.sleep"),
-        patch.object(Path, operation, _try),
-    ):
-        yield
-    assert len(tries) > 1
-
-
-@pytest.fixture
-def home(tmp_path: Path) -> Path:
-    """An operate home with one good file of each kind, already started by this version."""
-    path = tmp_path / OPERATE
-    for folder in ("services", "keys", "wallets"):
-        (path / folder).mkdir(parents=True)
-    for file, content in GOOD.items():
-        write_file(path, file, content)
-    write_agent(path)
-    write_file(path, VERSION_FILE, "0.0.0")
-    return path
-
-
 @pytest.fixture
 def empty_home(tmp_path: Path) -> Path:
     """An operate home with its folders and no file."""
@@ -162,6 +131,16 @@ def empty_home(tmp_path: Path) -> Path:
     for folder in ("services", "keys", "wallets"):
         (path / folder).mkdir(parents=True)
     return path
+
+
+@pytest.fixture
+def home(empty_home: Path) -> Path:
+    """An operate home with one good file of each kind, already started by this version."""
+    for file, content in GOOD.items():
+        write_file(empty_home, file, content)
+    write_agent(empty_home)
+    write_file(empty_home, VERSION_FILE, "0.0.0")
+    return empty_home
 
 
 class TestRestore:
@@ -192,7 +171,7 @@ class TestRestore:
         assert (home / file).read_bytes() == backup.read_bytes()
 
     @pytest.mark.parametrize("position", range(5))
-    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    @pytest.mark.parametrize("file", PREFERENCE_FILES)
     def test_preferences_use_any_backup(
         self, home: Path, file: str, position: int
     ) -> None:
@@ -260,7 +239,7 @@ class TestRestore:
         [
             "",
             {**SETTINGS, "eoa_topups": []},
-            {**SETTINGS, "eoa_topups": {"gnosis": {"0x" + "0" * 40: float("inf")}}},
+            {**SETTINGS, "eoa_topups": {"gnosis": {ZERO_ADDRESS: float("inf")}}},
             {**SETTINGS, "version": 0},
         ],
     )
@@ -281,9 +260,7 @@ class TestRestore:
             assert _failure(home).file == Path("settings.json")
 
     @pytest.mark.parametrize("is_missing", [True, False])
-    @pytest.mark.parametrize(
-        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
-    )
+    @pytest.mark.parametrize("file", SHARED_FILES)
     def test_failed_restore_stops(
         self, home: Path, file: str, is_missing: bool
     ) -> None:
@@ -371,7 +348,7 @@ class TestRestore:
     ) -> None:
         """The removal is tried again."""
         write_file(home, "settings.json", "")
-        with _locked_once("unlink"):
+        with locked_once(Path, "unlink"):
             _check(home)
         assert not (home / "settings.json").exists()
 
@@ -459,9 +436,7 @@ class TestForbiddenAndNewer:
         )
         assert _snapshot(home) == before
 
-    @pytest.mark.parametrize(
-        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
-    )
+    @pytest.mark.parametrize("file", SHARED_FILES)
     def test_forbidden_file_is_never_replaced(
         self,
         home: Path,
@@ -475,9 +450,7 @@ class TestForbiddenAndNewer:
         assert "Permission denied" in caplog.text
 
     @pytest.mark.parametrize("is_missing", [True, False])
-    @pytest.mark.parametrize(
-        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
-    )
+    @pytest.mark.parametrize("file", SHARED_FILES)
     def test_forbidden_backup_stops(
         self, home: Path, file: str, is_missing: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -489,7 +462,7 @@ class TestForbiddenAndNewer:
         write_file(home, f"{file}.1.bak", GOOD[file])
         self._assert_stops_unchanged(home, file, f"{file}.0.bak", monkeypatch)
 
-    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    @pytest.mark.parametrize("file", PREFERENCE_FILES)
     def test_forbidden_older_backup_stops(
         self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -500,7 +473,7 @@ class TestForbiddenAndNewer:
         write_file(home, f"{file}.2.bak", GOOD[file])
         self._assert_stops_unchanged(home, file, f"{file}.1.bak", monkeypatch)
 
-    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    @pytest.mark.parametrize("file", PREFERENCE_FILES)
     def test_newer_shared_file_stops(
         self, home: Path, file: str, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -561,7 +534,7 @@ class TestMissingWallet:
     def test_short_windows_lock_does_not_stop_the_move(self, unfinished: Path) -> None:
         """The rename is tried again."""
         write_file(unfinished, "wallets/ethereum.txt", "key")
-        with _locked_once("rename"):
+        with locked_once(Path, "rename"):
             _check(unfinished)
         (aside,) = (unfinished / "wallets").iterdir()
         assert (aside / "ethereum.txt").read_text() == "key"
@@ -1106,7 +1079,7 @@ class TestUpgradeCopy:
 
     def test_short_windows_lock_does_not_lose_the_copy(self, home: Path) -> None:
         """The rename is tried again."""
-        with _locked_once("rename"):
+        with locked_once(Path, "rename"):
             make_upgrade_copy(home, home.parent / "copy")
         assert self._copies(home) == ["copy"]
 
@@ -1246,7 +1219,7 @@ class TestUpgradeWrites:
 
     def test_kill_file_refused_for_another_reason(self, home: Path) -> None:
         """Only a full disk is tolerated."""
-        (home / "operate.kill").mkdir()
+        (home / KILL_FILE).mkdir()
         with pytest.raises((IsADirectoryError, PermissionError)):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
 

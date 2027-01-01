@@ -36,6 +36,7 @@ from operate.migration import DEFAULT_TRADER_ENV_VARS, MigrationManager
 from operate.operate_types import Chain, LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
 
+from tests.stored_files import full_disk
 from tests.test_service_package_download import OTHER_CID, _serve_fixture
 
 RETIRED_GNOSIS_RPC = "https://rpc-gate.autonolas.tech/gnosis-rpc/"
@@ -741,10 +742,7 @@ class TestMigrateKeys:
         before = key_file.read_bytes()
 
         with (
-            patch(
-                "operate.utils.write_private_file",
-                side_effect=OSError(errno.ENOSPC, "No space left on device"),
-            ),
+            patch("operate.utils.write_private_file", full_disk),
             pytest.raises(OSError, match="No space left"),
         ):
             MigrationManager(home=tmp_path, logger=MagicMock()).migrate_keys(km)
