@@ -757,8 +757,10 @@ class TestGetMechConfigs:
             for record in caplog.records
             if "No known mech" in record.getMessage()
         ]
-        assert "activity checker 0xchecker on gnosis" in warning
-        assert warning.endswith(f"using the default one: {reason}")
+        assert warning == (
+            "No known mech for the activity checker 0xchecker on gnosis, "
+            f"using the default one: {reason}"
+        )
 
         assert not result.use_mech_marketplace
         assert result.mech_marketplace_address == ZERO_ADDRESS
