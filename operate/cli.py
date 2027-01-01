@@ -1585,8 +1585,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Get all services."""
 
         def _fn() -> JSONResponse:
-            services = operate.service_manager().get_usable_services()
-            return JSONResponse(content=[service.json for service in services])
+            return JSONResponse(
+                content=[
+                    service.json
+                    for service in operate.service_manager().get_usable_services()
+                ]
+            )
 
         return await run_in_executor(_fn)
 

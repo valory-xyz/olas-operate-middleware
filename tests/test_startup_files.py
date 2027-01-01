@@ -686,7 +686,7 @@ class TestAgents:
                 "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
                 "chain_data": {
                     "instances": [],
-                    "token": 1,
+                    "token": 1,  # nosec B105
                     "multisig": "0x" + "3" * 40,
                     "user_params": {
                         "staking_program_id": "no_staking",
