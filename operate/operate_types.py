@@ -35,7 +35,7 @@ from aea_ledger_ethereum import cast
 from autonomy.chain.config import ChainType
 from autonomy.chain.config import LedgerType as LedgerTypeOA
 from cryptography.fernet import Fernet
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 from web3 import Web3
 
 from operate.constants import (
@@ -44,7 +44,6 @@ from operate.constants import (
     NO_STAKING_PROGRAM_ID,
     PASSWORD_HASHER,
     PEARL_STORE_JSON,
-    ZERO_ADDRESS,
 )
 from operate.resource import LocalResource
 from operate.serialization import BigInt, serialize
@@ -702,21 +701,6 @@ class EncryptedData(LocalResource):
 # ---------------------------------------------------------------------------
 
 
-def _validate_evm_destination_address(v: str) -> str:
-    """Validate an EVM address, rejecting the zero address."""
-    if not Web3.is_address(v):
-        raise ValueError("Invalid EVM address")
-    if Web3.to_checksum_address(v) == Web3.to_checksum_address(ZERO_ADDRESS):
-        raise ValueError("Destination address must not be the zero address")
-    return v
-
-
-#: Annotated type for a validated, non-zero EVM destination address.
-EVMDestinationAddress = Annotated[
-    str, AfterValidator(_validate_evm_destination_address)
-]
-
-
 class GasWarningEntry(BaseModel):
     """Gas warning entry for a single chain."""
 
@@ -754,6 +738,7 @@ class FundRecoveryScanResponse(BaseModel):
     balances: ChainAmounts
     services: t.List[RecoveredServiceInfo]
     gas_warning: t.Dict[str, GasWarningEntry]
+    master_safes: t.Dict[str, t.List[str]]
 
     @field_serializer("balances")
     def serialize_balances(self, balances: ChainAmounts) -> dict:
@@ -765,7 +750,7 @@ class FundRecoveryExecuteRequest(BaseModel):
     """Request body for POST /api/fund_recovery/execute."""
 
     mnemonic: str
-    destination_address: EVMDestinationAddress
+    destination_address: str
 
 
 class FundRecoveryExecuteResponse(BaseModel):

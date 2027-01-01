@@ -83,6 +83,7 @@ from operate.exceptions import (
     BackupOwnerError,
     BackupOwnerInvalidError,
     EnvVariableNotAllowedError,
+    InvalidDestinationError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
     SafeTransactionWouldRevertError,
@@ -2935,6 +2936,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             manager = FundRecoveryManager()
             result = await run_in_executor(manager.execute, mnemonic, destination)
             return JSONResponse(content=result.model_dump(), status_code=HTTPStatus.OK)
+        except InvalidDestinationError as e:
+            return JSONResponse(
+                content={"error": str(e), "error_code": e.error_code},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
         except Exception as e:  # pylint: disable=broad-except
             # Log only the exception message — never the traceback, which may
             # capture local variables (including the mnemonic) in some

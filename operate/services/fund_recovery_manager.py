@@ -38,6 +38,7 @@ from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
 from autonomy.chain.service import get_service_info
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     KEYS_DIR,
@@ -47,6 +48,7 @@ from operate.constants import (
     WALLETS_DIR,
     ZERO_ADDRESS,
 )
+from operate.exceptions import InvalidDestinationError
 from operate.keys import KeysManager
 from operate.ledger import get_default_ledger_api, get_default_rpc
 from operate.ledger.profiles import (
@@ -77,6 +79,7 @@ from operate.utils.gnosis import (
     get_asset_balance,
     get_owners,
 )
+from operate.validators import check_destination
 from operate.wallet.master import EthereumMasterWallet, MasterWalletManager
 
 logger = setup_logger(name="operate.fund_recovery_manager")
@@ -351,6 +354,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     service_registry_address: str,
     eoa_address: str,
     subgraph_url: t.Optional[str],
+    strict: bool = False,
 ) -> t.Dict[str, t.List[int]]:
     """Discover MasterSafe addresses for *eoa_address* and the service IDs under each.
 
@@ -362,6 +366,10 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     ``StakingManager.service_info`` (staked branch).
 
     Only safes where *eoa_address* is a confirmed owner are returned.
+
+    A service whose MasterSafe can't be read is skipped, or raises with *strict*.
+    An owner that isn't a Safe (the calls revert or return nothing) is always
+    skipped: a retry would not change it.
     """
     safe_services: t.Dict[str, t.List[int]] = {}
 
@@ -435,6 +443,10 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
                     )
                     continue
             except Exception as exc:  # pylint: disable=broad-except
+                if strict and not isinstance(
+                    exc, (BadFunctionCallOutput, ContractLogicError)
+                ):
+                    raise
                 logger.warning(
                     "Failed to verify ownership of safe %s for service %s: %s; skipping.",
                     master_safe_cs,
@@ -446,6 +458,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             safe_services.setdefault(master_safe_cs, []).append(svc_id)
 
         except Exception as exc:  # pylint: disable=broad-except
+            if strict:
+                raise
             logger.warning(
                 "Failed to resolve MasterSafe for service %s: %s",
                 svc_id,
@@ -538,17 +552,23 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
         balances: ChainAmounts = ChainAmounts()
         services: t.List[RecoveredServiceInfo] = []
         gas_warning: t.Dict[str, GasWarningEntry] = {}
+        master_safes: t.Dict[str, t.List[str]] = {}
 
         def _scan_chain(
             chain: t.Any,
         ) -> t.Tuple[
-            str, t.Dict[str, t.Any], t.List[RecoveredServiceInfo], GasWarningEntry
+            str,
+            t.Dict[str, t.Any],
+            t.List[RecoveredServiceInfo],
+            GasWarningEntry,
+            t.List[str],
         ]:
             chain_id = chain.id
             chain_id_str = str(chain_id)
             chain_balances: t.Dict[str, t.Any] = {}
             chain_services: t.List[RecoveredServiceInfo] = []
             chain_gas_warning: GasWarningEntry = GasWarningEntry(insufficient=True)
+            chain_safes: t.List[str] = []
 
             try:
                 ledger_api = get_default_ledger_api(chain)
@@ -594,6 +614,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                         "Service registry address not found for chain %s", chain.value
                     )
                     safe_services = {}
+                chain_safes = list(safe_services)
                 for safe_addr in safe_services:
                     safe_native = get_asset_balance(
                         ledger_api=ledger_api,
@@ -774,25 +795,54 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
             except Exception as exc:  # pylint: disable=broad-except
                 logger.warning(f"Scan failed for chain {chain_id}: {exc}")
 
-            return chain_id_str, chain_balances, chain_services, chain_gas_warning
+            return (
+                chain_id_str,
+                chain_balances,
+                chain_services,
+                chain_gas_warning,
+                chain_safes,
+            )
 
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=len(RECOVERY_CHAINS)
         ) as executor:
             futures = [executor.submit(_scan_chain, chain) for chain in RECOVERY_CHAINS]
             for future in concurrent.futures.as_completed(futures):
-                chain_id_str, chain_balances, chain_services, chain_gas_warning = (
-                    future.result()
-                )
+                (
+                    chain_id_str,
+                    chain_balances,
+                    chain_services,
+                    chain_gas_warning,
+                    chain_safes,
+                ) = future.result()
                 balances[chain_id_str] = chain_balances
                 services.extend(chain_services)
                 gas_warning[chain_id_str] = chain_gas_warning
+                master_safes[chain_id_str] = chain_safes
 
         return FundRecoveryScanResponse(
             master_eoa_address=eoa_address,
             balances=balances,
             services=services,
             gas_warning=gas_warning,
+            master_safes=master_safes,
+        )
+
+    @staticmethod
+    def _master_safes_to_recover(
+        chain: Chain, ledger_api: t.Any, eoa_address: str
+    ) -> t.Dict[str, t.List[int]]:
+        """The Pearl Safes on a chain and their services; raises if one can't be read."""
+        service_registry = CONTRACTS.get(chain, {}).get("service_registry")
+        if not service_registry:
+            return {}
+        return _get_master_safes_from_contracts(
+            chain=chain,
+            ledger_api=ledger_api,
+            service_registry_address=service_registry,
+            eoa_address=eoa_address,
+            subgraph_url=SUBGRAPH_URLS.get(chain),
+            strict=True,
         )
 
     def execute(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-nested-blocks
@@ -823,14 +873,20 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
         FundRecoveryExecuteResponse
             HTTP 200 always; ``partial_failure=True`` signals that not all steps
             succeeded so the frontend can offer a retry CTA.
+
+        Raises
+        ------
+        InvalidDestinationError
+            Before anything is sent, if the destination is not a usable address
+            or is one of the user's Pearl Safes on any chain. Nothing is sent on
+            a chain whose Pearl Safes can't be read.
         """
+        check_destination(destination_address, pearl_safes=())
         eoa_address = _mnemonic_to_address(mnemonic)
         errors: t.List[str] = []
         total_funds_moved: ChainAmounts = ChainAmounts()
 
         try:
-            destination_checksum = Web3.to_checksum_address(destination_address)
-
             # Generate a random password for the temporary account.
             # This password is only used within the temporary directory and is
             # discarded when the context manager exits.
@@ -866,32 +922,36 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                     LedgerType.ETHEREUM, mnemonic
                 )
 
+                safes_by_chain: t.Dict[Chain, t.Dict[str, t.List[int]]] = {}
                 for chain in RECOVERY_CHAINS:
+                    try:
+                        safes_by_chain[chain] = self._master_safes_to_recover(
+                            chain, wallet.ledger_api(chain=chain), eoa_address
+                        )
+                    except Exception as exc:  # pylint: disable=broad-except
+                        logger.warning(
+                            "chain=%s Pearl Safes can't be read: %s", chain.id, exc
+                        )
+                        errors.append(
+                            f"chain={chain.id}: the Pearl Safes can't be read, so "
+                            f"nothing was sent: {type(exc).__name__}"
+                        )
+                destination_checksum = check_destination(
+                    destination_address,
+                    pearl_safes=[
+                        safe for safes in safes_by_chain.values() for safe in safes
+                    ],
+                )
+
+                for chain, safe_services in safes_by_chain.items():
                     chain_id = chain.id
                     chain_id_str = str(chain_id)
                     chain_funds_moved: t.Dict[str, t.Dict[str, BigInt]] = {}
 
                     try:
                         ledger_api = wallet.ledger_api(chain=chain)
-                        contract_addresses = CONTRACTS.get(chain, {})  # type: ignore[assignment]
-                        service_registry_addr = (
-                            contract_addresses.get("service_registry", "")
-                            if contract_addresses
-                            else ""
-                        )
                         chain_str = chain.value
                         rpc = get_default_rpc(chain)
-                        safe_services = (
-                            _get_master_safes_from_contracts(
-                                chain=chain,
-                                ledger_api=ledger_api,
-                                service_registry_address=service_registry_addr,
-                                eoa_address=eoa_address,
-                                subgraph_url=SUBGRAPH_URLS.get(chain),
-                            )
-                            if service_registry_addr
-                            else {}
-                        )
 
                         # Iterate per-safe: inject the safe into the wallet once, run
                         # all service recovery steps under it, then drain it before
@@ -1102,6 +1162,8 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                     if chain_funds_moved:
                         total_funds_moved[chain_id_str] = chain_funds_moved
 
+        except InvalidDestinationError:
+            raise
         except Exception as exc:  # pylint: disable=broad-except
             errors.append(f"fatal: {type(exc).__name__}: {exc}")
 

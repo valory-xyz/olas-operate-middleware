@@ -65,6 +65,12 @@ class TransactionReverted(ChainInteractionError):
         return self.args[0]
 
 
+class InvalidDestinationError(ValueError):
+    """A destination that funds must not be sent to."""
+
+    error_code: t.ClassVar[str] = "INVALID_DESTINATION"
+
+
 class ServicePackageDownloadError(Exception):
     """The service package, or the agent release that vouches for it, could not be fetched, verified or read."""
 
