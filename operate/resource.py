@@ -167,18 +167,20 @@ class LocalResource:
             except OSError:
                 logger.error(f"Could not back up {path} before saving.", exc_info=True)
 
-        is_written = False
+        is_written = is_replaced = False
         try:
             with replacing(path) as tmp_path:
                 tmp_path.write_text(self._stored_text(), encoding="utf-8")
                 is_written = True
+            is_replaced = True
         except (PermissionError, FileNotFoundError):
             if not is_written:
                 raise
             logger.error(f"Could not replace {path}; it was not saved.", exc_info=True)
 
         self.load(self.path)  # Validate before making backup
-        _back_up(path)
+        if is_replaced:
+            _back_up(path)
 
     def store_confirmed(self) -> None:
         """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do; a failed backup is only logged."""

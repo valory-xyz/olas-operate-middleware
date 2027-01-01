@@ -267,12 +267,28 @@ def _save(key: Key, private_key: str) -> t.List[t.Optional[str]]:
     ]
 
 
-def test_failed_backup_copies_cost_no_backup(tmp_path: Path) -> None:
-    """However many copies fail, the good backups stay, and the next copy that works is the newest."""
+def _key_with_all_backups(tmp_path: Path) -> Key:
+    """A key saved with "0x0" to "0x4", so that no backup is missing."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0x0")
     key.path = tmp_path / "key.json"
     for number in range(N_BACKUPS):
         _save(key, f"0x{number}")
+    return key
+
+
+def test_refused_saves_cost_no_backup(tmp_path: Path) -> None:
+    """A save that did not replace the file makes no backup of the old content."""
+    key = _key_with_all_backups(tmp_path)
+    with patch("operate.utils.os.replace", _refuse_replace_of(tmp_path / "key.json")):
+        for private_key in ("0x5", "0x6"):
+            key.private_key = private_key
+            key.store()
+    assert _save(key, "0x7") == ["0x7", "0x4", "0x3", "0x2", "0x1"]
+
+
+def test_failed_backup_copies_cost_no_backup(tmp_path: Path) -> None:
+    """However many copies fail, the good backups stay, and the next copy that works is the newest."""
+    key = _key_with_all_backups(tmp_path)
     with patch("operate.resource.shutil.copy2", full_disk):
         for private_key in ("0x5", "0x6"):
             assert _save(key, private_key) == ["0x4", "0x3", "0x2", "0x1", "0x0"]
@@ -281,11 +297,8 @@ def test_failed_backup_copies_cost_no_backup(tmp_path: Path) -> None:
 
 def test_refused_backup_replace_costs_one_backup(tmp_path: Path) -> None:
     """However often it is refused, only the oldest backup is lost, and the next save fills the gap."""
-    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0x0")
-    key.path = tmp_path / "key.json"
-    newest = backup_paths(key.path)[0]
-    for number in range(N_BACKUPS):
-        _save(key, f"0x{number}")
+    key = _key_with_all_backups(tmp_path)
+    newest = tmp_path / "key.json.0.bak"
     with patch("operate.utils.os.replace", _refuse_replace_of(newest)):
         for private_key in ("0x5", "0x6"):
             assert _save(key, private_key) == [None, "0x4", "0x3", "0x2", "0x1"]
@@ -294,18 +307,17 @@ def test_refused_backup_replace_costs_one_backup(tmp_path: Path) -> None:
 
 def test_refused_backup_move_costs_one_backup(tmp_path: Path) -> None:
     """However often the newest backup cannot be moved, only the oldest is lost, and the next save fills the gap."""
-    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0x0")
-    key.path = tmp_path / "key.json"
-    newest = backup_paths(key.path)[0]
+    key = _key_with_all_backups(tmp_path)
+    newest = tmp_path / "key.json.0.bak"
     rename = Path.rename
 
     def _rename(self: Path, target: Path) -> Path:
         if self == newest:
             raise PermissionError("in use")
+        if target.exists():  # Windows never overwrites here.
+            raise FileExistsError(target)
         return rename(self, target)
 
-    for number in range(N_BACKUPS):
-        _save(key, f"0x{number}")
     with patch.object(Path, "rename", _rename):
         for private_key in ("0x5", "0x6", "0x7"):
             assert _save(key, private_key) == ["0x4", None, "0x3", "0x2", "0x1"]
