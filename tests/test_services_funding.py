@@ -29,6 +29,7 @@ from unittest.mock import patch
 
 import pytest
 import requests_mock
+from aea_ledger_ethereum import EthereumCrypto
 from deepdiff import DeepDiff
 
 from operate.cli import OperateApp, create_app
@@ -757,8 +758,7 @@ class TestFunding(OnFork):
         operate.create_user_account(password=password)
         operate.password = password
         operate.wallet_manager.setup()
-        keys_manager = operate.keys_manager
-        backup_owner = keys_manager.create()
+        backup_owner = EthereumCrypto().address
 
         # Logout
         operate = OperateApp(
