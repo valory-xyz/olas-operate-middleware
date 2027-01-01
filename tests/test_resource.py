@@ -18,9 +18,12 @@
 # ------------------------------------------------------------------------------
 """Tests for LocalResource and key file integrity."""
 
+import errno
 import json
 import os
 import platform
+import re
+import shutil
 import signal
 import subprocess  # nosec
 import sys
@@ -34,7 +37,7 @@ import pytest
 from operate.constants import ZERO_ADDRESS
 from operate.keys import Key
 from operate.operate_types import LedgerType
-from operate.resource import N_BACKUPS, backup_paths
+from operate.resource import LocalResource, N_BACKUPS, backup_paths
 
 from tests.stored_files import forbid_reads, full_disk
 
@@ -156,21 +159,25 @@ def test_store_confirmed_replaces_the_file_without_raising(tmp_path: Path) -> No
     assert json.loads(path.read_text(encoding="utf-8")) == key.json
 
 
-def _refuse_replace_of(file: Path) -> t.Callable[[Path, Path], None]:
-    """Refuse to replace ``file`` only, as Windows does while it is in use."""
+def _refuse_replace_of(
+    file: Path, error: t.Optional[OSError] = None
+) -> t.Callable[[Path, Path], None]:
+    """Refuse to replace ``file`` only, by default as Windows does while it is in use."""
     original = os.replace
 
     def _replace(source: Path, target: Path) -> None:
         if target == file:
-            raise PermissionError("in use")
+            raise error or PermissionError("in use")
         original(source, target)
 
     return _replace
 
 
-@pytest.mark.parametrize("refused", [True, False])
+@pytest.mark.parametrize(
+    "refused", [PermissionError("in use"), FileNotFoundError("gone"), None]
+)
 def test_store_leaves_no_temporary_file(
-    tmp_path: Path, refused: bool, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, refused: t.Optional[OSError], caplog: pytest.LogCaptureFixture
 ) -> None:
     """A refused replace keeps the old content and is logged; a failed write raises."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
@@ -180,9 +187,10 @@ def test_store_leaves_no_temporary_file(
     key.private_key = "0xnew"
 
     if refused:
-        with patch("operate.utils.os.replace", _refuse_replace_of(key.path)):
+        with patch("operate.utils.os.replace", _refuse_replace_of(key.path, refused)):
             key.store()
         assert f"Could not replace {key.path}; it was not saved." in caplog.text
+        assert str(refused) in caplog.text
     else:
 
         def _refuse(path: Path, *_: object, **__: object) -> None:
@@ -197,6 +205,54 @@ def test_store_leaves_no_temporary_file(
 
     assert key.path.read_bytes() == before
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_store_raises_when_the_disk_is_full_at_the_replace(tmp_path: Path) -> None:
+    """Only a refused or vanished file is skipped."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
+    key.path = tmp_path / "key.json"
+    error = OSError(errno.ENOSPC, "No space left on device")
+    with (
+        patch("operate.utils.os.replace", _refuse_replace_of(key.path, error)),
+        pytest.raises(OSError, match="No space left"),
+    ):
+        key.store()
+
+
+def test_first_store_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """There is no old file to back up yet."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
+    key.path = tmp_path / "key.json"
+    key.store()
+    assert not caplog.records
+
+
+class _FolderResource(LocalResource):
+    """A resource saved in a file of its folder."""
+
+    _file = "data.json"
+    path: Path
+    name: str
+
+    def __init__(self, path: Path, name: str) -> None:
+        super().__init__(path=path)
+        self.name = name
+
+
+def test_store_confirmed_names_the_file_in_the_folder(tmp_path: Path) -> None:
+    """The error says which file was not written, not only its folder."""
+    resource = _FolderResource(path=tmp_path, name="old")
+    resource.store_confirmed()
+    resource.name = "new"
+    file = tmp_path / "data.json"
+    with (
+        patch("operate.utils.os.replace", _refuse_replace_of(file)),
+        pytest.raises(OSError, match=re.escape(f"{file} was not written.")),
+    ):
+        resource.store_confirmed()
+    assert json.loads(file.read_text(encoding="utf-8"))["name"] == "old"
 
 
 def test_store_confirmed_raises_when_the_replace_is_refused(tmp_path: Path) -> None:
@@ -224,6 +280,7 @@ def test_store_confirmed_accepts_a_save_without_its_backup(
         key.store_confirmed()
     assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
     assert f"Saved {key.path}, but not its backup." in caplog.text
+    assert "No space left" in caplog.text
 
 
 def _full_disk_halfway(_: Path, target: Path) -> None:
@@ -286,6 +343,47 @@ def test_refused_saves_cost_no_backup(tmp_path: Path) -> None:
     assert _save(key, "0x7") == ["0x7", "0x4", "0x3", "0x2", "0x1"]
 
 
+def test_file_that_does_not_load_costs_no_backup(tmp_path: Path) -> None:
+    """The saved file is read before it becomes the newest backup."""
+    key = _key_with_all_backups(tmp_path)
+    with (
+        patch.object(Key, "load", side_effect=ValueError("not usable")),
+        pytest.raises(ValueError, match="not usable"),
+    ):
+        key.store()
+    assert [
+        json.loads(path.read_text(encoding="utf-8"))["private_key"]
+        for path in backup_paths(tmp_path / "key.json")
+    ] == ["0x4", "0x3", "0x2", "0x1", "0x0"]
+
+
+def test_short_windows_locks_cost_no_backup(tmp_path: Path) -> None:
+    """The copy, the removal of the oldest backup and each move are tried again."""
+    key = _key_with_all_backups(tmp_path)
+    refused = set()
+
+    def _locked_once(name: str, operation: t.Callable) -> t.Callable:
+        def _try(path: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
+            if (name, path) not in refused and (
+                name == "copy" or path.suffix == ".bak"
+            ):
+                refused.add((name, path))
+                raise PermissionError("in use")
+            return operation(path, *args, **kwargs)
+
+        return _try
+
+    with (
+        patch("operate.utils.platform.system", return_value="Windows"),
+        patch("operate.utils.time.sleep"),
+        patch("operate.resource.shutil.copy2", _locked_once("copy", shutil.copy2)),
+        patch.object(Path, "unlink", _locked_once("unlink", Path.unlink)),
+        patch.object(Path, "rename", _locked_once("rename", Path.rename)),
+    ):
+        assert _save(key, "0x5") == ["0x5", "0x4", "0x3", "0x2", "0x1"]
+    assert sorted(name for name, _ in refused) == ["copy"] + ["rename"] * 4 + ["unlink"]
+
+
 def test_failed_backup_copies_cost_no_backup(tmp_path: Path) -> None:
     """However many copies fail, the good backups stay, and the next copy that works is the newest."""
     key = _key_with_all_backups(tmp_path)
@@ -335,7 +433,12 @@ def test_store_confirmed_saves_when_the_old_file_cannot_be_backed_up(
         key.private_key = "0xnew"
         key.store_confirmed()
     assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
-    assert f"Could not back up {key.path} before saving." in caplog.text
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.message == f"Could not back up {key.path} before saving."
+    ]
+    assert "No space left" in str(record.exc_info)
 
 
 def test_store_confirmed_logs_why_the_file_cannot_be_read_back(
@@ -348,6 +451,7 @@ def test_store_confirmed_logs_why_the_file_cannot_be_read_back(
     with pytest.raises(PermissionError):
         key.store_confirmed()
     assert f"Could not read {key.path} back." in caplog.text
+    assert "Permission denied" in caplog.text
 
 
 @pytest.mark.parametrize("has_old_file", [True, False])
