@@ -1464,13 +1464,12 @@ class EthereumMasterWallet(
             else:  # If there are no transfer_txs, the Safe is sufficiently funded.
                 status = CreateSafeStatus.SAFE_CREATED_TRANSFER_COMPLETED
                 message = MSG_SAFE_CREATED_TRANSFER_COMPLETED
-        elif transfer_txs or transfer_errors:
-            if transfer_errors:
-                status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED
-                message = MSG_SAFE_EXISTS_TRANSFER_FAILED
-            else:
-                status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_COMPLETED
-                message = MSG_SAFE_EXISTS_TRANSFER_COMPLETED
+        elif transfer_errors:
+            status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED
+            message = MSG_SAFE_EXISTS_TRANSFER_FAILED
+        elif transfer_txs:
+            status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_COMPLETED
+            message = MSG_SAFE_EXISTS_TRANSFER_COMPLETED
         else:
             status = CreateSafeStatus.SAFE_EXISTS_ALREADY_FUNDED
             message = MSG_SAFE_EXISTS_AND_FUNDED

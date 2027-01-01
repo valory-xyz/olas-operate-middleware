@@ -220,14 +220,15 @@ arrival counts as a failed quote, so the next provider is tried; one refused
 later fails the step with nothing sent. The reason is in the logs. The input of
 every later quote that the user isn't shown first stays within the request's
 `max_from_amount`. A new quote from `POST /api/bridge/bridge_refill_requirements`
-is shown, so it sets a new limit. The limit works like this:
+is shown, so it may exceed the limit and then raises it. The limit works like this:
 
-- It is the quoted input the user was shown. For a run's swaps, which are quoted
-  again after the source leg, the deposited swap buffer is added.
+- It is the highest quoted input the user was shown. For a run's swaps, which are
+  quoted again after the source leg, the deposited swap buffer is added.
 - A source leg that also sweeps the leftover may take the leftover on top; a
   retry without the sweep goes back to the amount before it.
-- A run saved by an older version may not know the amount shown. Its failed
-  requests aren't quoted again; the run can be cancelled.
+- A run saved by an older version may not know the amount shown for a request.
+  Such a request isn't quoted again, so its step fails or stays failed; the run
+  can then be cancelled.
 
 A Relay bridge is paid at Relay's deposit contract; only `RELAY_SWAP_FIRST_TOKENS`
 may be bridged through a swap contract instead. A Relay swap on one chain pays a

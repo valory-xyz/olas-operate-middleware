@@ -37,7 +37,6 @@ from web3.exceptions import TransactionNotFound
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import (
     ExecutionData,
-    MESSAGE_QUOTE_UNSEEN,
     Provider,
     ProviderRequest,
     ProviderRequestStatus,
@@ -163,7 +162,7 @@ class FakeProvider:
         if self.shown_limit(request) is not None:
             return False
         request.status = ProviderRequestStatus.QUOTE_FAILED
-        t.cast(QuoteData, request.quote_data).message = MESSAGE_QUOTE_UNSEEN
+        t.cast(QuoteData, request.quote_data).message = "Quote failed."
         return True
 
     is_zero = staticmethod(Provider.is_zero)
@@ -3369,12 +3368,9 @@ class TestSweep:
 
         assert _last_limits(env, env.reload(run)) == shown
 
-    @pytest.mark.parametrize("moves_nothing", [False, True])
-    def test_retry_needs_to_know_the_amount_shown(
-        self, tmp_path: Path, moves_nothing: bool
-    ) -> None:
-        """A request without a known limit isn't quoted again, unless it is for nothing."""
-        env = Env(tmp_path)
+    @staticmethod
+    def _failed_without_a_limit(env: Env) -> t.Tuple[FundingRun, ProviderRequest]:
+        """A run whose source leg failed, and its first request, whose limit isn't known."""
         run = _funded(env)
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
         env.manager.tick()
@@ -3382,15 +3378,28 @@ class TestSweep:
         assert run.status == FundingRunStatus.FAILED
         request = run.source_requests[0]
         request.max_from_amount = None
-        if moves_nothing:
-            request.params["to"]["amount"] = 0
         run.store()
+        return run, request
+
+    def test_retry_of_a_request_for_nothing_needs_no_limit(
+        self, tmp_path: Path
+    ) -> None:
+        """A request that moves nothing has no amount to show."""
+        env = Env(tmp_path)
+        run, request = self._failed_without_a_limit(env)
+        request.params["to"]["amount"] = 0
+        run.store()
+
+        env.manager.retry(run.id)
+
+        assert env.reload(run).status == FundingRunStatus.PROCESSING
+
+    def test_retry_needs_to_know_the_amount_shown(self, tmp_path: Path) -> None:
+        """A request without a known limit isn't quoted again."""
+        env = Env(tmp_path)
+        run, request = self._failed_without_a_limit(env)
         saved, quoted = env.reload(run).json, len(env.bridge.quoted)
 
-        if moves_nothing:
-            env.manager.retry(run.id)
-            assert env.reload(run).status == FundingRunStatus.PROCESSING
-            return
         reason = f"the amount shown for {request.id} isn't known"
         with pytest.raises(FundingRunConflictError, match=reason):
             env.manager.retry(run.id)
@@ -4594,7 +4603,7 @@ class TestExecutionEdgeCases:
     def test_stale_swap_without_an_amount_shown_is_not_quoted_again(
         self, tmp_path: Path
     ) -> None:
-        """The step fails, as a new quote could spend any amount."""
+        """The step fails if the amount shown isn't known."""
         env = Env(tmp_path)
         _all_succeed(env)
         run = _source_leg_done(env, _funded(env))
@@ -4608,7 +4617,7 @@ class TestExecutionEdgeCases:
         assert env.bridge.quote_count == 0
         assert env.bridge.executed == []
         assert env.reload(run).status == FundingRunStatus.FAILED
-        assert _logged(env, MESSAGE_QUOTE_UNSEEN)
+        assert _logged(env, "Quote failed.")
 
     @pytest.mark.parametrize(
         ("quote_data", "message"),

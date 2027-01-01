@@ -238,7 +238,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
     def _owners(self, ledger_api: t.Any, safe: str) -> t.List[str]:
         """Fake get_owners for the two Safes."""
         if safe.lower() == self._OWNED_SAFE:
-            return ["0x" + "9" * 40, _TEST_EOA_ADDRESS]
+            return ["0x" + "9" * 40, _TEST_EOA_ADDRESS.lower()]
         return ["0x" + "9" * 40]
 
     def _ledger(self, logs: t.List[dict]) -> MagicMock:
@@ -791,9 +791,10 @@ class TestGetMasterSafesFromContracts:
     @pytest.mark.usefixtures("service_5")
     @pytest.mark.parametrize("others", [["0x" + "9" * 40], ["0x" + "8" * 40] * 2])
     def test_only_unexpected_owners_are_logged(self, others: t.List[str]) -> None:
-        """One owner next to the recovery EOA is taken to be the backup wallet."""
+        """One owner next to the recovery EOA, in any letter case, is taken to be the backup wallet."""
+        owners = [self._EOA.lower(), *others]
         with (
-            patch(f"{_MODULE}.get_owners", return_value=[self._EOA, *others]),
+            patch(f"{_MODULE}.get_owners", return_value=owners),
             patch("operate.utils.gnosis.logger") as logger,
         ):
             assert self._call() == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}

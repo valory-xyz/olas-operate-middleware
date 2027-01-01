@@ -873,14 +873,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             if limit is None and not self.bridge_manager.provider_for(r).is_zero(r)
         ]
         if unseen:
-            # Without a limit, the new quote could spend any amount.
-            self.logger.error(
-                f"[FUNDING RUN] {run.id} isn't quoted again: the amount shown for "
-                f"{', '.join(unseen)} isn't known."
-            )
+            reason = f"the amount shown for {', '.join(unseen)} isn't known."
+            self.logger.error(f"[FUNDING RUN] {run.id} isn't quoted again: {reason}")
             raise FundingRunConflictError(
-                f"Funding run {run.id} can't be retried: the amount shown for "
-                f"{', '.join(unseen)} isn't known."
+                f"Funding run {run.id} can't be retried: {reason}"
             )
         fresh = self.bridge_manager.quote_requests(
             [self._unswept_params(run, r) for r in old], limits

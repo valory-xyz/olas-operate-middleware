@@ -505,7 +505,9 @@ def test_every_read_logs_unexpected_owners(
     if other == BACKUP:
         logger.warning.assert_not_called()
     else:
-        assert OTHER in logger.warning.call_args.args[0]
+        message = logger.warning.call_args.args[0]
+        assert OTHER in message
+        assert "on gnosis" in message
 
 
 def test_owners_are_read_on_the_chain_of_each_wallet(

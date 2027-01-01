@@ -42,7 +42,6 @@ from operate.bridge.providers.mayan_provider import MayanProvider
 from operate.bridge.providers.provider import (
     MESSAGE_EXECUTION_FAILED_QUOTE_FAILED,
     MESSAGE_QUOTE_FAILED,
-    MESSAGE_QUOTE_UNSEEN,
     MESSAGE_REQUIREMENTS_QUOTE_FAILED,
     Provider,
     ProviderRequest,
@@ -296,8 +295,9 @@ def test_relay_transactions_have_only_checked_fields(manager: BridgeManager) -> 
     assert request.status == ProviderRequestStatus.QUOTE_DONE
     expected = {"from", "to", "data", "value", "chainId", "nonce"}
     expected |= {"gas", "maxFeePerGas", "maxPriorityFeePerGas"}
-    for _, tx in _relay(manager).get_txs(request):
-        assert set(tx) == expected
+    txs = [tx for _, tx in _relay(manager).get_txs(request)]
+    assert [set(tx) for tx in txs] == [expected, expected]
+    assert [tx["gas"] for tx in txs] == [73112, 75910]
 
 
 def test_relay_swap_without_approval_gets_one(manager: BridgeManager) -> None:
@@ -1094,7 +1094,7 @@ def test_expired_bundle_sends_nothing_the_user_has_not_seen(
 def test_saved_quote_without_a_known_amount_is_shown_before_it_is_sent(
     manager: BridgeManager, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A quote whose amount can't be read isn't quoted again and sent unseen."""
+    """A quote whose amount can't be read is only replaced by one the user is shown."""
     name = "bridge_swap_first_olas"
     params = QUOTES[name]["params"]
     wallet = manager.wallet_manager.load(Chain.BASE.ledger_type)
@@ -1135,7 +1135,6 @@ def test_next_provider_is_not_asked_for_an_unseen_request(
         fallback_provider_ids=[MAYAN_PROVIDER_ID],
     )
     request.status = ProviderRequestStatus.QUOTE_DONE
-    assert relay.is_unseen(request)
     bundle = MagicMock(provider_requests=[request])
 
     with _mayan_reply(manager) as mayan_api:
@@ -1147,16 +1146,32 @@ def test_next_provider_is_not_asked_for_an_unseen_request(
     mayan_api.assert_not_called()
 
 
-def test_an_unseen_quote_says_why_it_failed(manager: BridgeManager) -> None:
-    """The reason replaces the empty message of the saved quote."""
+@pytest.mark.parametrize(
+    ("status", "saved", "message"),
+    [
+        (ProviderRequestStatus.QUOTE_DONE, None, MESSAGE_QUOTE_FAILED),
+        (ProviderRequestStatus.QUOTE_FAILED, "unreachable", "unreachable"),
+    ],
+)
+def test_an_unseen_quote_logs_why_it_failed(
+    manager: BridgeManager,
+    caplog: pytest.LogCaptureFixture,
+    status: ProviderRequestStatus,
+    saved: t.Optional[str],
+    message: str,
+) -> None:
+    """The reason is logged; the message of an earlier failure stays."""
     request = _relay_quote(manager, "bridge_native")
     assert not _relay(manager).fail_unseen(request)
+    assert request.quote_data is not None
+    request.status, request.quote_data.message = status, saved
 
     with patch.object(_relay(manager), "shown_limit", return_value=None):
         assert _relay(manager).fail_unseen(request)
 
-    assert request.quote_data is not None
-    assert request.quote_data.message == MESSAGE_QUOTE_UNSEEN
+    assert request.status == ProviderRequestStatus.QUOTE_FAILED
+    assert request.quote_data.message == message
+    assert "the amount shown for it isn't known" in caplog.text
 
 
 def test_requests_after_an_unseen_one_are_quoted(manager: BridgeManager) -> None:

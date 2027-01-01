@@ -59,7 +59,6 @@ BRIDGE_TX_UNREADABLE_TIMEOUT_SECONDS = 6 * 3600
 PROVIDER_REQUEST_PREFIX = "r-"
 MESSAGE_QUOTE_ZERO = "Zero-amount quote requested."
 MESSAGE_QUOTE_FAILED = "Quote failed."
-MESSAGE_QUOTE_UNSEEN = "The amount shown for this request isn't known."
 MESSAGE_EXECUTION_SKIPPED = "Execution skipped."
 MESSAGE_EXECUTION_FAILED = "Execution failed:"
 MESSAGE_EXECUTION_FAILED_ETA = f"{MESSAGE_EXECUTION_FAILED} ETA exceeded."
@@ -373,7 +372,7 @@ class Provider(ABC):
         saved = self.saved_amount(provider_request)
         return None if saved is None else BigInt(saved)
 
-    def is_unseen(self, provider_request: ProviderRequest) -> bool:
+    def _is_unseen(self, provider_request: ProviderRequest) -> bool:
         """Whether the request was quoted, but no amount of it was shown to the user."""
         return (
             provider_request.status
@@ -383,17 +382,18 @@ class Provider(ABC):
         )
 
     def fail_unseen(self, provider_request: ProviderRequest) -> bool:
-        """Mark an unseen request as failed, as a new quote could spend any amount."""
-        if not self.is_unseen(provider_request):
+        """Mark a request as failed if the amount shown for it isn't known."""
+        if not self._is_unseen(provider_request):
             return False
         self.logger.warning(
             f"[PROVIDER] Request {provider_request.id} "
             f"({provider_request.provider_id}) isn't quoted again: "
-            f"{MESSAGE_QUOTE_UNSEEN}"
+            "the amount shown for it isn't known."
         )
-        provider_request.status = ProviderRequestStatus.QUOTE_FAILED
-        if provider_request.quote_data is not None:
-            provider_request.quote_data.message = MESSAGE_QUOTE_UNSEEN
+        if provider_request.status != ProviderRequestStatus.QUOTE_FAILED:
+            provider_request.status = ProviderRequestStatus.QUOTE_FAILED
+            if provider_request.quote_data is not None:
+                provider_request.quote_data.message = MESSAGE_QUOTE_FAILED
         return True
 
     @staticmethod

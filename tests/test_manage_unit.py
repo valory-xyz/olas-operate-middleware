@@ -2874,16 +2874,18 @@ class TestResolveSafeReuse:
         assert result["reuse"] is False
         result["enable"].assert_not_called()
 
+    @pytest.mark.parametrize("reported", [ZERO_ADDRESS, _NEW_SAFE])
     def test_another_wallet_than_the_saved_one_stops_the_deploy(
-        self, tmp_path: Path
+        self, tmp_path: Path, reported: str
     ) -> None:
-        """A saved Agent Wallet is not replaced because the registry reports none."""
+        """A saved Agent Wallet stays when the registry reports none or another one."""
         manager, service, _ = _make_manager_with_service(tmp_path)
         sftxb = MagicMock()
-        sftxb.info.return_value = {"multisig": ZERO_ADDRESS}
+        sftxb.info.return_value = {"multisig": reported}
 
         with (
             patch("operate.services.manage.new_agent_wallet") as new_wallet,
+            patch.object(manager, "_is_recovery_module_enabled", return_value=True),
             pytest.raises(ReplyRefusedError, match=f"not at {_SERVICE_SAFE}"),
         ):
             manager._get_deploy_messages(sftxb, service, _CHAIN, _MASTER_SAFE)
@@ -3341,13 +3343,19 @@ class TestDrain:
         on_base = service.chain_configs["base"].chain_data
         assert on_base.initial_funding_due == _INITIAL_FUNDING
 
-    def test_a_withdrawal_keeps_what_was_saved_during_it(self, tmp_path: Path) -> None:
-        """Only what is due on the chain changes in the service file."""
-        manager = _make_manager(tmp_path)
+    @staticmethod
+    def _service_with_funding_due(tmp_path: Path) -> Service:
+        """A saved service whose Agent Wallet is still due some of its initial funding."""
         service = make_service(tmp_path)
         chain_data = service.chain_configs[_CHAIN].chain_data
         chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
         service.store_confirmed()
+        return service
+
+    def test_a_withdrawal_keeps_what_was_saved_during_it(self, tmp_path: Path) -> None:
+        """Only what is due on the chain changes in the service file."""
+        manager = _make_manager(tmp_path)
+        service = self._service_with_funding_due(tmp_path)
 
         def _other_writer(**_: t.Any) -> None:
             other = Service.load(service.path)
@@ -3372,10 +3380,7 @@ class TestDrain:
     ) -> None:
         """Everything was withdrawn, so it isn't reported as failed."""
         manager = _make_manager(tmp_path)
-        service = make_service(tmp_path)
-        chain_data = service.chain_configs[_CHAIN].chain_data
-        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
-        service.store_confirmed()
+        service = self._service_with_funding_due(tmp_path)
 
         with (
             patch.object(manager, "load", return_value=service),
@@ -3398,9 +3403,7 @@ class TestDrain:
     ) -> None:
         """Everything was withdrawn, so any error afterwards is only logged."""
         manager = _make_manager(tmp_path)
-        service = make_service(tmp_path)
-        chain_data = service.chain_configs[_CHAIN].chain_data
-        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
+        service = self._service_with_funding_due(tmp_path)
 
         with patch.object(manager, "load", side_effect=[service, ValueError("json")]):
             manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")

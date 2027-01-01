@@ -103,7 +103,9 @@ def test_unknown_owner_is_logged_although_a_backup_owner_is_linked(other: str) -
     if other == BACKUP_ADDR:
         logger.warning.assert_not_called()
     else:
-        assert other in logger.warning.call_args.args[0]
+        message = logger.warning.call_args.args[0]
+        assert other in message
+        assert f"on {CHAIN.value}" in message
 
 
 # ---------------------------------------------------------------------------
