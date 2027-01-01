@@ -679,6 +679,16 @@ class TestMigrateQsConfigs:
         message = manager.logger.warning.call_args.args[0]  # type: ignore[attr-defined]
         assert "Skipped the quickstart config" in message
 
+    def test_migrate_qs_configs_skips_one_that_cannot_be_opened(
+        self, tmp_path: Path
+    ) -> None:
+        """A folder with the name of a config does not stop the start."""
+        (tmp_path / "a-quickstart-config.json").mkdir()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        manager.migrate_qs_configs()
+        message = manager.logger.warning.call_args.args[0]  # type: ignore[attr-defined]
+        assert "Skipped the quickstart config" in message
+
 
 class TestMigrateKeys:
     """Tests for MigrationManager.migrate_keys."""
@@ -810,6 +820,32 @@ class TestMigrateKeys:
 
         # .bak file should be re-created
         assert bak.exists()
+
+    def test_migrate_keys_makes_the_backup_after_a_copy_that_stopped(
+        self, tmp_path: Path
+    ) -> None:
+        """A copy that fails halfway leaves no backup, so the next sign in makes it."""
+        km = KeysManager(
+            path=tmp_path, logger=MagicMock(spec=logging.Logger), password=None
+        )
+        key_file = tmp_path / km.create()
+        backup = key_file.with_suffix(".bak")
+        backup.unlink()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _half_copy(src: Path, dst: Path) -> None:
+            dst.write_bytes(src.read_bytes()[:20])
+            full_disk()
+
+        with (
+            patch("operate.migration.shutil.copyfile", _half_copy),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            manager.migrate_keys(km)
+        assert list(tmp_path.iterdir()) == [key_file]
+
+        manager.migrate_keys(km)
+        assert backup.read_bytes() == key_file.read_bytes()
 
 
 class TestMigrateServiceBafybei:

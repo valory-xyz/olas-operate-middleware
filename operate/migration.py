@@ -62,6 +62,7 @@ from operate.utils import (
     create_backup,
     is_disk_full,
     replace_file_text,
+    replacing,
     unrecoverable_delete,
 )
 from operate.wallet.master import LEDGER_TYPE_TO_WALLET_CLASS, MasterWalletManager
@@ -649,7 +650,8 @@ class MigrationManager:
                 replace_file_text(key_file, json.dumps(data, indent=2))
 
             if not backup_path.exists():
-                shutil.copyfile(key_file, backup_path)
+                with replacing(backup_path) as tmp_path:
+                    shutil.copyfile(key_file, tmp_path)
 
             if migrated:
                 self.logger.info(f"Key {key_file.name} has been migrated.")
