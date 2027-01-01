@@ -112,7 +112,7 @@ def _snapshot(home: Path) -> t.Dict[str, bytes]:
 
 
 def _check(home: Path) -> None:
-    StartupFilesCheck(home, LOGGER).run()
+    StartupFilesCheck(home).run()
 
 
 def _failure(home: Path) -> StartFailure:
@@ -233,6 +233,15 @@ class TestRestore:
         _write(home, "pearl_store.json", {"version": 1})
         assert str(_failure(home)) == "FILE_UNREADABLE: pearl_store.json"
 
+    def test_missing_store_with_damaged_backups_is_logged(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The start goes on, but the lost choices leave a trace."""
+        (home / "pearl_store.json").unlink()
+        _write(home, "pearl_store.json.0.bak", "")
+        _check(home)
+        assert "pearl_store.json is missing, and no backup" in caplog.text
+
     def test_lowest_numbered_backup_is_the_newest(self, home: Path) -> None:
         """A crash while backups rotate can leave no `.0.bak`."""
         _write(home, "user.json", "")
@@ -246,7 +255,7 @@ class TestRestore:
     def test_settings_start_from_defaults(
         self, home: Path, content: t.Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Settings hold only default amounts, so they never stop the start."""
+        """Damaged settings without a usable backup are removed, so the defaults apply."""
         _write(home, "settings.json", content)
         _write(home, "settings.json.0.bak", "")
         _check(home)
@@ -337,9 +346,13 @@ class TestForbiddenAndNewer:
         "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
     )
     def test_forbidden_file_is_never_replaced(
-        self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
+        self,
+        home: Path,
+        file: str,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Its backup is not used."""
+        """Its backup is not used, and the system's reason is logged."""
         _write(home, f"{file}.0.bak", GOOD[file])
         before = _snapshot(home)
         with monkeypatch.context() as context:
@@ -349,10 +362,13 @@ class TestForbiddenAndNewer:
             StartFailureCode.FILE_UNREADABLE,
             Path(file),
         )
+        assert "Permission denied" in caplog.text
         assert _snapshot(home) == before
 
     @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
-    def test_newer_shared_file_stops(self, home: Path, file: str) -> None:
+    def test_newer_shared_file_stops(
+        self, home: Path, file: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Also without today's fields, and before anything else is restored."""
         _write(home, file, {"version": 99})
         _write(home, f"{file}.0.bak", GOOD[file])
@@ -360,6 +376,7 @@ class TestForbiddenAndNewer:
         _write(home, "user.json.0.bak", USER)
         before = _snapshot(home)
         assert _failure(home).line == 'PEARL_START_FAILURE {"code": "NEWER_VERSION"}'
+        assert f"{file} is from a newer version" in caplog.text
         assert _snapshot(home) == before
 
     def test_newer_backup_of_a_damaged_shared_file(self, home: Path) -> None:
@@ -491,6 +508,20 @@ class TestAgents:
         deployment = Service.load(home / f"services/{SERVICE_ID}").deployment
         assert deployment.status != DeploymentStatus.DEPLOYED
 
+    @pytest.mark.parametrize("content", ["", None])
+    def test_damaged_package_does_not_stop_the_start(
+        self, home: Path, content: t.Optional[str]
+    ) -> None:
+        """Also offline, when a missing package cannot be downloaded again."""
+        package = home / f"services/{SERVICE_ID}/package/service.yaml"
+        package.unlink()
+        if content is not None:
+            _write(home, f"services/{SERVICE_ID}/package/service.yaml", content)
+        with patch(
+            "operate.services.service.download_verified", side_effect=ConnectionError
+        ):
+            create_app(home=home, launch=TEST_LAUNCH_CONFIG)
+
     def test_deployment_that_fails_to_load_does_not_stop_the_start(
         self, home: Path
     ) -> None:
@@ -529,7 +560,9 @@ class TestAccountStatus:
         )
         assert not (empty_home / "user.json").exists()
 
-    def test_missing_when_a_folder_cannot_be_listed(self, empty_home: Path) -> None:
+    def test_missing_when_a_folder_cannot_be_listed(
+        self, empty_home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """What cannot be seen is never taken for a new user."""
         app = OperateApp(home=empty_home)
 
@@ -539,6 +572,7 @@ class TestAccountStatus:
 
         with patch("operate.startup_files.os.walk", side_effect=_walk):
             assert app.account_status == "missing"
+        assert "Could not list all of" in caplog.text
 
     def test_none(self, empty_home: Path) -> None:
         """Empty folders, preferences and the system's own files are no account data."""
@@ -592,12 +626,46 @@ class TestUpgradeCopy:
         assert sorted(copied) == sorted(expected)
         assert all(copied[file] == (home / file).read_bytes() for file in expected)
 
-    def test_linked_folder_is_not_copied(self, home: Path) -> None:
+    def test_linked_folder_is_not_copied(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Also when it is one of the folders to copy."""
         (home / "keys").rmdir()
         (home / "keys").symlink_to(home / "wallets", target_is_directory=True)
         make_upgrade_copy(home, home.parent / "copy")
         assert not (home.parent / "copy/keys").exists()
+        assert f"Left {home / 'keys'} out of the copy" in caplog.text
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+    def test_copy_keeps_the_permissions_of_the_home(self, home: Path) -> None:
+        """It holds keys too."""
+        home.chmod(0o700)
+        make_upgrade_copy(home, home.parent / "copy")
+        assert (home.parent / "copy").stat().st_mode & 0o777 == 0o700
+
+    def test_interrupted_copy_is_replaced(self, home: Path) -> None:
+        """A killed process leaves its unfinished copy behind."""
+        _write(home.parent / "copy.tmp", "stale", "x")
+        make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == ["copy"]
+        assert not (home.parent / "copy/stale").exists()
+
+    def test_copy_holds_the_restored_files(self, home: Path) -> None:
+        """Damaged files are restored before they are copied."""
+        _write(home, "user.json", "")
+        _write(home, "user.json.0.bak", USER)
+        self._upgrade(home)
+        copied = home.parent / f"{OPERATE}_v0.0.0_bak/user.json"
+        assert json.loads(copied.read_text()) == USER
+
+    def test_no_copy_when_a_file_is_newer(self, home: Path) -> None:
+        """The start stops before it writes anything."""
+        _write(home, "settings.json", {"version": 99})
+        before = _snapshot(home)
+        with pytest.raises(StartFailure):
+            self._upgrade(home)
+        assert self._copies(home) == []
+        assert _snapshot(home) == before
 
     def test_failed_copy_is_deleted_and_not_tried_again(self, home: Path) -> None:
         """The start goes on, and the new version is recorded."""
@@ -626,11 +694,14 @@ class TestUpgradeCopy:
         assert self._copies(home) == [f"{OPERATE}_v0.0.0_bak"]
 
     @pytest.mark.parametrize("content", ["", "not a version"])
-    def test_damaged_version_file(self, home: Path, content: str) -> None:
-        """It counts as missing, or as the oldest version when empty."""
+    def test_damaged_version_file(
+        self, home: Path, content: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """It counts as missing."""
         _write(home, VERSION_FILE, content)
         self._upgrade(home)
-        assert len(self._copies(home)) == 1
+        assert self._copies(home) == [f"{OPERATE}_v0.10.21_bak"]
+        assert "treating it as missing" in caplog.text
         assert (home / VERSION_FILE).read_text() == "1.0.0"
 
 
@@ -640,9 +711,11 @@ class TestUpgradeWrites:
     @pytest.mark.parametrize(
         ("file", "old"),
         [
+            ("user.json", {"password_sha": "abc"}),  # nosec B105
             ("pearl_store.json", {"a": 1}),
             (WALLET_FILE, {**WALLET, "safe_chains": [2]}),
             (SERVICE_FILE, {**SERVICE, "name": "trader"}),
+            (SERVICE_FILE, {**SERVICE, "version": 8, "package_path": "optimus"}),
         ],
     )
     def test_disk_full_while_upgrading(self, home: Path, file: str, old: t.Any) -> None:
@@ -652,14 +725,20 @@ class TestUpgradeWrites:
         before = path.read_bytes()
         with (
             patch("operate.utils.write_private_file", side_effect=_full_disk),
+            patch("operate.migration.download_verified", return_value=Path("package")),
             pytest.raises(OSError, match="No space left") as raised,
         ):
             OperateApp(home=home)
         assert is_disk_full(raised.value)
         assert path.read_bytes() == before
 
-    def test_disk_full_with_nothing_to_write(self, home: Path) -> None:
-        """Pearl starts, without a kill file."""
+    @pytest.mark.parametrize("has_deployment", [True, False])
+    def test_disk_full_with_nothing_to_write(
+        self, home: Path, has_deployment: bool
+    ) -> None:
+        """Pearl starts, without a kill file; an agent never built has no status to reset."""
+        if not has_deployment:
+            (home / DEPLOYMENT_FILE).unlink()
         write_text = Path.write_text
 
         def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -722,6 +801,12 @@ class TestHelpers:
         assert is_disk_full(
             shutil.Error([("a", "b", str(OSError(errno.ENOSPC, "No space left")))])
         )
+        assert is_disk_full(
+            shutil.Error([("a", "b", "[WinError 112] There is not enough space")])
+        )
+        while_handling = RuntimeError("failed")
+        while_handling.__context__ = cause
+        assert is_disk_full(while_handling)
         assert not is_disk_full(shutil.Error([("a", "b", "[Errno 13] Denied")]))
         assert not is_disk_full(PermissionError(errno.EACCES, "Denied"))
 

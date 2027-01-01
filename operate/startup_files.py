@@ -37,6 +37,7 @@ from operate.constants import (
     FUNDING_RUNS_DIR,
     KEYS_DIR,
     PEARL_STORE_JSON,
+    QUICKSTART_CONFIG_GLOB,
     SERVICES_DIR,
     SETTINGS_JSON,
     USER_JSON,
@@ -44,9 +45,10 @@ from operate.constants import (
     WALLET_RECOVERY_DIR,
 )
 from operate.operate_types import LedgerType, PEARL_STORE_VERSION, is_newer_format
-from operate.resource import N_BACKUPS
+from operate.resource import backup_paths
 from operate.services.service import (
     Deployment,
+    LEGACY_SERVICE_PREFIX,
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
     Service,
@@ -54,11 +56,13 @@ from operate.services.service import (
 from operate.settings import SETTINGS_JSON_VERSION, Settings
 from operate.utils import is_disk_full, replacing
 
+logger = logging.getLogger(__name__)
+
 _Json = t.Dict[str, t.Any]
 
 WALLET_FILE = Path(WALLETS_DIR) / LedgerType.ETHEREUM.config_file
 INCOMPLETE_WALLET_PREFIX = "incomplete_"
-SERVICE_DIR_PREFIXES = (SERVICE_CONFIG_PREFIX, "bafybei")
+SERVICE_DIR_PREFIXES = (SERVICE_CONFIG_PREFIX, LEGACY_SERVICE_PREFIX)
 # Left in any folder by the system's file browser.
 _SYSTEM_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 
@@ -108,11 +112,14 @@ def start_failure_of(error: Exception) -> t.Optional[StartFailure]:
 
 def _has_files(folder: Path) -> bool:
     """Whether ``folder`` holds a file at any depth; one that cannot be listed counts as holding some."""
-    unlisted: t.List[OSError] = []
-    for _, _, names in os.walk(folder, onerror=unlisted.append):
+    errors: t.List[OSError] = []
+    for _, _, names in os.walk(folder, onerror=errors.append):
         if not _SYSTEM_FILES.issuperset(names):
             return True
-    return any(not isinstance(error, FileNotFoundError) for error in unlisted)
+    unlisted = [error for error in errors if not isinstance(error, FileNotFoundError)]
+    for error in unlisted:
+        logger.warning(f"Could not list all of {folder}: {error!r}")
+    return bool(unlisted)
 
 
 def holds_account_data(home: Path) -> bool:
@@ -203,6 +210,7 @@ def _state_of(path: Path, rule: _FileRule) -> _FileState:
     except FileNotFoundError:
         return _FileState.MISSING
     except OSError:
+        logger.error(f"Could not read {path}.", exc_info=True)
         return _FileState.FORBIDDEN
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -218,17 +226,15 @@ def _state_of(path: Path, rule: _FileRule) -> _FileState:
 
 def _backups_of(path: Path) -> t.List[Path]:
     """The backups of ``path`` that exist, newest first."""
-    backups = (path.with_name(f"{path.name}.{i}.bak") for i in range(N_BACKUPS))
-    return [backup for backup in backups if os.path.lexists(backup)]
+    return [backup for backup in backup_paths(path) if os.path.lexists(backup)]
 
 
 class StartupFilesCheck:
     """Checks the stored files and restores damaged ones, before anything else reads them."""
 
-    def __init__(self, home: Path, logger: logging.Logger) -> None:
+    def __init__(self, home: Path) -> None:
         """Initialize; ``home`` is the operate home."""
         self._home = home
-        self._logger = logger
 
     def run(self) -> None:
         """Check every file; raises ``StartFailure`` when Pearl cannot start with what is there."""
@@ -238,7 +244,7 @@ class StartupFilesCheck:
             (PEARL_STORE_JSON, _PEARL_STORE),
         ):
             if _state_of(self._home / name, rule) is _FileState.NEWER:
-                raise StartFailure(StartFailureCode.NEWER_VERSION)
+                raise self._newer_version(name)
 
         has_account = self._check_shared(USER_JSON, _USER_ACCOUNT)
         has_wallet = self._check_shared(WALLET_FILE, _WALLET)
@@ -248,13 +254,18 @@ class StartupFilesCheck:
         self._check_shared(SETTINGS_JSON, _SETTINGS, has_defaults=True)
         self._check_services()
 
+    def _newer_version(self, file: t.Union[str, Path]) -> StartFailure:
+        """The failure for a file from a newer version; only the log names the file."""
+        logger.error(f"{self._home / file} is from a newer version.")
+        return StartFailure(StartFailureCode.NEWER_VERSION)
+
     def _check_shared(
         self, file: t.Union[str, Path], rule: _FileRule, has_defaults: bool = False
     ) -> bool:
         """Check a file that every agent shares; returns whether it is there."""
         state = self._restored_state(self._home / file, rule)
         if state is _FileState.NEWER:
-            raise StartFailure(StartFailureCode.NEWER_VERSION)
+            raise self._newer_version(file)
         if state is _FileState.DAMAGED and has_defaults:
             state = self._use_defaults(self._home / file)
         if state in (_FileState.DAMAGED, _FileState.FORBIDDEN):
@@ -278,15 +289,13 @@ class StartupFilesCheck:
             except OSError as e:
                 if is_disk_full(e):
                     raise
-                self._logger.error(f"Could not restore {path}.", exc_info=True)
+                logger.error(f"Could not restore {path}.", exc_info=True)
                 return state
-            self._logger.warning(
-                f"Restored the {state.value} {path} from {backup.name}."
-            )
+            logger.warning(f"Restored the {state.value} {path} from {backup.name}.")
             return backup_state
 
-        if state is _FileState.DAMAGED:
-            self._logger.error(f"{path} is damaged, and no backup of it can be used.")
+        if state is _FileState.DAMAGED or backups:
+            logger.error(f"{path} is {state.value}, and no backup of it can be used.")
         return state
 
     def _use_defaults(self, path: Path) -> _FileState:
@@ -294,9 +303,9 @@ class StartupFilesCheck:
         try:
             path.unlink()
         except OSError:
-            self._logger.error(f"Could not remove the damaged {path}.", exc_info=True)
+            logger.error(f"Could not remove the damaged {path}.", exc_info=True)
             return _FileState.DAMAGED
-        self._logger.warning(f"Starting from defaults instead of the damaged {path}.")
+        logger.warning(f"Starting from defaults instead of the damaged {path}.")
         return _FileState.MISSING
 
     def _check_missing_wallet(self) -> None:
@@ -325,7 +334,7 @@ class StartupFilesCheck:
         )
         for path in leftovers:
             path.rename(aside / path.name)
-        self._logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
+        logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
 
     def _check_services(self) -> None:
         """Check each agent's files; one that cannot be read never stops the start."""
@@ -334,9 +343,7 @@ class StartupFilesCheck:
                 continue
             state = self._restored_state(path / CONFIG_JSON, _SERVICE_CONFIG)
             if state is not _FileState.READABLE:
-                self._logger.error(
-                    f"The agent in {path} cannot be used: {state.value}."
-                )
+                logger.error(f"The agent in {path} cannot be used: {state.value}.")
                 continue
             deployment = path / DEPLOYMENT_JSON
             if self._restored_state(deployment, _DEPLOYMENT) is _FileState.DAMAGED:
@@ -371,11 +378,16 @@ def make_upgrade_copy(home: Path, target: Path) -> None:
             for name in (WALLETS_DIR, KEYS_DIR, WALLET_RECOVERY_DIR, FUNDING_RUNS_DIR)
         }
         files = {home / name for name in (USER_JSON, SETTINGS_JSON, PEARL_STORE_JSON)}
-        files.update(home.glob("*-quickstart-config.json"))
+        files.update(home.glob(QUICKSTART_CONFIG_GLOB))
         files.update((home / SERVICES_DIR).glob(f"*/{CONFIG_JSON}"))
 
         for path in sorted(folders | files):
-            if not os.path.lexists(path) or _not_regular(str(path.parent), [path.name]):
+            if not os.path.lexists(path):
+                continue
+            if _not_regular(str(path.parent), [path.name]):
+                logger.warning(
+                    f"Left {path} out of the copy: it is not a plain file or folder."
+                )
                 continue
             copied = partial / path.relative_to(home)
             copied.parent.mkdir(parents=True, exist_ok=True)

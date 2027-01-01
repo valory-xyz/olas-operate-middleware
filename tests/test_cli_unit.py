@@ -521,12 +521,11 @@ class TestCreateAppInfra:
 
         svc_mgr = MagicMock()
         svc_mgr.validate_services.return_value = False  # cover line 437 too
-        svc_mgr.json = [
-            {"service_config_id": "svc_running"},
-            {"service_config_id": "svc_not_exists"},
-            {"service_config_id": "svc_deleted"},
-            {"service_config_id": "svc_fail"},
-        ]
+        service_ids = ("svc_running", "svc_not_exists", "svc_deleted", "svc_fail")
+        svc_mgr.get_all_services.return_value = (
+            [MagicMock(service_config_id=service_id) for service_id in service_ids],
+            False,
+        )
 
         def _mock_exists(service_config_id: str) -> bool:
             return service_config_id != "svc_not_exists"
@@ -539,6 +538,9 @@ class TestCreateAppInfra:
         with stack:
             # Just creating the app triggers pause_all_services_on_startup → pause_all_services
             pass
+        running_deploy.stop.assert_called_once_with(force=True)
+        fail_deploy.stop.assert_called_once_with(force=True)
+        deleted_deploy.stop.assert_not_called()
 
     # ── pause_all_services_on_exit (signal handler) ───────────────────────────
 

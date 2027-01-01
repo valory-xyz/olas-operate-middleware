@@ -43,6 +43,7 @@ KEY_COPY_FILE = PRIVATE_KEY_PATH_SCHEMA.format(DEFAULT_LEDGER)
 DEPLOYMENT_JSON = "deployment.json"
 CONFIG_JSON = "config.json"
 USER_JSON = "user.json"
+QUICKSTART_CONFIG_GLOB = "*-quickstart-config.json"
 HEALTHCHECK_JSON = "healthcheck.json"
 FEED_JSONL = "feed.jsonl"
 FEED_PAGE_LIMIT_DEFAULT = 20

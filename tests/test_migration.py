@@ -19,6 +19,7 @@
 
 """Tests for operate.migration module."""
 
+import errno
 import json
 import logging
 import typing as t
@@ -688,6 +689,34 @@ class TestMigrateKeys:
             manager.migrate_keys(mock_keys_manager)
 
         manager.logger.error.assert_called()  # type: ignore[attr-defined]
+        logged = str(manager.logger.mock_calls)  # type: ignore[attr-defined]
+        assert "not valid json at all" not in logged
+
+    @pytest.mark.parametrize("ledger", ["ethereum", 0])
+    def test_migrate_keys_keeps_the_key_when_the_disk_is_full(
+        self, tmp_path: Path, ledger: t.Any
+    ) -> None:
+        """The key file is intact, since its backup is already deleted by then."""
+        km = KeysManager(
+            path=tmp_path, logger=MagicMock(spec=logging.Logger), password=None
+        )
+        address = km.create()
+        key_file = tmp_path / address
+        data = {**json.loads(key_file.read_text()), "ledger": ledger}
+        key_file.write_text(json.dumps(data), encoding="utf-8")
+        km.password = "testpassword123"  # nosec B105
+        before = key_file.read_bytes()
+
+        with (
+            patch(
+                "operate.utils.write_private_file",
+                side_effect=OSError(errno.ENOSPC, "No space left on device"),
+            ),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            MigrationManager(home=tmp_path, logger=MagicMock()).migrate_keys(km)
+
+        assert key_file.read_bytes() == before
 
     def test_migrate_keys_encrypts_unencrypted_key_when_password_set(
         self, tmp_path: Path

@@ -183,6 +183,11 @@ def replace_file_text(path: Path, text: str) -> None:
 
 
 _DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
+# 112 is Windows' ERROR_DISK_FULL.
+_DISK_FULL_TEXTS = (
+    *(f"[Errno {number}]" for number in _DISK_FULL_ERRNOS),
+    "[WinError 112]",
+)
 
 
 def is_disk_full(error: t.Optional[BaseException]) -> bool:
@@ -194,7 +199,7 @@ def is_disk_full(error: t.Optional[BaseException]) -> bool:
             return True
         # copytree collects the errors of its files as text.
         if isinstance(error, shutil.Error) and any(
-            f"[Errno {number}]" in str(error) for number in _DISK_FULL_ERRNOS
+            text in str(error) for text in _DISK_FULL_TEXTS
         ):
             return True
         error = error.__cause__ or error.__context__

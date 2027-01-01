@@ -31,7 +31,12 @@ from time import time
 from aea_ledger_ethereum import EthereumCrypto
 from web3 import Web3
 
-from operate.constants import PEARL_STORE_JSON, USER_JSON, ZERO_ADDRESS
+from operate.constants import (
+    PEARL_STORE_JSON,
+    QUICKSTART_CONFIG_GLOB,
+    USER_JSON,
+    ZERO_ADDRESS,
+)
 from operate.keys import KeysManager
 from operate.ledger import get_default_rpc, get_rpc_host, is_retired_rpc
 from operate.operate_types import AgentRelease as AgentReleaseType
@@ -44,6 +49,7 @@ from operate.operate_types import (
 from operate.services.agent_assets import AgentRelease
 from operate.services.manage import ServiceManager
 from operate.services.service import (
+    LEGACY_SERVICE_PREFIX,
     NON_EXISTENT_MULTISIG,
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
@@ -209,14 +215,14 @@ class MigrationManager:
             return False
 
         if not path.name.startswith(SERVICE_CONFIG_PREFIX) and not path.name.startswith(
-            "bafybei"
+            LEGACY_SERVICE_PREFIX
         ):
             self.logger.warning(
                 f"Service config path {path} is not a valid service config."
             )
             return False
 
-        if path.name.startswith("bafybei"):
+        if path.name.startswith(LEGACY_SERVICE_PREFIX):
             backup_name = f"backup_{int(time())}_{path.name}"
             backup_path = path.parent / backup_name
             shutil.copytree(path, backup_path)
@@ -474,7 +480,7 @@ class MigrationManager:
         bafybei_count = sum(
             1
             for path in service_manager.path.iterdir()
-            if path.name.startswith("bafybei")
+            if path.name.startswith(LEGACY_SERVICE_PREFIX)
         )
         if bafybei_count > 1:
             raise RuntimeError(
@@ -538,7 +544,7 @@ class MigrationManager:
     def migrate_qs_configs(self) -> None:
         """Migrates quickstart configs."""
 
-        for qs_config in self._path.glob("*-quickstart-config.json"):
+        for qs_config in self._path.glob(QUICKSTART_CONFIG_GLOB):
             if not qs_config.exists():
                 continue  # pragma: no cover
 

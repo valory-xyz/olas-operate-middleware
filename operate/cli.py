@@ -59,6 +59,7 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
+    DEPLOYMENT_JSON,
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_PAGE_LIMIT_MAX,
     FUNDING_RUNS_DIR,
@@ -307,7 +308,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._services = self._path / SERVICES_DIR
         self._keys = self._path / KEYS_DIR
         self.setup()
-        StartupFilesCheck(self._path, logger).run()
+        StartupFilesCheck(self._path).run()
         self._backup_operate_if_new_version()
 
         # Taken out of the environment so no agent or other child process inherits it.
@@ -413,7 +414,10 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
     def _stored_version(version_file: Path) -> t.Optional[Version]:
         """The version recorded by the last start, if it can be read."""
         try:
-            return Version(version_file.read_text())
+            text = version_file.read_text()
+            if not text.strip():
+                raise ValueError("The version file is empty.")
+            return Version(text)
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
@@ -746,14 +750,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     def recover_stale_deployment_statuses() -> None:
         """Heal services left mid-transition by a crash before pausing them."""
         service_manager = operate.service_manager()
-        for entry in service_manager.json:
-            service_config_id = entry["service_config_id"]
-            if not service_manager.exists(service_config_id=service_config_id):
+        for service in service_manager.get_all_services()[0]:
+            service_config_id = service.service_config_id
+            # Reading the deployment would write one, which a full disk refuses
+            if not (service.path / DEPLOYMENT_JSON).exists():
                 continue
             try:
-                deployment = service_manager.load(
-                    service_config_id=service_config_id
-                ).deployment
+                deployment = service.deployment
                 if deployment.recover_stale_transition_status():
                     logger.warning(
                         f"Recovered service {service_config_id} from a stale "
@@ -781,7 +784,8 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             )
 
         service_config_ids = [
-            i["service_config_id"] for i in operate.service_manager().json
+            service.service_config_id
+            for service in service_manager.get_all_services()[0]
         ]
 
         for service_config_id in service_config_ids:

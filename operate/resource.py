@@ -37,6 +37,11 @@ from operate.utils import safe_file_operation
 N_BACKUPS = 5
 
 
+def backup_paths(path: Path) -> t.List[Path]:
+    """Where the backups of ``path`` are, newest first."""
+    return [path.with_name(f"{path.name}.{i}.bak") for i in range(N_BACKUPS)]
+
+
 class LocalResource:
     """Initialize local resource."""
 
@@ -123,7 +128,8 @@ class LocalResource:
         if self._file is not None:
             path = path / self._file
 
-        bak0 = path.with_name(f"{path.name}.0.bak")
+        backups = backup_paths(path)
+        bak0 = backups[0]
 
         if path.exists() and not bak0.exists():
             safe_file_operation(shutil.copy2, path, bak0)
@@ -153,9 +159,7 @@ class LocalResource:
         self.load(self.path)  # Validate before making backup
 
         # Rotate backup files
-        for i in reversed(range(N_BACKUPS - 1)):
-            newer = path.with_name(f"{path.name}.{i}.bak")
-            older = path.with_name(f"{path.name}.{i + 1}.bak")
+        for newer, older in reversed(list(zip(backups, backups[1:]))):
             if newer.exists():
                 if older.exists():
                     safe_file_operation(older.unlink)

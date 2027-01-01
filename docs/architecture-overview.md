@@ -42,12 +42,12 @@ This is why the middleware is best understood as a coordinator rather than as a 
 
 ## Files at start
 
-`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields every version of it has had. A damaged or missing file is replaced with its backup, and the start goes on.
+`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields its version needs; `settings.json` must also have the supported version. A damaged or missing file is replaced with its backup, and the start goes on.
 
 | File | Backups allowed | Damaged, none works | Missing, none works |
 |---|---|---|---|
 | `user.json` | newest | the start stops | the account is `missing` or `none` |
-| `wallets/ethereum.json` | newest | the start stops | the start stops if keys, agents or a wallet backup exist; else what an unfinished creation left moves to `wallets/incomplete_*` |
+| `wallets/ethereum.json` | newest | the start stops | with an account: the start stops if keys, agents or a wallet backup exist, else what an unfinished creation left moves to `wallets/incomplete_*`. Without one, the start goes on |
 | `pearl_store.json` | any of the five | the start stops | as on a first start |
 | `settings.json` | any of the five | defaults | defaults |
 | an agent's `config.json` | newest | the agent is unreadable | the agent is unreadable |

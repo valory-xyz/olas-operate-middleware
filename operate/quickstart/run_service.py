@@ -40,6 +40,7 @@ from operate.constants import (
     IPFS_ADDRESS,
     NO_STAKING_PROGRAM_ID,
     OPERATE_PASSWORD_ENV_VAR,
+    QUICKSTART_CONFIG_GLOB,
     USER_JSON,
 )
 from operate.data import DATA_DIR
@@ -203,7 +204,7 @@ def load_local_config(operate: "OperateApp", service_name: str) -> QuickstartCon
                     shutil.move(old_path, config.path)
                     break
 
-    for qs_config in operate_home.glob("*-quickstart-config.json"):
+    for qs_config in operate_home.glob(QUICKSTART_CONFIG_GLOB):
         if f"{service_name}-quickstart-config.json" == qs_config.name:
             config = t.cast(QuickstartConfig, QuickstartConfig.load(qs_config))
             break
