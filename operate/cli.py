@@ -374,7 +374,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_keys(self._keys_manager)
 
     def _backup_operate_if_new_version(self) -> None:
-        """Copy the files that matter most if this is a new major or minor version."""
+        """Copy the files that matter most if this is a new major or minor version, or the last one is unknown."""
         current_version = Version(__version__)
         version_file = self._path / VERSION_FILE
         try:
@@ -1425,7 +1425,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
             # Persist the canonical backup owner after all transactions complete.
             wallet.canonical_backup_owner = backup_owner
-            wallet.store()
+            wallet.store_confirmed()
 
             return JSONResponse(
                 content={

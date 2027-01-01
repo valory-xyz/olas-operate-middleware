@@ -183,25 +183,19 @@ def test_store_leaves_no_temporary_file(
     assert not list(tmp_path.glob(".*.tmp"))
 
 
-def test_refused_replace_raises_for_a_resource_that_must_be_saved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The caller learns of it, the old content stays, and no backup is rotated."""
-    monkeypatch.setattr(Key, "_must_be_saved", True)
+def test_store_confirmed_raises_when_the_replace_is_refused(tmp_path: Path) -> None:
+    """The caller learns that the file still holds the old content."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
     key.path = tmp_path / "key.json"
     key.store()
-    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    before = key.path.read_bytes()
     key.private_key = "0xnew"
-
     with (
         patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
-        pytest.raises(PermissionError, match="in use"),
+        pytest.raises(OSError, match="key.json was not written"),
     ):
-        key.store()
-
-    assert f"Could not replace {key.path}; it was not saved." in caplog.text
-    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+        key.store_confirmed()
+    assert key.path.read_bytes() == before
 
 
 def test_annotations_fallback_when_inspect_get_annotations_fails() -> None:

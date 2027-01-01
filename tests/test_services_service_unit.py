@@ -148,18 +148,15 @@ class TestDetermineAgentId:
 class TestStore:
     """Tests for Service.store()."""
 
-    def test_refused_replace_raises(self, tmp_path: Path) -> None:
-        """A minted token must not go on with its id in memory only."""
+    def test_confirmed_store_accepts_a_written_config(self, tmp_path: Path) -> None:
+        """Loading turns the int keys of the hash history into other types; the file is right all the same."""
         config = write_agent(tmp_path)
-        before = config.read_bytes()
         service = Service.load(config.parent)
-        service.description = "changed"
-        with (
-            patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
-            pytest.raises(PermissionError, match="in use"),
-        ):
-            service.store()
-        assert config.read_bytes() == before
+        service.hash_history[1700000000] = "bafybei"
+        service.store_confirmed()
+        assert json.loads(config.read_text())["hash_history"] == {
+            "1700000000": "bafybei"
+        }
 
 
 # ---------------------------------------------------------------------------

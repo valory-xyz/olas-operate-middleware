@@ -1208,7 +1208,6 @@ class Service(LocalResource):
     _deployment: t.Optional[Deployment] = None
 
     _file = CONFIG_JSON
-    _must_be_saved = True  # It holds the agent's on-chain id and Safe.
 
     @property
     def json(self) -> t.Dict:

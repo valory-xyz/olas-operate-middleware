@@ -1002,6 +1002,58 @@ class TestCompleteRecovery:
 
         assert logger_mock.warning.call_count >= 3  # lines 461, 465, 471 all trigger
 
+    def test_complete_recovery_moves_nothing_when_the_safes_cannot_be_saved(
+        self, tmp_path: Path
+    ) -> None:
+        """The recovered wallet would know no Safe; nothing is moved yet, so it can be tried again."""
+        manager = _make_manager(tmp_path)
+        bundle_id = "eb-test-id"
+        manager.data.last_prepared_bundle_id = bundle_id
+
+        new_root = manager.path / bundle_id / "new"
+        new_root.mkdir(parents=True, exist_ok=True)
+        new_keys_path = new_root / KEYS_DIR
+        new_keys_path.mkdir(parents=True, exist_ok=True)
+
+        type(manager.wallet_manager).password = PropertyMock(
+            side_effect=ValueError("not logged in")
+        )
+
+        mock_old_wallet = _make_wallet_mock()
+        mock_old_wallet.safe_chains = [CHAIN]
+        mock_old_wallet.safe_nonce = 42
+        manager.wallet_manager.__iter__ = MagicMock(
+            side_effect=lambda: iter([mock_old_wallet])
+        )
+
+        mock_new_wallet = MagicMock()
+        mock_new_wallet.address = NEW_EOA_ADDR
+        mock_new_wallet.ledger_type = LedgerType.ETHEREUM
+        mock_new_wallet.store_confirmed.side_effect = OSError("not written")
+
+        mock_new_wm = MagicMock()
+        mock_new_wm.__iter__ = MagicMock(side_effect=lambda: iter([mock_new_wallet]))
+
+        manager.data.new_agent_keys = {}
+        manager.service_manager.get_all_services.return_value = ([], None)
+
+        with (
+            patch(
+                "operate.wallet.wallet_recovery_manager.MasterWalletManager",
+                return_value=mock_new_wm,
+            ),
+            patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
+            patch(
+                "operate.wallet.wallet_recovery_manager.get_owners",
+                return_value=[NEW_EOA_ADDR, BACKUP_ADDR],
+            ),
+            patch("shutil.move") as move,
+        ):
+            with pytest.raises(OSError, match="not written"):
+                manager.complete_recovery()
+        move.assert_not_called()
+        assert manager.data.last_prepared_bundle_id == bundle_id
+
     def test_complete_recovery_exception_in_try_raises_runtime(
         self, tmp_path: Path
     ) -> None:

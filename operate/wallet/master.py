@@ -378,7 +378,6 @@ class EthereumMasterWallet(
 
     _file = ledger_type.config_file
     _key = ledger_type.key_file
-    _must_be_saved = True  # It holds the addresses of the Safes.
     _crypto_cls = EthereumCrypto
     # Wallets are loaded afresh per request, so the writers of the mnemonic file share a class-level lock.
     _mnemonic_file_lock = threading.Lock()
@@ -1295,7 +1294,7 @@ class EthereumMasterWallet(
             self.safe_chains.append(chain)
             self.safes[chain] = safe
             try:
-                self.store()
+                self.store_confirmed()
             except Exception:
                 logger.error(
                     f"Created the Master Safe {safe} on {chain.value} in {tx_hash}, but could not save it."

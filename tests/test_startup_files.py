@@ -730,10 +730,7 @@ class TestAgents:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The other agents' deployments are still answered."""
-        write_file(
-            home, "services/sc-2/config.json", {**SERVICE, "service_config_id": "sc-2"}
-        )
-        write_file(home, "services/sc-2/package/keep", "")
+        write_agent(home, "sc-2")
         forbid_reads(monkeypatch, home / DEPLOYMENT_FILE)
         with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
             answer = client.get("/api/v2/services/deployment")

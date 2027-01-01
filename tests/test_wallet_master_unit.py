@@ -861,7 +861,7 @@ class TestCreateSafe:
                 "operate.wallet.master.create_gnosis_safe",
                 return_value=(SAFE_ADDR, 42, "0xtxhash"),
             ) as mock_create,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             result = wallet.create_safe(Chain.GNOSIS)
         mock_create.assert_called_once()
@@ -1475,7 +1475,7 @@ class TestCreateSafeWithNoneSafes:
                 "operate.wallet.master.create_gnosis_safe",
                 return_value=(SAFE_ADDR, 42, "0xtxhash"),
             ),
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(Chain.GNOSIS)
 
@@ -1937,7 +1937,7 @@ class TestCreateSafeAutoAppliesCanonical:
                 return_value=(SAFE_ADDR, 1, "0xtxhash"),
             ),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(chain=Chain.GNOSIS)
 
@@ -1971,7 +1971,7 @@ class TestCreateSafeAutoAppliesCanonical:
                 return_value=(SAFE_ADDR, 1, "0xtxhash"),
             ),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(chain=Chain.GNOSIS, backup_owner=explicit_owner)
 

@@ -309,10 +309,6 @@ class TestOperateAppMissingCoverage:
         assert result["version"] == __version__
         assert result["home"] == str(obj._path)
 
-    # ═══════════════════════════════════════════════════════════════════════════════
-    # 3. create_app() infrastructure — nested functions & middleware
-    # ═══════════════════════════════════════════════════════════════════════════════
-
     def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -332,6 +328,11 @@ class TestOperateAppMissingCoverage:
             app.update_password_with_mnemonic("a phrase", "new-password")
         (address,) = json.loads(config.read_text())["agent_addresses"]
         assert (home / "keys" / address).exists()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3. create_app() infrastructure — nested functions & middleware
+# ═══════════════════════════════════════════════════════════════════════════════
 
 
 class TestCreateAppInfra:
@@ -3604,7 +3605,7 @@ class TestPutSafeAllChains:
                 )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         wallet_mock.update_backup_owner.assert_not_called()
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     def test_put_safe_all_chains_update_requires_password(self) -> None:
         """Update (canonical already set): missing password returns 400."""
@@ -3889,10 +3890,13 @@ class TestPutSafeAllChainsEdgeCases:
 
     @staticmethod
     def _put_all(
-        backup_owner: str, safes: Optional[dict] = None
+        backup_owner: str,
+        safes: Optional[dict] = None,
+        save_effect: Optional[Exception] = None,
     ) -> Tuple[Any, MagicMock]:
         m = _make_mock_operate_with_wallet(safes=safes)
         wallet_mock = m.wallet_manager.load.return_value
+        wallet_mock.store_confirmed.side_effect = save_effect
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as c:
@@ -3906,6 +3910,11 @@ class TestPutSafeAllChainsEdgeCases:
                 )
         return resp, wallet_mock
 
+    def test_link_backup_owner_that_cannot_be_saved_fails(self) -> None:
+        """A success would hide that no backup owner is linked."""
+        resp, _ = self._put_all(BACKUP_ADDR, safes={}, save_effect=OSError("in use"))
+        assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+
     def test_link_backup_owner_without_safes_stores_checksummed(self) -> None:
         """With no Safes, a lowercase address is stored checksummed."""
         resp, wallet_mock = self._put_all(BACKUP_ADDR, safes={})
@@ -3914,7 +3923,7 @@ class TestPutSafeAllChainsEdgeCases:
         checksummed = Web3.to_checksum_address(BACKUP_ADDR)
         assert resp.json()["canonical_backup_owner"] == checksummed
         assert wallet_mock.canonical_backup_owner == checksummed
-        wallet_mock.store.assert_called_once()
+        wallet_mock.store_confirmed.assert_called_once()
 
     @pytest.mark.parametrize(
         "safes",
@@ -3940,7 +3949,7 @@ class TestPutSafeAllChainsEdgeCases:
         assert resp.json()["error_code"] == "BACKUP_OWNER_INVALID"
         wallet_mock.update_backup_owner.assert_not_called()
         assert wallet_mock.canonical_backup_owner is None
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     def test_put_safe_all_chains_update_backup_owner_exception(self) -> None:
         """Exception during update_backup_owner is captured in results (lines 1045-1053)."""
@@ -4852,7 +4861,7 @@ class TestOwnerChangesRequirePassword:
     def _assert_nothing_changed(m: MagicMock) -> None:
         wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.update_backup_owner.assert_not_called()
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     @pytest.mark.parametrize(("method", "path", "body"), OWNER_CHANGE_REQUESTS)
     @pytest.mark.parametrize(

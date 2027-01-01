@@ -951,7 +951,13 @@ class ServiceManager:
                 ).get("events"),
             )
             chain_data.token = event_data["args"]["serviceId"]
-            service.store()
+            try:
+                service.store_confirmed()
+            except Exception:
+                self.logger.error(
+                    f"Minted service {chain_data.token} on {chain} for {service_config_id}, but could not save it."
+                )
+                raise
 
         # ── Mega-batch happy path ─────────────────────────────────
         # When starting from PRE_REGISTRATION, batch the entire

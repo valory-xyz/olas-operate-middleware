@@ -1168,6 +1168,7 @@ class TestDeployRecoveryModuleGate:
         home_chain: str = "ethereum",
         token: int = 7,
         minted_token: int = 42,
+        mint_save_effect: t.Optional[Exception] = None,
         staking_params: t.Optional[t.Callable[..., t.Dict]] = None,
         user_agent_id: int = 25,
         period_over: bool = False,
@@ -1192,6 +1193,7 @@ class TestDeployRecoveryModuleGate:
             tmp_path, token=token, home_chain=home_chain
         )
         service.path = tmp_path
+        service.store_confirmed.side_effect = mint_save_effect
         service.description = "new description"
         service.service_public_id.return_value = "valory/trader:0.1.0"
         chain_config.chain_data.user_params.use_staking = False
@@ -1392,6 +1394,25 @@ class TestDeployRecoveryModuleGate:
         updates = self._service_id_updates(run)
         assert [update["SERVICE_ID"] for update in updates] == [42]
         assert "SAFE_CONTRACT_ADDRESSES" in updates[0]
+
+    def test_a_minted_service_that_cannot_be_saved_is_not_deployed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Its bond would go to a service only the log knows of."""
+        error = OSError("config.json was not written.")
+        run = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            service_state=OnChainState.NON_EXISTENT,
+            is_update=False,
+            token=NON_EXISTENT_TOKEN,
+            mint_save_effect=error,
+        )
+
+        assert run["raised"] is error
+        run["sftxb"].get_deploy_data_from_safe.assert_not_called()
+        assert "Minted service 42 on gnosis for sc-test-id" in caplog.text
 
     @staticmethod
     def _no_staking_params(
@@ -3288,8 +3309,6 @@ class TestServiceMaintenance:
         drain_mock.assert_not_called()
         lock.release.assert_called_once_with()
 
-    # ── Section E: Lifecycle batching ────────────────────────────
-
     def test_skips_an_agent_with_a_forbidden_deployment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3323,6 +3342,9 @@ class TestServiceMaintenance:
             "skipped": ["sc-2:gnosis"],
             "failed": [],
         }
+
+
+# ── Section E: Lifecycle batching ────────────────────────────
 
 
 class TestTerminateAndUnbond:
