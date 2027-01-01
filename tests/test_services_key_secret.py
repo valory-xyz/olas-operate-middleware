@@ -671,7 +671,10 @@ def test_startup_removes_key_copies_after_stopping_services() -> None:
     """The daemon sweeps key copies only after it has stopped the services left running."""
     operate = _make_mock_operate()
     service_manager = operate.service_manager.return_value
-    service_manager.json = [{"service_config_id": "sc-1"}]
+    service_manager.get_all_services.return_value = (
+        [MagicMock(service_config_id="sc-1")],
+        True,
+    )
     service_manager.exists.return_value = True
     deployment = service_manager.load.return_value.deployment
     deployment.status = DeploymentStatus.DEPLOYED
