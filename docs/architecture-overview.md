@@ -40,6 +40,24 @@ At a durable level, the middleware coordinates four kinds of things at once:
 
 This is why the middleware is best understood as a coordinator rather than as a single-purpose deployment tool.
 
+## Files at start
+
+`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields every version of it has had. A damaged or missing file is replaced with its backup, and the start goes on.
+
+| File | Backups allowed | Damaged, none works | Missing, none works |
+|---|---|---|---|
+| `user.json` | newest | the start stops | the account is `missing` or `none` |
+| `wallets/ethereum.json` | newest | the start stops | the start stops if keys, agents or a wallet backup exist; else what an unfinished creation left moves to `wallets/incomplete_*` |
+| `pearl_store.json` | any of the five | the start stops | as on a first start |
+| `settings.json` | any of the five | defaults | defaults |
+| an agent's `config.json` | newest | the agent is unreadable | the agent is unreadable |
+| an agent's `deployment.json` | newest | defaults | defaults |
+
+- A file from a newer version is never damaged and never replaced: a shared one stops the start, an agent's one only makes that agent unusable.
+- A file that may not be read is never replaced.
+- With no usable backup, the damaged file and its backups stay as they are, except for files that start from defaults.
+- The copy made at an upgrade holds the account, wallets, keys, settings and agent configs, not the agents' own data. If it fails, the start goes on without it.
+
 ## Core system domains
 
 ### Service domain

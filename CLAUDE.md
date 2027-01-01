@@ -205,6 +205,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
 ### Where To Look First
 - Daemon, CLI entrypoint, HTTP API routes and request handling: `operate/cli.py`
 - Launch config, the launch token and the JSON-write rule: `operate/operate_http/launch.py`
+- Check and restore of the stored files at start, start failures and the upgrade copy: `operate/startup_files.py` (rules in `docs/architecture-overview.md#files-at-start`)
 - Per-route account, login and password checks (`declares()`): `operate/operate_http/route_checks.py`
 - Redaction of the middleware's stdout, stderr and root log handlers: `operate/redaction.py`
 - Service lifecycle and deployment logic: `operate/services/` - especially `manage.py`, `service.py`, `protocol.py`
