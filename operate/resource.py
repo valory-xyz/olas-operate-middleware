@@ -120,15 +120,31 @@ class LocalResource:
         data = json.loads(file.read_text(encoding="utf-8"))
         return cls.from_json(obj={**data, "path": path})
 
+    def _stored_path(self) -> Path:
+        """The file ``store`` writes."""
+        path = t.cast(Path, self.path)
+        return path if self._file is None else path / self._file
+
+    def _stored_text(self) -> str:
+        """The text ``store`` writes."""
+        return json.dumps(self.json, indent=2)
+
+    def _is_stored(self) -> bool:
+        """Whether the file holds this resource."""
+        try:
+            # As text: a loaded resource can hold other types, such as str keys for int ones.
+            return (
+                self._stored_path().read_text(encoding="utf-8") == self._stored_text()
+            )
+        except OSError:
+            return False
+
     def store(self) -> None:
         """Store local resource."""
         if self.path is None:
             raise RuntimeError(f"Cannot save {self}; Path value not provided.")
 
-        path = self.path
-        if self._file is not None:
-            path = path / self._file
-
+        path = self._stored_path()
         backups = backup_paths(path)
         bak0 = backups[0]
 
@@ -138,7 +154,7 @@ class LocalResource:
         is_written = False
         try:
             with replacing(path) as tmp_path:
-                tmp_path.write_text(json.dumps(self.json, indent=2), encoding="utf-8")
+                tmp_path.write_text(self._stored_text(), encoding="utf-8")
                 is_written = True
         except (PermissionError, FileNotFoundError):
             if not is_written:
@@ -157,11 +173,15 @@ class LocalResource:
         safe_file_operation(shutil.copy2, path, bak0)
 
     def store_confirmed(self) -> None:
-        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
-        self.store()
-        path = t.cast(Path, self.path)
-        if self._file is not None:
-            path = path / self._file
-        # As text: a loaded resource can hold other types, such as str keys for int ones.
-        if path.read_text(encoding="utf-8") != json.dumps(self.json, indent=2):
-            raise OSError(f"{path} was not written.")
+        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do; a failed backup is only logged."""
+        try:
+            self.store()
+        except OSError:
+            if not self._is_stored():
+                raise
+            logger.error(
+                f"Saved {self._stored_path()}, but not its backup.", exc_info=True
+            )
+            return
+        if not self._is_stored():
+            raise OSError(f"{self._stored_path()} was not written.")

@@ -895,7 +895,7 @@ class TestWalletRoutes:
         m.wallet_manager.exists.return_value = False
         new_wallet = MagicMock()
         new_wallet.json = {"address": "0xnew", "ledger_type": "ethereum"}
-        m.wallet_manager.create.return_value = (new_wallet, ["word1", "word2"])
+        m.create_wallet.return_value = (new_wallet, ["word1", "word2"])
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -3893,10 +3893,12 @@ class TestPutSafeAllChainsEdgeCases:
         backup_owner: str,
         safes: Optional[dict] = None,
         save_effect: Optional[Exception] = None,
+        update_effect: Any = None,
     ) -> Tuple[Any, MagicMock]:
         m = _make_mock_operate_with_wallet(safes=safes)
         wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.store_confirmed.side_effect = save_effect
+        wallet_mock.update_backup_owner.side_effect = update_effect
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as c:
@@ -3910,10 +3912,25 @@ class TestPutSafeAllChainsEdgeCases:
                 )
         return resp, wallet_mock
 
-    def test_link_backup_owner_that_cannot_be_saved_fails(self) -> None:
-        """A success would hide that no backup owner is linked."""
-        resp, _ = self._put_all(BACKUP_ADDR, safes={}, save_effect=OSError("in use"))
+    def test_link_backup_owner_that_cannot_be_saved_fails(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A success would hide that no backup owner is linked; the log keeps what was done on-chain."""
+        resp, _ = self._put_all(
+            BACKUP_ADDR,
+            safes={Chain.GNOSIS: "0x" + "b" * 40, Chain.BASE: "0x" + "c" * 40},
+            save_effect=OSError("in use"),
+            update_effect=[True, RuntimeError("no gas")],
+        )
         assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        (line,) = [
+            record.message
+            for record in caplog.records
+            if "Could not save the new backup owner" in record.message
+        ]
+        assert Web3.to_checksum_address(BACKUP_ADDR) in line
+        assert "'chain': 'gnosis', 'updated': True" in line
+        assert "'chain': 'base', 'updated': False, 'message': 'Failed: no gas'" in line
 
     def test_link_backup_owner_without_safes_stores_checksummed(self) -> None:
         """With no Safes, a lowercase address is stored checksummed."""

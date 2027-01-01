@@ -162,6 +162,8 @@ class _FileRule:
     any_backup: bool = False
     # A damaged file without a usable backup is deleted.
     has_defaults: bool = False
+    # Otherwise it may be good, so nothing takes its place.
+    skips_forbidden_backup: bool = False
 
 
 def _is_user_account(data: _Json) -> bool:
@@ -217,7 +219,7 @@ _SETTINGS = _FileRule(
     _is_settings, SETTINGS_JSON_VERSION, any_backup=True, has_defaults=True
 )
 _SERVICE_CONFIG = _FileRule(_is_service_config, SERVICE_CONFIG_VERSION)
-_DEPLOYMENT = _FileRule(_is_deployment, has_defaults=True)
+_DEPLOYMENT = _FileRule(_is_deployment, has_defaults=True, skips_forbidden_backup=True)
 
 
 def _state_of(path: Path, rule: _FileRule) -> _FileState:
@@ -261,8 +263,8 @@ def _backups_of(path: Path) -> t.List[Path]:
     return [backup for backup in backup_paths(path) if os.path.lexists(backup)]
 
 
-def move_unfinished_wallet(home: Path) -> t.List[str]:
-    """Move aside what an interrupted creation of the first wallet left, or return the signs of a finished wallet, which keep the files in place."""
+def finished_wallet_signs(home: Path) -> t.List[str]:
+    """What says that the first wallet was finished, so that its files may hold funds."""
     if os.path.lexists(home / _WALLET_FILE):
         return [_WALLET_FILE.as_posix()]
     signs = {
@@ -270,18 +272,21 @@ def move_unfinished_wallet(home: Path) -> t.List[str]:
         KEYS_DIR: _has_files(home / KEYS_DIR),
         SERVICES_DIR: _has_files(home / SERVICES_DIR),
     }
-    found = [name for name, is_there in signs.items() if is_there]
-    wallets = home / WALLETS_DIR
-    if found or not wallets.exists():
-        return found
+    return [name for name, is_there in signs.items() if is_there]
 
+
+def move_unfinished_wallet(home: Path) -> None:
+    """Move aside what an interrupted creation of the first wallet left; only for a home without ``finished_wallet_signs``."""
+    wallets = home / WALLETS_DIR
+    if not wallets.exists():
+        return
     leftovers = [
         path
         for path in wallets.iterdir()
         if not path.name.startswith(_INCOMPLETE_WALLET_PREFIX)
     ]
     if not leftovers:
-        return []
+        return
     aside = Path(
         tempfile.mkdtemp(
             prefix=f"{_INCOMPLETE_WALLET_PREFIX}{int(time())}_", dir=wallets
@@ -290,7 +295,6 @@ def move_unfinished_wallet(home: Path) -> t.List[str]:
     for path in leftovers:
         safe_file_operation(path.rename, aside / path.name)
     logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
-    return []
 
 
 class StartupFilesCheck:
@@ -348,8 +352,7 @@ class StartupFilesCheck:
         backups = _backups_of(path)
         for backup in backups if rule.any_backup else backups[:1]:
             backup_state = _state_of(backup, rule)
-            if backup_state is _FileState.FORBIDDEN:
-                # It may be good, so neither an older one nor the defaults take its place.
+            if backup_state is _FileState.FORBIDDEN and not rule.skips_forbidden_backup:
                 return _FileState.NOT_RESTORED
             if backup_state not in (_FileState.READABLE, _FileState.NEWER):
                 continue
@@ -379,13 +382,14 @@ class StartupFilesCheck:
         return _FileState.MISSING
 
     def _check_missing_wallet(self) -> None:
-        """Move aside what an interrupted creation of the first wallet left; any other missing wallet stops the start."""
-        found = move_unfinished_wallet(self._home)
-        if found:
+        """Stop the start if the wallet was finished; otherwise make way for a new one."""
+        signs = finished_wallet_signs(self._home)
+        if signs:
             logger.error(
-                f"{self._home / _WALLET_FILE} is missing, but there is data of a finished wallet: {', '.join(found)}."
+                f"{self._home / _WALLET_FILE} is missing, but there is data of a finished wallet: {', '.join(signs)}."
             )
             raise StartFailure(StartFailureCode.FILE_UNREADABLE, _WALLET_FILE)
+        move_unfinished_wallet(self._home)
 
     def _check_services(self) -> t.Set[str]:
         """Check each agent's files and return the folder names of the unreadable ones, which never stop the start."""

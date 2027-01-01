@@ -481,6 +481,25 @@ class TestForbiddenAndNewer:
         assert _snapshot(home) == before
 
     @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
+    def test_forbidden_older_backup_stops(
+        self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It may hold newer choices than the good backup after it."""
+        write_file(home, file, "")
+        write_file(home, f"{file}.0.bak", "")
+        write_file(home, f"{file}.1.bak", GOOD[file])
+        write_file(home, f"{file}.2.bak", GOOD[file])
+        before = _snapshot(home)
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / f"{file}.1.bak")
+            failure = _failure(home)
+        assert (failure.code, failure.file) == (
+            StartFailureCode.FILE_UNREADABLE,
+            Path(file),
+        )
+        assert _snapshot(home) == before
+
+    @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
     def test_newer_shared_file_stops(
         self, home: Path, file: str, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -610,23 +629,39 @@ class TestMissingWallet:
 
         assert created.status_code == HTTPStatus.OK, created.json()
         assert len(created.json()["mnemonic"]) == 12
-        asides = list((unfinished / "wallets").glob("incomplete_*"))
-        assert {path.name for aside in asides for path in aside.iterdir()} == left
+        moved = (unfinished / "wallets").glob("incomplete_*/*")
+        assert {path.name for path in moved} == left
 
-    @pytest.mark.parametrize("file", [WALLET_FILE, "keys/0x1", f"{WALLET_FILE}.0.bak"])
-    def test_wallet_route_moves_nothing_of_a_finished_wallet(
-        self, unfinished: Path, file: str
+    @pytest.mark.parametrize("has_leftover", [True, False])
+    @pytest.mark.parametrize(
+        ("file", "sign"),
+        [
+            (WALLET_FILE, WALLET_FILE),
+            ("keys/0x1", "keys"),
+            (SERVICE_FILE, "services"),
+            (f"{WALLET_FILE}.0.bak", "a backup of it"),
+        ],
+    )
+    def test_wallet_route_refuses_next_to_a_finished_wallet(
+        self,
+        unfinished: Path,
+        file: str,
+        sign: str,
+        has_leftover: bool,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Its files may hold funds, so the creation is refused instead."""
+        """Its files may hold funds, and a new wallet would hide that they are gone."""
         app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
         app.state.operate.password = PASSWORD
-        write_file(unfinished, "wallets/ethereum.mnemonic.json", "x")
+        if has_leftover:
+            write_file(unfinished, "wallets/ethereum.mnemonic.json", "x")
         write_file(unfinished, file, "{}")
         with launch_client(app) as client:
             before = _snapshot(unfinished / "wallets")
             response = client.post("/api/wallet", json={"ledger_type": "ethereum"})
         assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         assert _snapshot(unfinished / "wallets") == before
+        assert f"there is data of a finished one: {sign}." in caplog.text
 
 
 class TestAgents:
@@ -693,6 +728,41 @@ class TestAgents:
         deployment = Service.load(home / f"services/{SERVICE_ID}").deployment
         assert deployment.status != DeploymentStatus.DEPLOYED
 
+    @pytest.mark.parametrize("content", ["", {"status": 1}, None])
+    def test_forbidden_deployment_backup_gives_defaults(
+        self,
+        home: Path,
+        content: t.Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The agent stays readable, and the log says that its state is lost."""
+        deployment = write_file(home, DEPLOYMENT_FILE, content or "")
+        if content is None:
+            deployment.unlink()
+        write_file(home, f"{DEPLOYMENT_FILE}.0.bak", DEPLOYMENT)
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / f"{DEPLOYMENT_FILE}.0.bak")
+            assert self._validity(home) == ({SERVICE_ID: True}, [SERVICE_ID])
+        state = "missing" if content is None else "damaged"
+        assert (
+            f"deployment.json is {state}, and no backup of it can be used"
+            in caplog.text
+        )
+
+    def test_forbidden_config_backup_makes_the_agent_unreadable(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It may be good, so the older one is not used."""
+        write_file(home, SERVICE_FILE, "")
+        write_file(home, f"{SERVICE_FILE}.0.bak", SERVICE)
+        write_file(home, f"{SERVICE_FILE}.1.bak", SERVICE)
+        before = _snapshot(home / "services")
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / f"{SERVICE_FILE}.0.bak")
+            assert self._validity(home) == ({SERVICE_ID: False}, [])
+        assert _snapshot(home / "services") == before
+
     @pytest.mark.parametrize("content", ["", None])
     def test_damaged_package_does_not_stop_the_start(
         self, home: Path, content: t.Optional[str]
@@ -701,7 +771,7 @@ class TestAgents:
         package = home / f"services/{SERVICE_ID}/package/service.yaml"
         package.unlink()
         if content is not None:
-            write_file(home, f"services/{SERVICE_ID}/package/service.yaml", content)
+            package.write_text(content, encoding="utf-8")
         with patch(
             "operate.services.service.download_verified", side_effect=ConnectionError
         ):

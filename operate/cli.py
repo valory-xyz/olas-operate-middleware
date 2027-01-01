@@ -153,6 +153,7 @@ from operate.services.service import (
 from operate.settings import Settings
 from operate.startup_files import (
     StartupFilesCheck,
+    finished_wallet_signs,
     holds_account_data,
     make_upgrade_copy,
     move_unfinished_wallet,
@@ -173,7 +174,11 @@ from operate.validators import (
     SAFE_ID_RE,
     validated_safe_id,
 )
-from operate.wallet.master import InsufficientFundsException, MasterWalletManager
+from operate.wallet.master import (
+    InsufficientFundsException,
+    MasterWallet,
+    MasterWalletManager,
+)
 from operate.wallet.wallet_recovery_manager import (
     WalletRecoveryError,
     WalletRecoveryManager,
@@ -374,7 +379,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_keys(self._keys_manager)
 
     def _backup_operate_if_new_version(self) -> None:
-        """Copy the files that matter most if this is a new major or minor version, or the last one is unknown."""
+        """Copy the files that matter most for a new major or minor version, or if the version file is missing or damaged."""
         current_version = Version(__version__)
         version_file = self._path / VERSION_FILE
         try:
@@ -437,6 +442,18 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             password=password,
             path=self._path / USER_JSON,
         )
+
+    def create_wallet(
+        self, ledger_type: LedgerType
+    ) -> t.Tuple[MasterWallet, t.List[str]]:
+        """Create the first wallet, also after a creation that stopped halfway; raises if one was finished before."""
+        signs = finished_wallet_signs(self._path)
+        if signs:
+            raise FileExistsError(
+                f"No wallet created: there is data of a finished one: {', '.join(signs)}."
+            )
+        move_unfinished_wallet(self._path)
+        return self.wallet_manager.create(ledger_type=ledger_type)
 
     async def update_password(self, old_password: str, new_password: str) -> None:
         """Updates current password once the password limiter has checked ``old_password``, before any other password check can start."""
@@ -1166,11 +1183,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                     "mnemonic": None,
                 }
             )
-        # Otherwise a creation that stopped halfway would make every later one fail.
-        found = move_unfinished_wallet(manager.path.parent)
-        if found:
-            logger.warning(f"Creating a wallet next to {', '.join(found)}.")
-        wallet, mnemonic = manager.create(ledger_type=ledger_type)
+        wallet, mnemonic = operate.create_wallet(ledger_type=ledger_type)
         return JSONResponse(content={"wallet": wallet.json, "mnemonic": mnemonic})
 
     @app.post(
@@ -1425,7 +1438,13 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
             # Persist the canonical backup owner after all transactions complete.
             wallet.canonical_backup_owner = backup_owner
-            wallet.store_confirmed()
+            try:
+                wallet.store_confirmed()
+            except Exception:
+                logger.error(
+                    f"Could not save the new backup owner {backup_owner}; its changes per chain: {results}"
+                )
+                raise
 
             return JSONResponse(
                 content={

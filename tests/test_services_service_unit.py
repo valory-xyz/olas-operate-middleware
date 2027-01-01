@@ -141,14 +141,14 @@ class TestDetermineAgentId:
 
 
 # ---------------------------------------------------------------------------
-# Service.store
+# Service.store_confirmed
 # ---------------------------------------------------------------------------
 
 
-class TestStore:
-    """Tests for Service.store()."""
+class TestStoreConfirmed:
+    """Tests for Service.store_confirmed()."""
 
-    def test_confirmed_store_accepts_a_written_config(self, tmp_path: Path) -> None:
+    def test_accepts_a_written_config(self, tmp_path: Path) -> None:
         """Loading turns the int keys of the hash history into other types; the file is right all the same."""
         config = write_agent(tmp_path)
         service = Service.load(config.parent)
