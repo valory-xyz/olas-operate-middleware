@@ -72,6 +72,7 @@ from tests.stored_files import (
     DEPLOYMENT_FILE,
     SERVICE_ID,
     forbid_reads,
+    full_disk,
     write_agent,
     write_file,
 )
@@ -3309,10 +3310,9 @@ class TestServiceMaintenance:
         drain_mock.assert_not_called()
         lock.release.assert_called_once_with()
 
-    def test_skips_an_agent_with_a_forbidden_deployment(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The other agents are still looked at."""
+    @pytest.fixture
+    def agents(self, tmp_path: Path) -> Path:
+        """Two agents on Gnosis that were never built, in a home it returns."""
         chain_configs = {
             "gnosis": {
                 "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
@@ -3332,9 +3332,27 @@ class TestServiceMaintenance:
         }
         for service_id in (SERVICE_ID, "sc-2"):
             write_agent(tmp_path, service_id, chain_configs=chain_configs)
-        write_file(tmp_path, DEPLOYMENT_FILE, DEPLOYMENT)
-        forbid_reads(monkeypatch, tmp_path / DEPLOYMENT_FILE)
-        manager = _make_manager(tmp_path)
+        return tmp_path
+
+    def test_looks_at_agents_that_were_never_built_on_a_full_disk(
+        self, agents: Path
+    ) -> None:
+        """Nothing has to be written to know that they do not run."""
+        manager = _make_manager(agents)
+        manager.wallet_manager.load.return_value.safes = {}
+        with patch("operate.utils.os.replace", side_effect=full_disk):
+            result = manager.service_maintenance()
+        assert sorted(result.pop("skipped")) == [f"{SERVICE_ID}:gnosis", "sc-2:gnosis"]
+        assert result == {"processed": [], "failed": []}
+        assert not (agents / DEPLOYMENT_FILE).exists()
+
+    def test_skips_an_agent_with_a_forbidden_deployment(
+        self, agents: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other agents are still looked at."""
+        write_file(agents, DEPLOYMENT_FILE, DEPLOYMENT)
+        forbid_reads(monkeypatch, agents / DEPLOYMENT_FILE)
+        manager = _make_manager(agents)
         manager.wallet_manager.load.return_value.safes = {}
         # Without a Safe on the chain, an agent that was looked at is skipped.
         assert manager.service_maintenance() == {

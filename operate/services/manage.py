@@ -2787,7 +2787,10 @@ class ServiceManager:
             return result
         try:  # pylint: disable=too-many-nested-blocks
             for service in self.get_usable_services():
-                if service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES:
+                if (
+                    Deployment.exists_at(service.path)
+                    and service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES
+                ):
                     # A locally running/transitioning deployment must not race
                     # with maintenance transfers.
                     continue
