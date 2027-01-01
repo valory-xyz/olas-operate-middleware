@@ -48,11 +48,13 @@ def _back_up(path: Path) -> None:
     backups = backup_paths(path)
     with replacing(backups[0]) as tmp_path:
         safe_file_operation(shutil.copy2, path, tmp_path)
-        for newer, older in reversed(list(zip(backups, backups[1:]))):
-            if backups[0].exists() and newer.exists():
-                if older.exists():
-                    safe_file_operation(older.unlink)
-                safe_file_operation(newer.rename, older)
+        # Only up to the first gap: a refused move leaves one, and moving the backups after it would lose the oldest.
+        gap = next((i for i, backup in enumerate(backups) if not backup.exists()), None)
+        if gap is None:
+            gap = len(backups) - 1
+            safe_file_operation(backups[gap].unlink)
+        for i in range(gap, 0, -1):
+            safe_file_operation(backups[i - 1].rename, backups[i])
 
 
 class LocalResource:

@@ -292,6 +292,26 @@ def test_refused_backup_replace_costs_one_backup(tmp_path: Path) -> None:
     assert _save(key, "0x7") == ["0x7", "0x6", "0x4", "0x3", "0x2"]
 
 
+def test_refused_backup_move_costs_one_backup(tmp_path: Path) -> None:
+    """However often the newest backup cannot be moved, only the oldest is lost, and the next save fills the gap."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0x0")
+    key.path = tmp_path / "key.json"
+    newest = backup_paths(key.path)[0]
+    rename = Path.rename
+
+    def _rename(self: Path, target: Path) -> Path:
+        if self == newest:
+            raise PermissionError("in use")
+        return rename(self, target)
+
+    for number in range(N_BACKUPS):
+        _save(key, f"0x{number}")
+    with patch.object(Path, "rename", _rename):
+        for private_key in ("0x5", "0x6", "0x7"):
+            assert _save(key, private_key) == ["0x4", None, "0x3", "0x2", "0x1"]
+    assert _save(key, "0x8") == ["0x8", "0x4", "0x3", "0x2", "0x1"]
+
+
 def test_store_confirmed_saves_when_the_old_file_cannot_be_backed_up(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
