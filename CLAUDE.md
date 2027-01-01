@@ -317,4 +317,8 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 
 ## Version Management
 
-Version lives in `[project].version` in `pyproject.toml`, mirrored in `uv.lock`. A PR that bumps the version updates both: edit `pyproject.toml`, then run `uv lock`. `operate/__init__.py` reads it at runtime into `__version__` from the installed package metadata. Release process handled via GitHub Actions (`.github/workflows/release.yml`).
+The version comes from the release tag: `.github/workflows/release.yml` sets it from the tag before it builds the package.
+
+- `0.0.0` in `pyproject.toml` and `uv.lock` is a placeholder that nobody bumps
+- Never reuse a tag: PyPI doesn't accept a version twice
+- A build from a git commit reports `0.0.0`. `operate/__init__.py` reads the version at runtime into `__version__` from the installed package metadata
