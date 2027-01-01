@@ -264,9 +264,13 @@ class BridgeManager:
         """Get the provider that owns a request."""
         return self._providers[request.provider_id]
 
-    def execute_request(self, request: ProviderRequest) -> None:
-        """Execute a single quoted request."""
-        self.provider_for(request).execute(request)
+    def execute_request(
+        self,
+        request: ProviderRequest,
+        on_signed: t.Optional[t.Callable[[], None]] = None,
+    ) -> None:
+        """Execute a single quoted request; see ``Provider.execute``."""
+        self.provider_for(request).execute(request, on_signed)
 
     def _sanitize(self, requests_params: t.List) -> None:
         """Sanitize quote requests."""

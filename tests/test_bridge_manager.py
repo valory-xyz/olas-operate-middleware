@@ -383,4 +383,4 @@ class TestBridgeManagerQuoteRequests:
 
         manager.execute_request(request)
 
-        mock_provider.execute.assert_called_once_with(request)
+        mock_provider.execute.assert_called_once_with(request, None)

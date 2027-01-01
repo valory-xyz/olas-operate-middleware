@@ -26,9 +26,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests as req_lib
+from autonomy.chain.exceptions import TxNotConfirmedError
 from web3 import Web3
 from web3.datastructures import AttributeDict
-from web3.exceptions import BlockNotFound, TimeExhausted, TransactionNotFound
+from web3.exceptions import BlockNotFound, TransactionNotFound
 
 from operate.bridge.providers.mayan_provider import (
     MAYAN_EXPLORER_URL,
@@ -44,6 +45,7 @@ from operate.bridge.providers.provider import (
     ERC20_APPROVE_SELECTOR,
     ERC20_TRANSFER_SELECTOR,
     ExecutionData,
+    FailureState,
     MESSAGE_REQUIREMENTS_QUOTE_FAILED,
     Provider,
     ProviderRequest,
@@ -460,7 +462,7 @@ class TestProviderBase:
         assert req.execution_data.from_tx_hash == mock_settler.tx_hash
 
     def test_execute_txsettler_time_exhausted(self) -> None:
-        """execute() tolerates TimeExhausted on the final tx."""
+        """execute() tolerates an unconfirmed transaction on the final tx."""
         tx: t.Dict[str, t.Any] = {
             "to": "0x" + "a" * 40,
             "gas": 21_000,
@@ -473,7 +475,9 @@ class TestProviderBase:
 
         mock_settler = MagicMock()
         mock_settler.transact.return_value = mock_settler
-        mock_settler.settle.side_effect = TimeExhausted("timed out")
+        mock_settler.settle.side_effect = TxNotConfirmedError(
+            "timed out", tx_hash="0x" + "f" * 64
+        )
         mock_settler.tx_hash = "0x" + "f" * 64
 
         with (
@@ -510,7 +514,9 @@ class TestProviderBase:
 
         mock_settler = MagicMock()
         mock_settler.transact.return_value = mock_settler
-        mock_settler.settle.side_effect = TimeExhausted("timed out")
+        mock_settler.settle.side_effect = TxNotConfirmedError(
+            "timed out", tx_hash="0x" + "f" * 64
+        )
         mock_settler.tx_hash = "0x" + "f" * 64
 
         with (
@@ -551,7 +557,9 @@ class TestProviderBase:
         settled.tx_hash = "0x" + "e" * 64
         unsettled = MagicMock()
         unsettled.transact.return_value = unsettled
-        unsettled.settle.side_effect = TimeExhausted("timed out")
+        unsettled.settle.side_effect = TxNotConfirmedError(
+            "timed out", tx_hash="0x" + "f" * 64
+        )
         unsettled.tx_hash = "0x" + "f" * 64
 
         with (
@@ -990,21 +998,41 @@ class TestRelayProviderUnit:
     @pytest.mark.parametrize(
         ("from_tx_hash", "message", "receipt", "expected"),
         [
-            (None, None, None, True),
-            ("0x" + "d" * 64, RelayExecutionStatus.FAILURE.value, None, True),
-            ("0x" + "d" * 64, RelayExecutionStatus.REFUND.value, None, True),
-            ("0x" + "d" * 64, "unknown", {"status": 0}, True),
-            ("0x" + "d" * 64, "unknown", TransactionNotFound("gone"), True),
-            ("0x" + "d" * 64, "unknown", {"status": 1}, False),
-            ("0x" + "d" * 64, None, ConnectionError("rpc down"), False),
+            (None, None, None, FailureState.FINAL),
+            (
+                "0x" + "d" * 64,
+                RelayExecutionStatus.FAILURE.value,
+                None,
+                FailureState.FINAL,
+            ),
+            (
+                "0x" + "d" * 64,
+                RelayExecutionStatus.REFUND.value,
+                None,
+                FailureState.FINAL,
+            ),
+            ("0x" + "d" * 64, "unknown", {"status": 0}, FailureState.FINAL),
+            (
+                "0x" + "d" * 64,
+                "unknown",
+                TransactionNotFound("gone"),
+                FailureState.MISSING,
+            ),
+            ("0x" + "d" * 64, "unknown", {"status": 1}, FailureState.UNDELIVERED),
+            (
+                "0x" + "d" * 64,
+                None,
+                ConnectionError("rpc down"),
+                FailureState.UNREADABLE,
+            ),
         ],
     )
-    def test_failure_is_final_only_when_nothing_can_still_be_filled(
+    def test_failure_state_without_stored_transactions(
         self,
         from_tx_hash: t.Optional[str],
         message: t.Optional[str],
         receipt: t.Any,
-        expected: bool,
+        expected: FailureState,
     ) -> None:
         """A mined deposit stays unsettled until Relay itself reports failure or refund."""
         provider = _make_relay_provider()
@@ -1026,7 +1054,7 @@ class TestRelayProviderUnit:
                 mock_w3.eth.get_transaction_receipt.return_value = receipt
             mock_api.return_value = MagicMock(api=mock_w3)
 
-            assert provider.failure_is_final(req) is expected
+            assert provider.failure_state(req) == expected
 
     def test_provider_without_terminal_status_never_settles_a_mined_deposit(
         self,
@@ -1043,7 +1071,7 @@ class TestRelayProviderUnit:
             mock_w3.eth.get_transaction_receipt.return_value = {"status": 1}
             mock_api.return_value = MagicMock(api=mock_w3)
 
-            assert _ConcreteProvider().failure_is_final(req) is False
+            assert _ConcreteProvider().failure_state(req) == FailureState.UNDELIVERED
 
     @pytest.mark.parametrize("client_status", ["REFUNDED", "FAILED"])
     def test_mayan_terminal_status_settles_a_mined_deposit(
@@ -1075,7 +1103,7 @@ class TestRelayProviderUnit:
             mock_api.return_value = MagicMock(api=mock_w3)
 
             assert req.status == ProviderRequestStatus.EXECUTION_FAILED
-            assert provider.failure_is_final(req) is True
+            assert provider.failure_state(req) == FailureState.FINAL
 
     def test_execution_status_str_is_value(self) -> None:
         """Relay execution statuses render as the raw Relay status string."""

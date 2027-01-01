@@ -36,6 +36,7 @@ from web3.exceptions import TransactionNotFound
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import (
     ExecutionData,
+    FailureState,
     ProviderRequest,
     ProviderRequestStatus,
     QuoteData,
@@ -198,9 +199,11 @@ class FakeProvider:
             request.status = outcome
         return {"tx_hash": "0x" + "e" * 64, "explorer_link": "https://relay.link/x"}
 
-    def failure_is_final(self, request: ProviderRequest) -> bool:
+    def failure_state(self, request: ProviderRequest) -> FailureState:
         """Final unless the target token is configured as still unconfirmed."""
-        return request.params["to"]["token"] not in self.bridge.unconfirmed
+        if request.params["to"]["token"] in self.bridge.unconfirmed:
+            return FailureState.UNDELIVERED
+        return FailureState.FINAL
 
 
 def _deposit_tx(request: ProviderRequest) -> t.Dict:

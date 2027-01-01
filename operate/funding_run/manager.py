@@ -49,7 +49,11 @@ from operate.bridge.bridge_manager import (
     BridgeManager,
     DEFAULT_BUNDLE_VALIDITY_PERIOD,
 )
-from operate.bridge.providers.provider import ProviderRequest, ProviderRequestStatus
+from operate.bridge.providers.provider import (
+    FailureState,
+    ProviderRequest,
+    ProviderRequestStatus,
+)
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import (
     BackupOwnerChangedError,
@@ -843,7 +847,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         """Whether a failed request may still deliver, so resending could pay twice."""
         return any(
             request.status == ProviderRequestStatus.EXECUTION_FAILED
-            and not self.bridge_manager.provider_for(request).failure_is_final(request)
+            and self.bridge_manager.provider_for(request).failure_state(request)
+            != FailureState.FINAL
             for request in requests
         )
 
