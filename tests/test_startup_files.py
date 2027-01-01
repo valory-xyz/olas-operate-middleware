@@ -30,11 +30,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from eth_account import Account
 
 from operate.cli import OperateApp, _daemon, create_app
 from operate.constants import OPERATE, VERSION_FILE
 from operate.migration import DEFAULT_TRADER_ENV_VARS
-from operate.operate_types import DeploymentStatus, EncryptedData, LedgerType
+from operate.operate_types import DeploymentStatus, LedgerType
 from operate.services.service import SERVICE_CONFIG_VERSION, Service
 from operate.startup_files import (
     StartFailure,
@@ -580,11 +581,10 @@ class TestMissingWallet:
     @pytest.mark.parametrize(
         "failing_write",
         [
-            (EncryptedData, "store"),
-            (Path, "write_text"),
+            (Account, "encrypt"),
             (EthereumMasterWallet, "store"),
         ],
-        ids=["mnemonic", "key", "config"],
+        ids=["key", "config"],
     )
     def test_wallet_route_works_after_a_creation_that_stopped(
         self,
@@ -601,6 +601,7 @@ class TestMissingWallet:
                 failed = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert failed.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             left = {path.name for path in (unfinished / "wallets").iterdir()}
+            assert "ethereum.mnemonic.json" in left
 
             created = client.post("/api/wallet", json={"ledger_type": "ethereum"})
 

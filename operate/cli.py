@@ -1166,7 +1166,9 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
                 }
             )
         # Otherwise a creation that stopped halfway would make every later one fail.
-        move_unfinished_wallet(operate._path)
+        found = move_unfinished_wallet(manager.path.parent)
+        if found:
+            logger.warning(f"Creating a wallet next to {', '.join(found)}.")
         wallet, mnemonic = manager.create(ledger_type=ledger_type)
         return JSONResponse(content={"wallet": wallet.json, "mnemonic": mnemonic})
 
