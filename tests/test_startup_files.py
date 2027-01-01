@@ -34,7 +34,7 @@ import pytest
 from operate.cli import OperateApp, _daemon, create_app
 from operate.constants import OPERATE, VERSION_FILE
 from operate.migration import DEFAULT_TRADER_ENV_VARS
-from operate.operate_types import DeploymentStatus, LedgerType
+from operate.operate_types import DeploymentStatus, EncryptedData, LedgerType
 from operate.services.service import SERVICE_CONFIG_VERSION, Service
 from operate.startup_files import (
     StartFailure,
@@ -44,6 +44,7 @@ from operate.startup_files import (
     start_failure_of,
 )
 from operate.utils import is_disk_full
+from operate.wallet.master import EthereumMasterWallet
 
 from tests.constants import TEST_LAUNCH_CONFIG, launch_client
 
@@ -575,6 +576,53 @@ class TestMissingWallet:
         assert _failure(unfinished).file == Path(WALLET_FILE)
         assert _snapshot(unfinished) == before
         assert "ethereum.json is missing, but there is data of" in caplog.text
+
+    @pytest.mark.parametrize(
+        "failing_write",
+        [
+            (EncryptedData, "store"),
+            (Path, "write_text"),
+            (EthereumMasterWallet, "store"),
+        ],
+        ids=["mnemonic", "key", "config"],
+    )
+    def test_wallet_route_works_after_a_creation_that_stopped(
+        self,
+        unfinished: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        failing_write: t.Tuple[type, str],
+    ) -> None:
+        """Whichever file could not be written, the next try needs no restart."""
+        app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
+        app.state.operate.password = PASSWORD
+        with launch_client(app) as client:
+            with monkeypatch.context() as patched:
+                patched.setattr(*failing_write, _full_disk)
+                failed = client.post("/api/wallet", json={"ledger_type": "ethereum"})
+            assert failed.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+            left = {path.name for path in (unfinished / "wallets").iterdir()}
+
+            created = client.post("/api/wallet", json={"ledger_type": "ethereum"})
+
+        assert created.status_code == HTTPStatus.OK, created.json()
+        assert len(created.json()["mnemonic"]) == 12
+        asides = list((unfinished / "wallets").glob("incomplete_*"))
+        assert {path.name for aside in asides for path in aside.iterdir()} == left
+
+    @pytest.mark.parametrize("file", [WALLET_FILE, "keys/0x1", f"{WALLET_FILE}.0.bak"])
+    def test_wallet_route_moves_nothing_of_a_finished_wallet(
+        self, unfinished: Path, file: str
+    ) -> None:
+        """Its files may hold funds, so the creation is refused instead."""
+        app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
+        app.state.operate.password = PASSWORD
+        _write(unfinished, "wallets/ethereum.mnemonic.json", "x")
+        _write(unfinished, file, "{}")
+        with launch_client(app) as client:
+            before = _snapshot(unfinished / "wallets")
+            response = client.post("/api/wallet", json={"ledger_type": "ethereum"})
+        assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert _snapshot(unfinished / "wallets") == before
 
 
 class TestAgents:

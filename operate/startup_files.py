@@ -254,6 +254,38 @@ def _backups_of(path: Path) -> t.List[Path]:
     return [backup for backup in backup_paths(path) if os.path.lexists(backup)]
 
 
+def move_unfinished_wallet(home: Path) -> t.List[str]:
+    """Move aside what an interrupted creation of the first wallet left, or return the signs of a finished wallet, which keep the files in place."""
+    if os.path.lexists(home / _WALLET_FILE):
+        return [_WALLET_FILE.as_posix()]
+    signs = {
+        "a backup of it": bool(_backups_of(home / _WALLET_FILE)),
+        KEYS_DIR: _has_files(home / KEYS_DIR),
+        SERVICES_DIR: _has_files(home / SERVICES_DIR),
+    }
+    found = [name for name, is_there in signs.items() if is_there]
+    wallets = home / WALLETS_DIR
+    if found or not wallets.exists():
+        return found
+
+    leftovers = [
+        path
+        for path in wallets.iterdir()
+        if not path.name.startswith(_INCOMPLETE_WALLET_PREFIX)
+    ]
+    if not leftovers:
+        return []
+    aside = Path(
+        tempfile.mkdtemp(
+            prefix=f"{_INCOMPLETE_WALLET_PREFIX}{int(time())}_", dir=wallets
+        )
+    )
+    for path in leftovers:
+        safe_file_operation(path.rename, aside / path.name)
+    logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
+    return []
+
+
 class StartupFilesCheck:
     """Checks the stored files and restores damaged or missing ones, before anything else reads them."""
 
@@ -338,36 +370,12 @@ class StartupFilesCheck:
 
     def _check_missing_wallet(self) -> None:
         """Move aside what an interrupted creation of the first wallet left; any other missing wallet stops the start."""
-        signs = {
-            "a backup of it": bool(_backups_of(self._home / _WALLET_FILE)),
-            KEYS_DIR: _has_files(self._home / KEYS_DIR),
-            SERVICES_DIR: _has_files(self._home / SERVICES_DIR),
-        }
-        found = [name for name, is_there in signs.items() if is_there]
+        found = move_unfinished_wallet(self._home)
         if found:
             logger.error(
                 f"{self._home / _WALLET_FILE} is missing, but there is data of a finished wallet: {', '.join(found)}."
             )
             raise StartFailure(StartFailureCode.FILE_UNREADABLE, _WALLET_FILE)
-
-        wallets = self._home / WALLETS_DIR
-        if not wallets.exists():
-            return
-        leftovers = [
-            path
-            for path in wallets.iterdir()
-            if not path.name.startswith(_INCOMPLETE_WALLET_PREFIX)
-        ]
-        if not leftovers:
-            return
-        aside = Path(
-            tempfile.mkdtemp(
-                prefix=f"{_INCOMPLETE_WALLET_PREFIX}{int(time())}_", dir=wallets
-            )
-        )
-        for path in leftovers:
-            safe_file_operation(path.rename, aside / path.name)
-        logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
 
     def _check_services(self) -> t.Set[str]:
         """Check each agent's files and return the folder names of the unreadable ones, which never stop the start."""

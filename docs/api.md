@@ -390,6 +390,8 @@ Get all wallets.
 
 Create a new wallet.
 
+Files that an earlier creation left when it stopped halfway are moved to `wallets/incomplete_*` first, so the request can simply be sent again. They stay where they are, and the creation fails, if keys, agents, a wallet backup or the wallet's config say that the wallet was finished.
+
 **Request Body:**
 
 ```json
