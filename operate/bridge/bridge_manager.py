@@ -19,16 +19,12 @@
 # ------------------------------------------------------------------------------
 """Bridge manager."""
 
-import json
 import logging
 import time
 import typing as t
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
-from typing import cast
 
-from deepdiff import DeepDiff
 from web3 import Web3
 
 from operate.bridge.providers.balancer_provider import (
@@ -49,14 +45,10 @@ from operate.bridge.providers.provider import (
 )
 from operate.bridge.providers.relay_provider import RelayProvider
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import InsufficientFundsException
-from operate.operate_types import Chain, ChainAmounts
-from operate.resource import LocalResource
-from operate.utils.gnosis import get_assets_balances
+from operate.operate_types import Chain
 from operate.wallet.master import MasterWalletManager
 
 DEFAULT_BUNDLE_VALIDITY_PERIOD = 3 * 60
-EXECUTED_BUNDLES_PATH = "executed"
 BRIDGE_REQUEST_BUNDLE_PREFIX = "rb-"
 
 RELAY_PROVIDER_ID = "relay-provider"
@@ -129,7 +121,7 @@ def _is_one_of(address: t.Optional[str], *candidates: t.Optional[str]) -> bool:
 
 
 @dataclass
-class ProviderRequestBundle(LocalResource):
+class ProviderRequestBundle:
     """ProviderRequestBundle"""
 
     requests_params: t.List[t.Dict]
@@ -137,87 +129,18 @@ class ProviderRequestBundle(LocalResource):
     timestamp: int
     id: str
 
-    def get_from_chains(self) -> set[Chain]:
-        """Get 'from' chains."""
-        return {
-            Chain(request.params["from"]["chain"]) for request in self.provider_requests
-        }
-
-    def get_from_addresses(self, chain: Chain) -> set[str]:
-        """Get 'from' addresses."""
-        chain_str = chain.value
-        return {
-            request.params["from"]["address"]
-            for request in self.provider_requests
-            if request.params["from"]["chain"] == chain_str
-        }
-
-    def get_from_tokens(self, chain: Chain) -> set[str]:
-        """Get 'from' tokens."""
-        chain_str = chain.value
-        return {
-            request.params["from"]["token"]
-            for request in self.provider_requests
-            if request.params["from"]["chain"] == chain_str
-        }
-
-
-@dataclass
-class BridgeManagerData(LocalResource):
-    """BridgeManagerData"""
-
-    path: Path
-    version: int = 1
-    last_requested_bundle: t.Optional[ProviderRequestBundle] = None
-    last_executed_bundle_id: t.Optional[str] = None
-
-    _file = "bridge.json"
-
-    # TODO Migrate to LocalResource?
-    # It can be inconvenient that all local resources create an empty resource
-    # if the file is corrupted. For example, if a service configuration is
-    # corrupted, we might want to halt execution, because otherwise, the application
-    # could continue as if the user is creating a service from scratch.
-    # For the bridge manager data, it's harmless, because its memory
-    # is limited to the process of getting and executing a quote.
-    @classmethod  # Overrides from LocalResource
-    def load(cls, path: Path) -> "LocalResource":
-        """Load local resource."""
-
-        file = path / cls._file
-        if not file.exists():
-            BridgeManagerData(path=path).store()
-
-        try:
-            super().load(path=file)
-        except (json.JSONDecodeError, KeyError):
-            new_file = path / f"invalid_{int(time.time())}_{cls._file}"
-            file.rename(new_file)
-            BridgeManagerData(path=path).store()
-
-        return super().load(path)
-
 
 class BridgeManager:
     """BridgeManager"""
 
     def __init__(
         self,
-        path: Path,
         wallet_manager: MasterWalletManager,
         logger: logging.Logger,
-        bundle_validity_period: int = DEFAULT_BUNDLE_VALIDITY_PERIOD,
     ) -> None:
         """Initialize bridge manager."""
-        self.path = path
         self.wallet_manager = wallet_manager
         self.logger = logger
-        self.bundle_validity_period = bundle_validity_period
-        self.path.mkdir(exist_ok=True)
-        (self.path / EXECUTED_BUNDLES_PATH).mkdir(exist_ok=True)
-        self.data: BridgeManagerData = cast(
-            BridgeManagerData, BridgeManagerData.load(path)
-        )
         self._native_bridge_providers = {
             provider_id: NativeBridgeProvider(
                 config["bridge_contract_adaptor_class"](
@@ -252,33 +175,6 @@ class BridgeManager:
             wallet_manager=wallet_manager,
             logger=logger,
         )
-
-        # Clear any cached bundle that references a provider removed in a prior version
-        # to prevent KeyError on execute_bundle after upgrade.
-        if self.data.last_requested_bundle:
-            stale_providers = {
-                req.provider_id
-                for req in self.data.last_requested_bundle.provider_requests
-                if req.provider_id not in self._providers
-            }
-            # Also check fallback_provider_ids for stale references
-            for req in self.data.last_requested_bundle.provider_requests:
-                if req.fallback_provider_ids:
-                    stale_providers |= {
-                        pid
-                        for pid in req.fallback_provider_ids
-                        if pid not in self._providers
-                    }
-            if stale_providers:
-                self.logger.warning(
-                    f"[BRIDGE MANAGER] Clearing cached bundle: unknown providers {stale_providers}."
-                )
-                self.data.last_requested_bundle = None
-                self._store_data()
-
-    def _store_data(self) -> None:
-        self.logger.info("[BRIDGE MANAGER] Storing data to file.")
-        self.data.store()
 
     @staticmethod
     def swap_source_token(chain: Chain, carrier: str, target: str) -> str:
@@ -331,45 +227,8 @@ class BridgeManager:
 
         return chain
 
-    def _get_updated_bundle(
-        self, requests_params: t.List[t.Dict], force_update: bool
-    ) -> ProviderRequestBundle:
-        """Ensures to return a valid (non expired) bundle for the given inputs."""
-
-        now = int(time.time())
-        bundle = self.data.last_requested_bundle
-        create_new_bundle = False
-
-        if not bundle:
-            self.logger.info("[BRIDGE MANAGER] No last bundle.")
-            create_new_bundle = True
-        elif DeepDiff(requests_params, bundle.requests_params):
-            self.logger.info("[BRIDGE MANAGER] Different requests params.")
-            create_new_bundle = True
-        elif force_update:
-            self.logger.info("[BRIDGE MANAGER] Force bundle update.")
-            self.quote_bundle(bundle)
-            self._store_data()
-        elif now > bundle.timestamp + self.bundle_validity_period:
-            self.logger.info("[BRIDGE MANAGER] Bundle expired.")
-            self.quote_bundle(bundle)
-            self._store_data()
-
-        if not bundle or create_new_bundle:
-            bundle = self._create_quoted_bundle(requests_params)
-            self.data.last_requested_bundle = bundle
-            self._store_data()
-
-        return bundle
-
     def quote_requests(self, requests_params: t.List[t.Dict]) -> ProviderRequestBundle:
-        """Create and quote a bundle without caching it.
-
-        Unlike ``bridge_refill_requirements``, this never touches
-        ``last_requested_bundle``, so callers with their own persistence (the
-        funding run) do not overwrite a bundle the Transak/bridge flow is
-        waiting to execute.
-        """
+        """Create and quote a bundle; the caller keeps it."""
         self._sanitize(requests_params)
         self._raise_if_invalid(requests_params)
         return self._create_quoted_bundle(requests_params)
@@ -405,9 +264,13 @@ class BridgeManager:
         """Get the provider that owns a request."""
         return self._providers[request.provider_id]
 
-    def execute_request(self, request: ProviderRequest) -> None:
-        """Execute a single quoted request outside any cached bundle."""
-        self.provider_for(request).execute(request)
+    def execute_request(
+        self,
+        request: ProviderRequest,
+        on_signed: t.Optional[t.Callable[[], None]] = None,
+    ) -> None:
+        """Execute a single quoted request; see ``Provider.execute``."""
+        self.provider_for(request).execute(request, on_signed)
 
     def _sanitize(self, requests_params: t.List) -> None:
         """Sanitize quote requests."""
@@ -447,141 +310,6 @@ class BridgeManager:
                 raise ValueError(
                     f"Invalid input: 'to' address {to_address} does not match Master EOA nor Master Safe on chain {Chain(to_chain).name}."
                 )
-
-    def bridge_refill_requirements(
-        self, requests_params: t.List[t.Dict], force_update: bool = False
-    ) -> t.Dict:
-        """Get bridge refill requirements."""
-        self._sanitize(requests_params)
-        self._raise_if_invalid(requests_params)
-        self.logger.info(
-            f"[BRIDGE MANAGER] Quote requests count: {len(requests_params)}."
-        )
-
-        bundle = self._get_updated_bundle(requests_params, force_update)
-
-        balances = ChainAmounts()
-        for chain in bundle.get_from_chains():
-            ledger_api = self.wallet_manager.load(chain.ledger_type).ledger_api(chain)
-            balances[chain.value] = get_assets_balances(
-                ledger_api=ledger_api,
-                asset_addresses={ZERO_ADDRESS} | bundle.get_from_tokens(chain),
-                addresses=bundle.get_from_addresses(chain),
-            )
-
-        bridge_total_requirements = self.bridge_total_requirements(bundle)
-
-        bridge_refill_requirements = ChainAmounts.shortfalls(
-            bridge_total_requirements, balances
-        )
-
-        is_refill_required = any(
-            amount > 0
-            for from_addresses in bridge_refill_requirements.values()
-            for from_tokens in from_addresses.values()
-            for amount in from_tokens.values()
-        )
-
-        status_json = self.get_status_json(bundle.id)
-        status_json.update(
-            {
-                "balances": balances.json,
-                "bridge_refill_requirements": bridge_refill_requirements.json,
-                "bridge_total_requirements": bridge_total_requirements.json,
-                "expiration_timestamp": bundle.timestamp + self.bundle_validity_period,
-                "is_refill_required": is_refill_required,
-            }
-        )
-        return status_json
-
-    def execute_bundle(self, bundle_id: str) -> t.Dict:
-        """Execute the bundle"""
-
-        self.logger.info(f"[BRIDGE MANAGER] Executing bundle {bundle_id}.")
-
-        bundle = self.data.last_requested_bundle
-
-        if not bundle:
-            raise RuntimeError("[BRIDGE MANAGER] No bundle.")
-
-        if bundle.id != bundle_id:
-            raise RuntimeError(
-                f"Quote bundle id {bundle_id} does not match last requested bundle id {bundle.id}."
-            )
-
-        requirements = self.bridge_refill_requirements(bundle.requests_params)
-        self.data.last_requested_bundle = None
-        self.data.last_executed_bundle_id = bundle_id
-        bundle_path = self.path / EXECUTED_BUNDLES_PATH / f"{bundle.id}.json"
-        bundle.path = bundle_path
-        self._store_data()
-        bundle.store()
-
-        if requirements["is_refill_required"]:
-            self.logger.warning(
-                f"[BRIDGE MANAGER] Refill requirements not satisfied for bundle id {bundle_id}."
-            )
-
-        self.logger.info("[BRIDGE MANAGER] Executing quotes.")
-
-        for request in bundle.provider_requests:
-            provider = self._providers[request.provider_id]
-            try:
-                provider.execute(request)
-            except InsufficientFundsException:
-                self._store_data()
-                bundle.store()
-                raise
-            self._store_data()
-
-        self._store_data()
-        bundle.store()
-        self.logger.info(f"[BRIDGE MANAGER] Bundle id {bundle_id} executed.")
-        return self.get_status_json(bundle_id)
-
-    def get_status_json(self, bundle_id: str) -> t.Dict:
-        """Get execution status of bundle."""
-        bundle = self.data.last_requested_bundle
-
-        if bundle is not None and bundle.id == bundle_id:
-            pass
-        else:
-            bundle_path = self.path / EXECUTED_BUNDLES_PATH / f"{bundle_id}.json"
-            if bundle_path.exists():
-                bundle = cast(
-                    ProviderRequestBundle, ProviderRequestBundle.load(bundle_path)
-                )
-                bundle.path = bundle_path  # TODO backport to resource.py ?
-            else:
-                raise FileNotFoundError(f"Bundle with ID {bundle_id} does not exist.")
-
-        initial_status = [request.status for request in bundle.provider_requests]
-
-        provider_request_status = []
-        for request in bundle.provider_requests:
-            provider = self._providers[request.provider_id]
-            provider_request_status.append(provider.status_json(request))
-
-        updated_status = [request.status for request in bundle.provider_requests]
-
-        if initial_status != updated_status and bundle.path is not None:
-            bundle.store()
-
-        return {
-            "id": bundle.id,
-            "bridge_request_status": provider_request_status,
-        }
-
-    def bridge_total_requirements(self, bundle: ProviderRequestBundle) -> ChainAmounts:
-        """Sum bridge requirements."""
-        requirements = []
-        for provider_request in bundle.provider_requests:
-            if provider_request.status == ProviderRequestStatus.QUOTE_FAILED:
-                continue
-            provider = self._providers[provider_request.provider_id]
-            requirements.append(provider.requirements(provider_request))
-
-        return ChainAmounts.add(*requirements)
 
     def quote_bundle(self, bundle: ProviderRequestBundle) -> None:
         """Update the bundle with the quotes.
@@ -630,7 +358,3 @@ class BridgeManager:
             for pr in bundle.provider_requests
         ):
             bundle.timestamp = int(time.time())
-
-    def last_executed_bundle_id(self) -> t.Optional[str]:
-        """Get the last executed bundle id."""
-        return self.data.last_executed_bundle_id

@@ -66,8 +66,6 @@ CHECKED_ROUTES: t.List[t.Tuple[str, str, t.Tuple[RouteCheck, ...]]] = [
     ("POST", "/api/funding_run/r1/refresh_quote", (LOGIN,)),
     ("POST", "/api/funding_run/r1/retry", (LOGIN,)),
     ("DELETE", "/api/funding_run/r1", (LOGIN,)),
-    ("POST", "/api/bridge/bridge_refill_requirements", (LOGIN,)),
-    ("POST", "/api/bridge/execute", (LOGIN,)),
     ("POST", "/api/wallet/recovery/prepare", (ACCOUNT, LOGOUT)),
     ("POST", "/api/wallet/recovery/complete", (ACCOUNT, LOGOUT)),
 ]
@@ -105,6 +103,16 @@ FAILURE_RESPONSE = {
     ),
     PASSWORD_CHECK: (HTTPStatus.UNAUTHORIZED, {"error": "Password is not valid."}),
 }
+
+
+def _failure_body(path: str, check: RouteCheck) -> t.Dict[str, t.Any]:
+    """What a route answers when ``check`` fails; one that moves funds also says so."""
+    body = FAILURE_RESPONSE[check][1]
+    if path.endswith(
+        ("/withdraw", "/terminate_and_withdraw", "/withdraw_safe", "/fund")
+    ):
+        return {"outcome": "not_sent", "transfers": [], **body}
+    return body
 
 
 def _routes() -> t.List[APIRoute]:
@@ -223,12 +231,11 @@ def test_declared_checks_preserve_responses(
         with launch_client(app, raise_server_exceptions=False) as client:
             resp = client.request(method, path, json={"password": body_password})
 
-    status, body = FAILURE_RESPONSE[checks[failing]]
-    assert resp.status_code == status
-    assert resp.json() == body
+    assert resp.status_code == FAILURE_RESPONSE[checks[failing]][0]
+    assert resp.json() == _failure_body(path, checks[failing])
 
 
-FAILURE_BODIES = [body for _, body in FAILURE_RESPONSE.values()]
+FAILURE_ERRORS = [body["error"] for _, body in FAILURE_RESPONSE.values()]
 PUBLIC_WRITES = [
     ("POST", "/api/store"),
     ("DELETE", "/api/store/k"),
@@ -283,7 +290,7 @@ def test_route_is_served_when_its_checks_pass(
     with stack:
         with launch_client(app, raise_server_exceptions=False) as client:
             resp = client.request(method, path, json={"password": PASSWORD_IN_USE})
-    assert resp.json() not in FAILURE_BODIES
+    assert resp.json().get("error") not in FAILURE_ERRORS
 
 
 @pytest.mark.parametrize(("method", "path"), PUBLIC_WRITES)
@@ -293,7 +300,7 @@ def test_public_route_is_served_without_an_account(method: str, path: str) -> No
     with stack:
         with launch_client(app, raise_server_exceptions=False) as client:
             resp = client.request(method, path, json={})
-    assert resp.json() not in FAILURE_BODIES
+    assert resp.json().get("error") not in FAILURE_ERRORS
 
 
 def _post_logged_in(
@@ -320,7 +327,7 @@ def test_password_in_body_is_the_current_password(path: str) -> None:
     new_password = "the-new-password"  # nosec B105
     request = {
         "ledger_type": "ethereum",
-        "to": "0x1",
+        "to": "0x" + "1" * 40,
         "withdraw_assets": {"gnosis": {}},
     }
     accepted, accepted_operate = _post_logged_in(
@@ -329,10 +336,13 @@ def test_password_in_body_is_the_current_password(path: str) -> None:
     refused, _ = _post_logged_in(
         path, _account(new_password), json={"password": PASSWORD_IN_USE}
     )
-    assert accepted.json() != FAILURE_RESPONSE[PASSWORD_CHECK][1]
-    accepted_operate.wallet_manager.load.assert_called()
+    assert accepted.json() != _failure_body(path, PASSWORD_CHECK)
+    assert (
+        accepted_operate.wallet_manager.load.called
+        or accepted_operate.funding_manager.withdraw_from_master.called
+    )
     assert refused.status_code == HTTPStatus.UNAUTHORIZED
-    assert refused.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
+    assert refused.json() == _failure_body(path, PASSWORD_CHECK)
 
 
 NON_STRING_PASSWORDS = [  # nosec B105
@@ -353,14 +363,14 @@ def test_password_in_body_must_be_a_string(path: str, body: t.Any) -> None:
     """A body without a string password gets the invalid-password answer."""
     resp, _ = _post_logged_in(path, _account(), json=body)
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
+    assert resp.json() == _failure_body(path, PASSWORD_CHECK)
 
 
 def test_malformed_body_gets_the_invalid_password_answer() -> None:
     """Logged in, a body that is not JSON gets 401, not an error."""
     resp, _ = _post_logged_in("/api/wallet/withdraw", _account(), content=b"not json")
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
+    assert resp.json() == _failure_body("/api/wallet/withdraw", PASSWORD_CHECK)
 
 
 def test_password_in_body_without_an_account_is_refused() -> None:
@@ -369,7 +379,7 @@ def test_password_in_body_without_an_account_is_refused() -> None:
         "/api/wallet/withdraw", None, json={"password": PASSWORD_IN_USE}
     )
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
-    assert resp.json() == FAILURE_RESPONSE[PASSWORD_CHECK][1]
+    assert resp.json() == _failure_body("/api/wallet/withdraw", PASSWORD_CHECK)
 
 
 def test_login_check_runs_before_the_body_is_read() -> None:
@@ -394,7 +404,7 @@ def test_empty_password_counts_as_logged_in(path: str, expected: t.Any) -> None:
         path, _account(), password="", json={"ledger_type": "ethereum"}  # nosec B106
     )
     if expected is None:
-        assert resp.json() not in FAILURE_BODIES
+        assert resp.json().get("error") not in FAILURE_ERRORS
     else:
         assert resp.json() == expected
 

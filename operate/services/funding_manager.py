@@ -25,6 +25,7 @@ import asyncio
 import threading
 import typing as t
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from logging import Logger
 from time import time
 
@@ -48,6 +49,7 @@ from operate.constants import (
 )
 from operate.keys import KeysManager
 from operate.ledger import (
+    DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     get_currency_denom,
     get_default_ledger_api,
     make_chain_ledger_api,
@@ -57,6 +59,7 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_THRESHOLD,
     DEFAULT_EOA_TOPUPS,
     DEFAULT_EOA_TOPUPS_WITHOUT_SAFE,
+    DUST,
     erc20_tokens_excluding_native_face,
     get_asset_name,
     is_native_erc20_face,
@@ -73,15 +76,17 @@ from operate.services.protocol import EthSafeTxBuilder, StakingManager, StakingS
 from operate.services.service import NON_EXISTENT_TOKEN, Service
 from operate.utils import concurrent_execute
 from operate.utils.gnosis import (
-    Transfer,
     drain_eoa,
     estimate_transfer_tx_fee,
     get_asset_balance,
     get_owners,
+    prepare_batch_from_safe,
     transfer_batch_from_safe,
     transfer_erc20_from_eoa,
 )
 from operate.utils.locks import KeyedLocks
+from operate.utils.transactions import Transfer, current_transfer_log
+from operate.validators import check_destination
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
 
 # An ERC20 `transfer` typically uses ~3x the gas of a native transfer.
@@ -187,37 +192,18 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             # Pre-check: agent EOA must hold enough native gas to pay for the
             # pending ERC20 transfers AND the final native drain.
             native_balance = ledger_api.get_balance(agent_address)
-            try:
-                native_transfer_fee = estimate_transfer_tx_fee(
-                    chain=chain,
-                    sender_address=agent_address,
-                    to=withdrawal_address,
-                    ledger_api=ledger_api,
-                )
-                # ERC20 transfers cost ~_ERC20_TRANSFER_GAS_MULTIPLIER × native;
-                # the trailing native drain itself costs one native transfer.
-                required_gas = (
-                    native_transfer_fee
-                    * _ERC20_TRANSFER_GAS_MULTIPLIER
-                    * len(token_balances)
-                    + native_transfer_fee
-                )
-                # update_with_gas_estimate inside estimate_transfer_tx_fee
-                # uses raise_on_try=False, so a failed eth_estimateGas leaves
-                # tx['gas']=0 → fee=0. Treat that as proof of insufficient gas.
-                gas_insufficient = (
-                    native_transfer_fee == 0 or native_balance < required_gas
-                )
-            except (Web3RPCError, ChainInteractionError) as e:
-                # The estimate itself can fail with "insufficient funds for
-                # gas * price + value" when the EOA cannot even pay for the
-                # eth_estimateGas dry-run — that's already proof the EOA is
-                # too gas-poor to drain anything.
-                if "insufficient funds" not in str(e).lower():
-                    raise
-                native_transfer_fee = 0
-                required_gas = 0
-                gas_insufficient = True
+            native_transfer_fee = self._native_transfer_fee(
+                ledger_api=ledger_api,
+                chain=chain,
+                sender=agent_address,
+                to=withdrawal_address,
+            )
+            # ERC20 transfers cost ~_ERC20_TRANSFER_GAS_MULTIPLIER × native;
+            # the trailing native drain itself costs one native transfer.
+            required_gas = native_transfer_fee * (
+                _ERC20_TRANSFER_GAS_MULTIPLIER * len(token_balances) + 1
+            )
+            gas_insufficient = native_transfer_fee == 0 or native_balance < required_gas
 
             if gas_insufficient:
                 if token_balances:
@@ -235,6 +221,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     f"dust balance {native_balance} {get_currency_denom(chain)} "
                     f"≤ estimated tx fee {native_transfer_fee}."
                 )
+                self._leave_dust(chain, native_balance, native_transfer_fee)
                 continue
 
             for token_address, token_balance in token_balances:
@@ -268,6 +255,76 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 # where remaining work depends on this drain succeeding).
                 # Log and continue rather than abort sibling drains.
                 self.logger.warning(f"Skipping drain of {agent_address}: {exc}")
+                self._leave_dust(chain, balance, native_transfer_fee)
+
+    @staticmethod
+    def _native_transfer_fee(
+        ledger_api: LedgerApi, chain: Chain, sender: str, to: str
+    ) -> int:
+        """The fee of a native transfer, or 0 if the sender is too gas-poor to estimate it."""
+        try:
+            # A failed eth_estimateGas leaves gas at 0, so the fee is 0 too.
+            return estimate_transfer_tx_fee(
+                chain=chain, sender_address=sender, to=to, ledger_api=ledger_api
+            )
+        except (Web3RPCError, ChainInteractionError) as e:
+            if "insufficient funds" not in str(e).lower():
+                raise
+            return 0
+
+    @staticmethod
+    def _leave_dust(chain: Chain, balance: int, fee: int) -> None:
+        """Take a native rest that can't pay its own fee out of the amount due."""
+        if balance <= max(fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER, DUST[chain]):
+            current_transfer_log().lower_due(chain, balance)
+
+    def service_transfers_due(
+        self, service: Service, chain: Chain, withdrawal_address: str
+    ) -> t.List[Transfer]:
+        """What draining the Agent Safe and the Agent EOAs would move now, without dust."""
+        ledger_api = make_chain_ledger_api(
+            chain, rpc=service.chain_configs[chain.value].ledger_config.rpc
+        )
+        tokens = self._service_erc20_tokens(service, chain)
+        balances = [
+            (token, int(amount))
+            for token, amount in self.get_safe_withdrawable_balance(service, chain)[
+                "withdrawable_amounts"
+            ].items()
+        ]
+        for agent_address in service.agent_addresses:
+            balances += [
+                (
+                    token,
+                    int(
+                        get_asset_balance(
+                            ledger_api=ledger_api,
+                            asset_address=token,
+                            address=agent_address,
+                        )
+                    ),
+                )
+                for token in tokens
+            ]
+            native_balance = ledger_api.get_balance(agent_address)
+            fee = self._native_transfer_fee(
+                ledger_api=ledger_api,
+                chain=chain,
+                sender=agent_address,
+                to=withdrawal_address,
+            )
+            if not fee and native_balance > DUST[chain]:
+                self.logger.warning(
+                    f"No transfer fee for {agent_address} on {chain.value}; its "
+                    f"{native_balance} native units are listed as due."
+                )
+            if native_balance > (fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER or DUST[chain]):
+                balances.append((ZERO_ADDRESS, native_balance))
+        return [
+            Transfer(to=withdrawal_address, asset=token, amount=amount)
+            for token, amount in balances
+            if amount > 0
+        ]
 
     def _execute_service_safe_transfers(  # pylint: disable=too-many-arguments
         self,
@@ -284,30 +341,22 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         Agent-owned Safes batch all transfers in one MultiSend tx signed by
         the agent key; master-owned Safes send one outer Master Safe tx per
         transfer (batching all into one tx exceeds gas-estimation limits on
-        some RPC providers). ``require_all`` raises when the agent-owned
-        batch pre-filter drops any of the requested transfers.
+        some RPC providers). ``require_all`` raises before the agent-owned
+        batch is sent if one of the transfers can't be made.
         """
-        wallet = self.wallet_manager.load(chain.ledger_type)
-        master_safe = wallet.safes[chain]
-        owners = get_owners(ledger_api=ledger_api, safe=service_safe)
-
-        if set(owners) == set(service.agent_addresses):
+        if self._is_agent_owned(ledger_api, service, chain):
             ethereum_crypto = self.keys_manager.get_crypto_instance(
                 service.agent_addresses[0]
             )
-            result = transfer_batch_from_safe(
+            transfer_batch_from_safe(
                 ledger_api=ledger_api,
                 crypto=ethereum_crypto,
                 safe=service_safe,
                 multisend_address=CONTRACTS[chain]["multisend"],
                 transfers=transfers,
+                require_all=require_all,
             )
-            if require_all and len(result.sent) != len(transfers):
-                raise RuntimeError(
-                    f"Service safe transfer executed {len(result.sent)} of "
-                    f"{len(transfers)} due transfer(s) on chain {chain.value}."
-                )
-        elif set(owners) == {master_safe}:
+        else:
             # Each Safe B execTransaction hash embeds a specific Safe B
             # nonce: read it once and assign sequential nonces in batch
             # order so all pairs are valid within one outer tx.
@@ -344,32 +393,23 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     )
                 for message in messages:
                     tx.add(message)
-            receipt = tx.settle()
-            # TxSettler returns None on timeout (no receipt) and does not raise
-            # on a reverted receipt, so check both explicitly: a None receipt
-            # means we never confirmed the tx, and status 0 means an inner
-            # execTransaction failed.
-            #
-            # This relies on safeTxGas == 0 (the EthSafeTxBuilder default): a
-            # failed inner execTransaction only reverts the outer tx (status 0)
-            # when safeTxGas is 0. If safeTxGas ever becomes configurable, the
-            # Safe would swallow the inner failure (ExecutionFailure event,
-            # outer status 1) and this guard — plus any require_all check —
-            # would have to assert one ExecutionSuccess event per transfer.
-            if receipt is None:
-                raise ChainInteractionError(
-                    f"Batched service safe transfer timed out on {chain.value} "
-                    f"(assuming failure; {len(transfers)} transfer(s))."
-                )
-            if receipt.get("status") == 0:
-                raise ChainInteractionError(
-                    "Batched service safe transfer reverted on-chain "
-                    f"({len(transfers)} transfer(s) on {chain.value})."
-                )
-        else:
-            raise RuntimeError(
-                f"Cannot transfer from service safe: unrecognized owner set {owners=}"
-            )
+            # Covers every inner transfer only while safeTxGas == 0: otherwise the Safe swallows inner failures.
+            tx.settle(transfers=transfers)
+
+    def _is_agent_owned(
+        self, ledger_api: LedgerApi, service: Service, chain: Chain
+    ) -> bool:
+        """Whether the agents own the Agent Safe, or else the Master Safe does."""
+        service_safe = service.chain_configs[chain.value].chain_data.multisig
+        master_safe = self.wallet_manager.load(chain.ledger_type).safes[chain]
+        owners = get_owners(ledger_api=ledger_api, safe=service_safe)
+        if set(owners) == set(service.agent_addresses):
+            return True
+        if set(owners) == {master_safe}:
+            return False
+        raise RuntimeError(
+            f"Cannot transfer from service safe: unrecognized owner set {owners=}"
+        )
 
     def drain_service_safe(  # pylint: disable=too-many-locals
         self, service: Service, withdrawal_address: str, chain: Chain
@@ -504,131 +544,127 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             "withdrawable_amounts": withdrawable_amounts,
         }
 
-    def partial_withdraw_service_safe(  # pylint: disable=too-many-locals
-        self,
-        service: Service,
-        amounts: t.Dict[str, str],
-        chain: Chain,
+    def withdraw_from_master(
+        self, to: t.Any, amounts: t.Dict[str, t.Dict[str, str]]
     ) -> None:
-        """Withdraw user-specified amounts from Agent Safe to Master Safe.
+        """Withdraw the amounts per chain and token from the Master Safes, then the Master EOA."""
+        to = check_destination(
+            to,
+            [safe for wallet in self.wallet_manager for safe in wallet.safes.values()],
+        )
+        log = current_transfer_log()
+        transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
+        for chain_str, tokens in amounts.items():
+            chain = Chain(chain_str)
+            payer = self.wallet_manager.load(chain.ledger_type).address
+            transfers_by_chain[chain] = [
+                Transfer(to=to, asset=asset, amount=int(amount))
+                for asset, amount in tokens.items()
+                if int(amount) > 0
+            ]
+            for transfer in transfers_by_chain[chain]:
+                log.expect(chain, transfer, payer=payer)
 
-        ``amounts`` maps token addresses to wei-string amounts.  Zero or
-        absent entries are skipped (no-op).  ERC20 tokens are transferred
-        before native to avoid depleting gas before ERC20 transfers.
-        """
-        # Filter out zero / absent entries; reject negative amounts
-        effective: t.Dict[str, int] = {}
-        for addr, val in amounts.items():
+        # A funding run can hold this lock for a whole source leg.
+        with self.master_eoa_lock:
+            for chain, transfers in transfers_by_chain.items():
+                if transfers:
+                    self.wallet_manager.load(
+                        chain.ledger_type
+                    ).transfer_batch_from_safe_then_eoa(
+                        chain=chain, transfers=transfers
+                    )
+
+    def withdraw_from_service_safe(
+        self, service: Service, amounts: t.Dict[str, t.Dict[str, str]]
+    ) -> None:
+        """Withdraw the amounts per chain and token to the Master Safes, or raise ``ValueError`` and send nothing."""
+        to_withdraw: t.Dict[Chain, t.List[Transfer]] = {}
+        for chain_str, token_amounts in amounts.items():
+            chain = Chain(chain_str)
+            if transfers := self._withdrawal_transfers(chain, token_amounts):
+                to_withdraw[chain] = transfers
+        service_config_id = service.service_config_id
+        log = current_transfer_log()
+
+        # Locked per chain against concurrent withdrawals, in sorted order so two requests can't deadlock.
+        with ExitStack() as locks:
+            for chain in sorted(to_withdraw, key=lambda chain: chain.value):
+                locks.enter_context(
+                    self.get_withdrawal_lock(
+                        service_config_id=service_config_id, chain=chain
+                    )
+                )
+
+            for chain, transfers in to_withdraw.items():
+                for transfer in transfers:
+                    log.expect(chain, transfer)
+
+            for chain, transfers in to_withdraw.items():
+                chain_config = service.chain_configs[chain.value]
+                ledger_api = make_chain_ledger_api(
+                    chain, rpc=chain_config.ledger_config.rpc
+                )
+                self._is_agent_owned(ledger_api, service, chain)
+                prepare_batch_from_safe(
+                    ledger_api=ledger_api,
+                    safe=chain_config.chain_data.multisig,
+                    transfers=transfers,
+                    require_all=True,
+                )
+
+            for chain, transfers in to_withdraw.items():
+                self.logger.info(
+                    f"Withdrawing from service safe {service.name} "
+                    f"({service_config_id=}) on {chain.value}: {transfers}"
+                )
+                chain_config = service.chain_configs[chain.value]
+                ledger_config = chain_config.ledger_config
+                self._execute_service_safe_transfers(
+                    ledger_api=make_chain_ledger_api(chain, rpc=ledger_config.rpc),
+                    sftxb=EthSafeTxBuilder(
+                        rpc=ledger_config.rpc,
+                        wallet=self.wallet_manager.load(chain.ledger_type),
+                        contracts=CONTRACTS[ledger_config.chain],
+                        chain_type=ChainType(ledger_config.chain.value),
+                    ),
+                    service=service,
+                    chain=chain,
+                    service_safe=chain_config.chain_data.multisig,
+                    transfers=transfers,
+                    require_all=True,
+                )
+
+    def _withdrawal_transfers(
+        self, chain: Chain, amounts: t.Dict[str, str]
+    ) -> t.List[Transfer]:
+        """The requested withdrawals of a chain to its Master Safe, the native one last."""
+        if not isinstance(amounts, dict):
+            raise ValueError(
+                f"Token amounts for chain '{chain.value}' must be a JSON object."
+            )
+        transfers: t.List[Transfer] = []
+        for token, value in amounts.items():
             try:
-                parsed = int(val)
+                amount = int(value)
             except (ValueError, TypeError) as exc:
                 raise ValueError(
-                    f"Invalid amount for {addr}: expected integer or numeric string"
+                    f"Invalid amount for {token}: expected integer or numeric string"
                 ) from exc
-            if parsed < 0:
-                raise ValueError(f"Negative amount for {addr}: {parsed}")
-            if parsed > 0:
-                effective[addr] = parsed
-        if not effective:
-            self.logger.info(
-                "partial_withdraw_service_safe: no non-zero amounts, no-op"
-            )
-            return
-
-        service_config_id = service.service_config_id
-        self.logger.info(
-            f"Partial withdrawal from service safe {service.name} "
-            f"({service_config_id=}): {len(effective)} token(s)"
-        )
-        chain_config = service.chain_configs[chain.value]
-        chain_data = chain_config.chain_data
-        ledger_config = chain_config.ledger_config
-        ledger_api = make_chain_ledger_api(chain, rpc=ledger_config.rpc)
-        service_safe = chain_data.multisig
-        wallet = self.wallet_manager.load(chain.ledger_type)
-        master_safe = wallet.safes[chain]
-        withdrawal_address = Web3.to_checksum_address(master_safe)
-
-        # Per-(service, chain) lock prevents TOCTOU races from concurrent
-        # withdrawal requests on the same service safe without blocking
-        # unrelated funding operations or withdrawals on other services/chains.
-        withdrawal_lock = self.get_withdrawal_lock(
-            service_config_id=service_config_id, chain=chain
-        )
-
-        with withdrawal_lock:
-            # Re-validate against live balances (Safe gas is paid by signer EOA)
-            for token_address, requested in effective.items():
-                if token_address == ZERO_ADDRESS:
-                    withdrawable = ledger_api.get_balance(service_safe)
-                else:
-                    if not Web3.is_address(token_address):
-                        raise ValueError(f"Invalid token address: {token_address!r}")
-                    token_instance = registry_contracts.erc20.get_instance(
-                        ledger_api=ledger_api,
-                        contract_address=token_address,
-                    )
-                    withdrawable = token_instance.functions.balanceOf(
-                        service_safe
-                    ).call()
-
-                if requested > withdrawable:
-                    raise ValueError(
-                        f"Requested amount for {token_address} on {chain.value} "
-                        f"exceeds withdrawable balance."
-                    )
-
-            sftxb = EthSafeTxBuilder(
-                rpc=ledger_config.rpc,
-                wallet=wallet,
-                contracts=CONTRACTS[ledger_config.chain],
-                chain_type=ChainType(ledger_config.chain.value),
-            )
-
-            # ERC20 tokens first (avoids depleting native gas before ERC20 transfers)
-            to_withdraw: t.List[Transfer] = []
-            for token_address, amount in effective.items():
-                if token_address == ZERO_ADDRESS:
-                    continue
-                token_name = get_asset_name(chain, token_address)
-                self.logger.info(
-                    f"Partial withdraw {amount} {token_name} from "
-                    f"{service_safe} to {withdrawal_address}"
-                )
-                to_withdraw.append(
-                    Transfer(to=withdrawal_address, asset=token_address, amount=amount)
-                )
-
-            # Native transfer last
-            native_amount = effective.get(ZERO_ADDRESS, 0)
-            if native_amount > 0:
-                self.logger.info(
-                    f"Partial withdraw {native_amount} "
-                    f"{get_currency_denom(chain)} from "
-                    f"{service_safe} to {withdrawal_address}"
-                )
-                to_withdraw.append(
+            if amount < 0:
+                raise ValueError(f"Negative amount for {token}: {amount}")
+            if not Web3.is_address(token):
+                raise ValueError(f"Invalid token address: {token!r}")
+            if amount > 0:
+                master_safe = self.wallet_manager.load(chain.ledger_type).safes[chain]
+                transfers.append(
                     Transfer(
-                        to=withdrawal_address,
-                        asset=ZERO_ADDRESS,
-                        amount=native_amount,
+                        to=Web3.to_checksum_address(master_safe),
+                        asset=Web3.to_checksum_address(token),
+                        amount=amount,
                     )
                 )
-
-            self._execute_service_safe_transfers(
-                ledger_api=ledger_api,
-                sftxb=sftxb,
-                service=service,
-                chain=chain,
-                service_safe=service_safe,
-                transfers=to_withdraw,
-                require_all=True,
-            )
-
-        self.logger.info(
-            f"Partial withdrawal from service safe {service.name} "
-            f"complete ({service_config_id=})"
-        )
+        return sorted(transfers, key=lambda transfer: transfer.asset == ZERO_ADDRESS)
 
     # -------------------------------------------------------------------------------------
     # -------------------------------------------------------------------------------------
@@ -1405,41 +1441,50 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
     def fund_chain_amounts(
         self, amounts: ChainAmounts, require_all: bool = False
     ) -> None:
-        """Fund chain amounts.
-
-        When ``require_all`` is True, raises ``ValueError`` if the Master Safe
-        batch pre-filter drops any of the requested transfers (e.g. due to
-        insufficient balance), so callers receive an explicit error rather than
-        a silent no-op.
-        """
+        """Fund chain amounts; ``require_all`` raises ``ValueError`` before any send if one transfer can't be made."""
+        transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)
-            wallet = self.wallet_manager.load(chain.ledger_type)
-            transfers: t.List[Transfer] = []
-            for address, assets in addresses.items():
-                for asset, amount in assets.items():
-                    if amount <= 0:
-                        self.logger.warning(
-                            f"[FUNDING MANAGER] Skipping non-positive amount {amount} "
-                            f"for {asset} to {address} on {chain.value}"
-                        )
-                        continue
-
-                    self.logger.info(
-                        f"[FUNDING MANAGER] Funding {amount} of {asset} to {address} on chain {chain.value} from Master Safe {wallet.safes.get(chain, 'N/A')}"
+            if transfers := self._funding_transfers(chain, addresses):
+                transfers_by_chain[chain] = transfers
+        if require_all:
+            log = current_transfer_log()
+            for chain, transfers in transfers_by_chain.items():
+                for transfer in transfers:
+                    log.expect(chain, transfer)
+            for chain, transfers in transfers_by_chain.items():
+                try:
+                    self.wallet_manager.load(chain.ledger_type).check_batch(
+                        chain=chain, transfers=transfers
                     )
-                    transfers.append(Transfer(to=address, asset=asset, amount=amount))
+                except ValueError as e:
+                    raise ValueError(f"Failed to fund from Master Safe: {e}") from e
 
-            if not transfers:
-                continue
-
+        for chain, transfers in transfers_by_chain.items():
             # All transfers of a chain land in one MultiSend Safe tx.
-            result = wallet.transfer_batch(chain=chain, transfers=transfers)
-            if require_all and len(result.sent) != len(transfers):
-                raise ValueError(
-                    f"Failed to fund from Master Safe: requested {len(transfers)} "
-                    f"transfer(s), executed {len(result.sent)} on {chain.value}."
+            self.wallet_manager.load(chain.ledger_type).transfer_batch(
+                chain=chain, transfers=transfers, require_all=require_all
+            )
+
+    def _funding_transfers(
+        self, chain: Chain, addresses: t.Dict[str, t.Dict[str, BigInt]]
+    ) -> t.List[Transfer]:
+        """The transfers that fund ``addresses``, without non-positive amounts."""
+        transfers: t.List[Transfer] = []
+        for address, assets in addresses.items():
+            for asset, amount in assets.items():
+                if amount <= 0:
+                    self.logger.warning(
+                        f"[FUNDING MANAGER] Skipping non-positive amount {amount} "
+                        f"for {asset} to {address} on {chain.value}"
+                    )
+                    continue
+
+                self.logger.info(
+                    f"[FUNDING MANAGER] Funding {amount} of {asset} to {address} on chain {chain.value} from the Master Safe"
                 )
+                transfers.append(Transfer(to=address, asset=asset, amount=amount))
+        return transfers
 
     def fund_service(self, service: Service, amounts: ChainAmounts) -> None:
         """Fund service-related wallets."""

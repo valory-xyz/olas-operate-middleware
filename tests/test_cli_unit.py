@@ -70,7 +70,7 @@ from operate.services.deployment_runner import (
     DeploymentManager,
     kill_process,
 )
-from operate.services.funding_manager import FundingInProgressError
+from operate.services.funding_manager import FundingInProgressError, FundingManager
 from operate.services.service import Deployment
 from operate.wallet.master import (
     CreateSafeStatus,
@@ -1319,6 +1319,9 @@ class TestWalletWithdrawRoute:
         ua = MagicMock()
         ua.is_valid.return_value = True
         m.user_account = ua
+        m.funding_manager.withdraw_from_master = FundingManager(
+            MagicMock(), m.wallet_manager, MagicMock()
+        ).withdraw_from_master
         return m
 
     def test_not_logged_in(self) -> None:
@@ -1351,8 +1354,8 @@ class TestWalletWithdrawRoute:
                 )
             assert resp.status_code == HTTPStatus.UNAUTHORIZED
 
-    def test_successful_withdraw(self) -> None:
-        """Successful withdraw."""
+    def test_wallet_that_sends_nothing_is_not_reported_as_sent(self) -> None:
+        """Without an error, only a recorded transaction counts as sent."""
         m = self._basic()
         wallet_mock = MagicMock()
         wallet_mock.transfer_batch_from_safe_then_eoa.return_value = ["0xtx"]
@@ -1365,7 +1368,7 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {
                             "gnosis": {
                                 "0x0000000000000000000000000000000000000000": 1000
@@ -1373,11 +1376,12 @@ class TestWalletWithdrawRoute:
                         },
                     },
                 )
-            assert resp.status_code == HTTPStatus.OK
-            body = resp.json()
-            assert body["transfer_txs"]["gnosis"][
-                "0x0000000000000000000000000000000000000000"
-            ] == ["0xtx"]
+            # The mocked wallet records no transaction, so nothing is known to be sent.
+            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert resp.json()["outcome"] == "not_sent"
+            assert resp.json()["transfers"] == [
+                {"chain": "gnosis", "token": ZERO_ADDRESS, "tx_hash": None}
+            ]
 
     def test_empty_chain_assets_skipped(self) -> None:
         """A chain with no requested assets is skipped without a transfer."""
@@ -1391,12 +1395,12 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {"gnosis": {}},
                     },
                 )
             assert resp.status_code == HTTPStatus.OK
-            assert resp.json()["transfer_txs"] == {"gnosis": {}}
+            assert resp.json() == {"outcome": "sent", "error": None, "transfers": []}
         wallet_mock.transfer_batch_from_safe_then_eoa.assert_not_called()
 
     def test_insufficient_funds_exception(self) -> None:
@@ -1412,7 +1416,7 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {"gnosis": {}},
                     },
                 )
@@ -1429,14 +1433,14 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {"gnosis": {}},
                     },
                 )
             assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
 
     def test_erc20_and_native_withdrawal(self) -> None:
-        """Cover lines 1025-1051: ERC20 first, then native with gas deduction."""
+        """Both assets of a chain go into one wallet call."""
         m = self._basic()
         wallet_mock = MagicMock()
         wallet_mock.transfer_batch_from_safe_then_eoa.return_value = [
@@ -1453,7 +1457,7 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {
                             "gnosis": {
                                 ZERO: 1000,
@@ -1462,7 +1466,6 @@ class TestWalletWithdrawRoute:
                         },
                     },
                 )
-            assert resp.status_code == HTTPStatus.OK
             # One batched call in raw request order — the wallet method
             # reorders native last internally, not the endpoint.
             wallet_mock.transfer_batch_from_safe_then_eoa.assert_called_once()
@@ -1473,10 +1476,10 @@ class TestWalletWithdrawRoute:
                 (ZERO, 1000),
                 ("0xtoken", 500),
             ]
-            # Per-asset response shape preserved: both assets share the txs
-            body = resp.json()
-            assert body["transfer_txs"]["gnosis"]["0xtoken"] == ["0xbatch", "0xeoa"]
-            assert body["transfer_txs"]["gnosis"][ZERO] == ["0xbatch", "0xeoa"]
+            assert [row["token"] for row in resp.json()["transfers"]] == [
+                ZERO,
+                "0xtoken",
+            ]
 
     def test_insufficient_funds_structured_error(self) -> None:
         """Structured error fields returned when insufficient-funds exception fires inside loop."""
@@ -1493,7 +1496,7 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {"gnosis": {ZERO_ADDRESS: 1000000}},
                     },
                 )
@@ -1504,7 +1507,7 @@ class TestWalletWithdrawRoute:
             assert body["prefill_amount_wei"] == str(
                 DEFAULT_EOA_TOPUPS[Chain.GNOSIS][ZERO_ADDRESS]
             )
-            assert "transfer_txs" in body  # existing field preserved
+            assert body["outcome"] == "not_sent"
 
     def test_insufficient_funds_structured_error_base_chain(self) -> None:
         """Chain-specific prefill_amount_wei is returned for base chain."""
@@ -1521,7 +1524,7 @@ class TestWalletWithdrawRoute:
                     "/api/wallet/withdraw",
                     json={
                         "password": "pass",  # nosec
-                        "to": "0xto",
+                        "to": BACKUP_ADDR,
                         "withdraw_assets": {"base": {ZERO_ADDRESS: 1000000}},
                     },
                 )
@@ -2283,12 +2286,6 @@ class TestWithdrawAndTerminateRoutes:
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.chain_configs = {"gnosis": MagicMock()}
-        m.service_manager.return_value.load.return_value = svc
-        wallet_mock = MagicMock()
-        wallet_mock.safes = {Chain.GNOSIS: "0xmastersafe"}
-        m.wallet_manager.load.return_value = wallet_mock
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
@@ -2300,8 +2297,8 @@ class TestWithdrawAndTerminateRoutes:
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         m.service_manager.return_value.exists.return_value = True
-        m.service_manager.return_value.load.side_effect = InsufficientFundsException(
-            "no funds", chain="gnosis"
+        m.service_manager.return_value.terminate_and_withdraw.side_effect = (
+            InsufficientFundsException("no funds", chain="gnosis")
         )
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -2314,7 +2311,9 @@ class TestWithdrawAndTerminateRoutes:
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         m.service_manager.return_value.exists.return_value = True
-        m.service_manager.return_value.load.side_effect = RuntimeError("fail")
+        m.service_manager.return_value.terminate_and_withdraw.side_effect = (
+            RuntimeError("fail")
+        )
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
@@ -2326,14 +2325,8 @@ class TestWithdrawAndTerminateRoutes:
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         m.service_manager.return_value.exists.return_value = True
-        svc = MagicMock()
-        svc.chain_configs = {"gnosis": MagicMock()}
-        m.service_manager.return_value.load.return_value = svc
-        wallet_mock = MagicMock()
-        wallet_mock.safes = {Chain.GNOSIS: "0xmastersafe"}
-        m.wallet_manager.load.return_value = wallet_mock
-        m.service_manager.return_value.terminate_service_on_chain_from_safe.side_effect = InsufficientFundsException(
-            "no gas for gnosis", chain="gnosis"
+        m.service_manager.return_value.terminate_and_withdraw.side_effect = (
+            InsufficientFundsException("no gas for gnosis", chain="gnosis")
         )
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -2495,160 +2488,30 @@ class TestFundServiceRoute:
 
 
 class TestBridgeRoutes:
-    """Cover bridge route handlers (1546-1641)."""
+    """The former bridge routes are gone."""
 
-    def test_bridge_refill_not_logged_in(self) -> None:
-        """Bridge refill not logged in."""
-        m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/bridge_refill_requirements", json={})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_bridge_refill_success(self) -> None:
-        """Bridge refill success."""
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("POST", "bridge_refill_requirements"),
+            ("POST", "execute"),
+            ("GET", "last_executed_bundle_id"),
+            ("GET", "status/bundle1"),
+        ],
+    )
+    def test_bridge_routes_are_gone(self, method: str, path: str) -> None:
+        """Every former bridge route answers 404."""
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
+                resp = c.request(
+                    method,
+                    f"/api/bridge/{path}",
+                    json={} if method == "POST" else None,
                 )
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_refill_value_error(self) -> None:
-        """Bridge refill value error."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.side_effect = ValueError("bad")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
-                )
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_refill_generic_exception(self) -> None:
-        """Bridge refill generic exception."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
-                )
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_bridge_execute_not_logged_in(self) -> None:
-        """Bridge execute not logged in."""
-        m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_bridge_execute_success(self) -> None:
-        """Bridge execute success."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.return_value = {"status": "ok"}
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_execute_value_error(self) -> None:
-        """Bridge execute value error."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = ValueError("bad id")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bad"})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_execute_insufficient_funds(self) -> None:
-        """Bridge execute returns structured 400 on InsufficientFundsException."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = InsufficientFundsException(
-            "Insufficient gas for bridge transaction", "gnosis"
-        )
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-            body = resp.json()
-            assert body["error_code"] == "INSUFFICIENT_SIGNER_GAS"
-            assert body["chain"] == "gnosis"
-            assert "prefill_amount_wei" in body
-
-    def test_bridge_execute_generic_exception(self) -> None:
-        """Bridge execute generic exception."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_bridge_last_executed_bundle_id(self) -> None:
-        """Cover lines 1612-1613: GET /api/bridge/last_executed_bundle_id."""
-        m = _make_mock_operate()
-        m.bridge_manager.last_executed_bundle_id.return_value = "bundle42"
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/last_executed_bundle_id")
-            assert resp.status_code == HTTPStatus.OK
-            assert resp.json()["id"] == "bundle42"
-
-    def test_bridge_status_success(self) -> None:
-        """Cover lines 1622-1627: GET /api/bridge/status/{id}."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.return_value = {"status": "pending"}
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bundle1")
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_status_value_error(self) -> None:
-        """Bridge status value error."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.side_effect = ValueError("bad id")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bad_id")
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_status_generic_exception(self) -> None:
-        """Bridge status generic exception."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bundle1")
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert resp.status_code == HTTPStatus.NOT_FOUND
 
 
 class TestWalletRecoveryRoutes:
@@ -4339,7 +4202,7 @@ class TestWithdrawSafeEndpoint:
         svc = MagicMock()
         svc.chain_configs = {"gnosis": MagicMock()}
         svc_mgr.load.return_value = svc
-        m.funding_manager.partial_withdraw_service_safe.return_value = None
+        m.funding_manager.withdraw_from_service_safe.return_value = None
 
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -4352,13 +4215,10 @@ class TestWithdrawSafeEndpoint:
                     },
                 )
         assert resp.status_code == HTTPStatus.OK
-        body = resp.json()
-        assert body["error"] is None
-        assert "withdrawn" in body["message"].lower()
-        assert body["succeeded_chains"] == ["gnosis"]
+        assert resp.json() == {"outcome": "sent", "error": None, "transfers": []}
 
     def test_value_error_returns_400(self) -> None:
-        """When partial_withdraw raises ValueError, returns 400."""
+        """When withdraw_from_service_safe raises ValueError, returns 400."""
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         svc_mgr = m.service_manager.return_value
@@ -4366,7 +4226,7 @@ class TestWithdrawSafeEndpoint:
         svc = MagicMock()
         svc.chain_configs = {"gnosis": MagicMock()}
         svc_mgr.load.return_value = svc
-        m.funding_manager.partial_withdraw_service_safe.side_effect = ValueError(
+        m.funding_manager.withdraw_from_service_safe.side_effect = ValueError(
             "exceeds withdrawable balance"
         )
 
@@ -4382,8 +4242,8 @@ class TestWithdrawSafeEndpoint:
                 )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         body = resp.json()
-        assert "Invalid withdrawal request" in body["error"]
-        assert "exceeds" in body["detail"]
+        assert "exceeds" in body["error"]
+        assert body["outcome"] == "not_sent"
 
     def test_insufficient_funds_returns_400_with_error_fields(self) -> None:
         """When InsufficientFundsException raised, returns 400 with error fields."""
@@ -4395,7 +4255,7 @@ class TestWithdrawSafeEndpoint:
         svc.chain_configs = {"gnosis": MagicMock()}
         svc_mgr.load.return_value = svc
         exc = InsufficientFundsException("not enough gas", "gnosis")
-        m.funding_manager.partial_withdraw_service_safe.side_effect = exc
+        m.funding_manager.withdraw_from_service_safe.side_effect = exc
 
         stack, app, _, _ = _open_app(m)
         with stack:
@@ -4422,7 +4282,7 @@ class TestWithdrawSafeEndpoint:
         svc = MagicMock()
         svc.chain_configs = {"gnosis": MagicMock()}
         svc_mgr.load.return_value = svc
-        m.funding_manager.partial_withdraw_service_safe.side_effect = RuntimeError(
+        m.funding_manager.withdraw_from_service_safe.side_effect = RuntimeError(
             "unexpected"
         )
 
@@ -4494,27 +4354,6 @@ class TestWithdrawSafeEndpoint:
                 )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "'amounts' must be a JSON object" in resp.json()["error"]
-
-    def test_token_amounts_not_dict_returns_400(self) -> None:
-        """When token amounts for a chain is not a dict, returns 400."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        svc_mgr = m.service_manager.return_value
-        svc_mgr.exists.return_value = True
-        svc = MagicMock()
-        svc.chain_configs = {"gnosis": MagicMock()}
-        svc_mgr.load.return_value = svc
-
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            app._server = MagicMock()
-            with launch_client(app) as client:
-                resp = client.post(
-                    "/api/v2/service/svc_abc/withdraw_safe",
-                    json={"amounts": {"gnosis": "not_a_dict"}},
-                )
-        assert resp.status_code == HTTPStatus.BAD_REQUEST
-        assert "must be a JSON object" in resp.json()["detail"]
 
 
 class TestFeedRoute:

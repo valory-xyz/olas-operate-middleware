@@ -20,13 +20,16 @@
 """Unit tests for operate/services/fund_recovery_manager.py – no blockchain required."""
 
 import typing as t
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import ZERO_ADDRESS
+from operate.exceptions import DrainIncompleteError, InvalidDestinationError
 from operate.operate_types import (
     Chain,
     FundRecoveryExecuteResponse,
@@ -1602,11 +1605,11 @@ class TestExecuteMultisigFetch:
         assert result.success is True
 
     def test_execute_fatal_exception_sets_errors(self) -> None:
-        """A top-level exception (e.g. bad destination) is caught and set in errors."""
+        """A top-level exception (e.g. no temporary folder) is caught and set in errors."""
         manager = _make_manager()
         with patch(
-            "operate.services.fund_recovery_manager.Web3.to_checksum_address",
-            side_effect=ValueError("bad address"),
+            "operate.services.fund_recovery_manager.tempfile.TemporaryDirectory",
+            side_effect=ValueError("no space"),
         ):
             result = manager.execute(_TEST_MNEMONIC, _DEST_ADDR)
 
@@ -2448,3 +2451,223 @@ def test_scan_agent_safe_balance_included_when_nonzero() -> None:
     assert (
         token_found
     ), f"Agent safe ERC-20 balance not recorded; balances={result.balances}"
+
+
+# ---------------------------------------------------------------------------
+# Destination check and Pearl Safes that can't be read
+# ---------------------------------------------------------------------------
+
+_LETTER_SAFE = Web3.to_checksum_address("0x" + "ab" * 20)
+
+
+def _execute_with_safes(
+    safes_of: t.Dict[Chain, t.Any], destination: str
+) -> t.Tuple[MagicMock, t.Callable[[], t.Any]]:
+    """The wallet, and a call that recovers to ``destination`` with the given Safes per chain."""
+    mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
+
+    def _safes(chain: Chain, strict: bool, **_: t.Any) -> t.Any:
+        assert strict
+        found = safes_of[chain]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def _run() -> t.Any:
+        with (
+            patch(f"{_MODULE}.KeysManager"),
+            patch(f"{_MODULE}.MasterWalletManager", return_value=mock_wm_instance),
+            patch(f"{_MODULE}.FundingManager"),
+            patch(f"{_MODULE}.ServiceManager", return_value=mock_sm_instance),
+            patch(f"{_MODULE}.RECOVERY_CHAINS", list(safes_of)),
+            patch(f"{_MODULE}._get_master_safes_from_contracts", side_effect=_safes),
+            patch(f"{_MODULE}.get_default_rpc", return_value="https://rpc.test"),
+        ):
+            return FundRecoveryManager().execute(_TEST_MNEMONIC, destination)
+
+    return mock_wallet, _run
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [_LETTER_SAFE, _LETTER_SAFE.lower(), "0x" + _LETTER_SAFE[2:].upper()],
+)
+def test_execute_refuses_a_pearl_safe_of_any_chain(destination: str) -> None:
+    """The Safe is on the last chain, and nothing is sent on the first."""
+    wallet, run = _execute_with_safes(
+        {Chain.GNOSIS: {}, Chain.BASE: {_LETTER_SAFE: []}}, destination
+    )
+
+    with pytest.raises(InvalidDestinationError, match="Pearl Safes"):
+        run()
+
+    wallet.drain.assert_not_called()
+
+
+def test_execute_accepts_an_agent_safe() -> None:
+    """Only Pearl Safes are refused."""
+    wallet, run = _execute_with_safes(
+        {Chain.GNOSIS: {_SAFE_ADDR: []}}, _AGENT_SAFE_ADDR.lower()
+    )
+
+    assert run().success is True
+    assert wallet.drain.call_count == 2
+
+
+def test_execute_sends_nothing_on_a_chain_whose_safes_cannot_be_read() -> None:
+    """That chain reports its error, the other one is recovered."""
+    wallet, run = _execute_with_safes(
+        {Chain.GNOSIS: OSError("rpc down"), Chain.BASE: {_SAFE_ADDR: []}}, _DEST_ADDR
+    )
+
+    result = run()
+
+    assert {call.kwargs["chain"] for call in wallet.drain.call_args_list} == {
+        Chain.BASE
+    }
+    assert result.success is False
+    assert len(result.errors) == 1
+    assert f"chain={Chain.GNOSIS.id}: the Pearl Safes can't be read" in result.errors[0]
+
+
+def test_execute_reports_what_moved_before_a_failed_signer_transaction() -> None:
+    """The amount counts, and the error names the transaction."""
+    wallet, run = _execute_with_safes({Chain.GNOSIS: {}}, _DEST_ADDR)
+    wallet.drain.side_effect = DrainIncompleteError("no receipt of 0x2", {"0xusdc": 7})
+
+    result = run()
+
+    (moved,) = result.total_funds_moved[str(Chain.GNOSIS.id)].values()
+    assert moved == {"0xusdc": 7}
+    assert result.partial_failure is True
+    assert result.errors == [f"chain={Chain.GNOSIS.id} drain_eoa: no receipt of 0x2"]
+
+
+def _discover_from_logs(
+    ledger_api: MagicMock, owners: t.Any
+) -> t.Dict[str, t.List[int]]:
+    """Strict discovery while the subgraph is down."""
+    with (
+        patch(f"{_MODULE}._fetch_services_from_subgraph", side_effect=OSError),
+        patch(f"{_MODULE}.StakingManager"),
+        patch(f"{_MODULE}.get_default_rpc"),
+        patch(f"{_MODULE}.get_owners", side_effect=owners),
+    ):
+        return _get_master_safes_from_contracts(
+            chain=Chain.GNOSIS,
+            ledger_api=ledger_api,
+            service_registry_address=_SERVICE_REGISTRY,
+            eoa_address=_TEST_EOA_ADDRESS,
+            subgraph_url="http://subgraph",
+            strict=True,
+        )
+
+
+@pytest.mark.parametrize("fails", ["block number", "logs", "owners"])
+def test_strict_discovery_raises_if_the_fallback_cannot_read(fails: str) -> None:
+    """Otherwise an unreadable chain would count as one without Pearl Safes."""
+    ledger_api = MagicMock()
+    eth = ledger_api.api.eth
+    eth.block_number = SERVICE_REGISTRY_START_BLOCKS[Chain.GNOSIS]
+    eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 1)]
+    if fails == "block number":
+        del eth.block_number
+    if fails == "logs":
+        eth.get_logs.side_effect = OSError("rpc down")
+
+    with pytest.raises((OSError, AttributeError, RuntimeError)):
+        _discover_from_logs(ledger_api, OSError("rpc down"))
+
+
+def test_strict_discovery_skips_recipients_that_are_no_safes() -> None:
+    """A contract without owners would otherwise block recovery for good."""
+    ledger_api = MagicMock()
+    eth = ledger_api.api.eth
+    eth.block_number = SERVICE_REGISTRY_START_BLOCKS[Chain.GNOSIS]
+    eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 1)]
+
+    assert _discover_from_logs(ledger_api, ContractLogicError("reverted")) == {}
+
+
+def test_execute_without_a_service_registry_finds_no_safes() -> None:
+    """A chain without the contract has no Safes to discover; its signer is drained."""
+    wallet, run = _execute_with_safes({Chain.GNOSIS: OSError("not read")}, _DEST_ADDR)
+
+    with patch(f"{_MODULE}.CONTRACTS", {}):
+        result = run()
+
+    assert result.success is True
+    assert wallet.drain.call_count == 1
+
+
+def test_execute_checks_the_safes_that_were_found() -> None:
+    """An unreadable chain doesn't turn the check off."""
+    wallet, run = _execute_with_safes(
+        {Chain.GNOSIS: OSError("rpc down"), Chain.BASE: {_LETTER_SAFE: []}},
+        _LETTER_SAFE,
+    )
+
+    with pytest.raises(InvalidDestinationError):
+        run()
+
+    wallet.drain.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("owner_error", "owners_error", "raises"),
+    [
+        (OSError("rpc down"), None, True),
+        (None, OSError("rpc down"), True),
+        (None, BadFunctionCallOutput("not a contract"), False),
+        (None, ContractLogicError("execution reverted"), False),
+    ],
+)
+def test_strict_discovery_raises_if_a_safe_cannot_be_read(
+    owner_error: t.Optional[Exception],
+    owners_error: t.Optional[Exception],
+    raises: bool,
+) -> None:
+    """A failed read raises; an owner that isn't a Safe is skipped as before."""
+    registry = MagicMock()
+    registry.functions.ownerOf().call.side_effect = owner_error
+    registry.functions.ownerOf().call.return_value = _SAFE_ADDR
+    staking = MagicMock()
+    staking.get_current_staking_program.return_value = None
+    with (
+        patch(f"{_MODULE}._fetch_services_from_subgraph", return_value=[1]),
+        patch(f"{_MODULE}.StakingManager", return_value=staking),
+        patch(f"{_MODULE}.get_default_rpc"),
+        patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
+        patch(f"{_MODULE}.get_owners", side_effect=owners_error),
+        pytest.raises(OSError, match="rpc down") if raises else nullcontext(),
+    ):
+        found = _get_master_safes_from_contracts(
+            chain=Chain.GNOSIS,
+            ledger_api=MagicMock(),
+            service_registry_address=_SERVICE_REGISTRY,
+            eoa_address=_TEST_EOA_ADDRESS,
+            subgraph_url="http://subgraph",
+            strict=True,
+        )
+        assert found == {}
+
+
+def test_scan_lists_empty_pearl_safes() -> None:
+    """A Safe that holds nothing is listed, so the app can refuse it as a destination."""
+    with (
+        patch(f"{_MODULE}.RECOVERY_CHAINS", [Chain.GNOSIS, Chain.BASE]),
+        patch(f"{_MODULE}.get_default_ledger_api"),
+        patch(f"{_MODULE}.get_asset_balance", return_value=0),
+        patch(
+            f"{_MODULE}._get_master_safes_from_contracts",
+            side_effect=lambda chain, **_: (
+                {_SAFE_ADDR: []} if chain == Chain.GNOSIS else {}
+            ),
+        ),
+    ):
+        result = FundRecoveryManager().scan(_TEST_MNEMONIC)
+
+    assert result.model_dump()["master_safes"] == {
+        str(Chain.GNOSIS.id): [_SAFE_ADDR],
+        str(Chain.BASE.id): [],
+    }

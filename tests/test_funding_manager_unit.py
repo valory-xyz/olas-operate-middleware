@@ -23,7 +23,6 @@ import typing as t
 from unittest.mock import MagicMock, patch
 
 import pytest
-from autonomy.chain.exceptions import ChainInteractionError
 from web3 import Web3
 
 from operate.constants import (
@@ -36,7 +35,7 @@ from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, USDC, WRAPPED_NATIVE_ASS
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 from operate.services.funding_manager import FundingInProgressError, FundingManager
-from operate.utils.gnosis import BatchResult
+from operate.utils.gnosis import BatchResult, Transfer
 
 
 def _mirror_batch(**kwargs):  # type: ignore[no-untyped-def]
@@ -559,21 +558,25 @@ class TestFundChainAmounts:
         manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
         mock_wallet.transfer.assert_not_called()
 
-    def test_require_all_raises_on_partial_execution(self) -> None:
-        """fund_chain_amounts(require_all=True) raises ValueError when batch drops transfers."""
+    def test_require_all_sends_nothing_if_a_later_chain_is_refused(self) -> None:
+        """Every chain is checked before the first one sends."""
         mock_wallet = MagicMock()
-        mock_wallet.safes = {Chain.GNOSIS: SAFE_ADDR}
-        mock_result = MagicMock()
-        mock_result.sent = []  # batch dropped all transfers (e.g. insufficient balance)
-        mock_wallet.transfer_batch.return_value = mock_result
+        mock_wallet.check_batch.side_effect = [None, ValueError("cannot be made")]
         mock_wallet_manager = MagicMock()
         mock_wallet_manager.load.return_value = mock_wallet
-
         manager = _make_manager(wallet_manager=mock_wallet_manager)
-        amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
+        amounts = ChainAmounts(
+            {
+                "gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}},
+                "base": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}},
+            }
+        )
 
-        with pytest.raises(ValueError, match="Failed to fund from Master Safe"):
+        with pytest.raises(ValueError, match="cannot be made"):
             manager.fund_chain_amounts(amounts, require_all=True)
+
+        assert mock_wallet.check_batch.call_count == 2
+        mock_wallet.transfer_batch.assert_not_called()
 
     def test_require_all_false_does_not_raise_on_partial_execution(self) -> None:
         """fund_chain_amounts(require_all=False) silently accepts partial batch execution."""
@@ -1101,13 +1104,13 @@ class TestDrainSkipsInvalidToken:
         manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
 
 
-# ---------------------------------------------------------------------------
-# partial_withdraw_service_safe
-# ---------------------------------------------------------------------------
+class TestWithdrawFromServiceSafe:
+    """Tests for FundingManager.withdraw_from_service_safe."""
 
-
-class TestPartialWithdrawServiceSafe:
-    """Tests for FundingManager.partial_withdraw_service_safe."""
+    @pytest.fixture(autouse=True)
+    def _every_transfer_can_be_made(self) -> t.Iterator[None]:
+        with patch("operate.services.funding_manager.prepare_batch_from_safe"):
+            yield
 
     def _make_service(self) -> MagicMock:
         """Create a mock service with agent_addresses and chain_configs."""
@@ -1127,8 +1130,9 @@ class TestPartialWithdrawServiceSafe:
         mgr = _make_manager()
         service = self._make_service()
 
-        mgr.partial_withdraw_service_safe(
-            service=service, amounts={}, chain=Chain.GNOSIS
+        mgr.withdraw_from_service_safe(
+            service=service,
+            amounts={"gnosis": {}},
         )
         # No exception, no calls to external APIs
 
@@ -1137,72 +1141,10 @@ class TestPartialWithdrawServiceSafe:
         mgr = _make_manager()
         service = self._make_service()
 
-        mgr.partial_withdraw_service_safe(
+        mgr.withdraw_from_service_safe(
             service=service,
-            amounts={ZERO_ADDRESS: "0", ERC20_TOKEN: "0"},
-            chain=Chain.GNOSIS,
+            amounts={"gnosis": {ZERO_ADDRESS: "0", ERC20_TOKEN: "0"}},
         )
-
-    def test_raises_value_error_when_amount_exceeds_withdrawable(self) -> None:
-        """Raises ValueError if requested amount > live withdrawable balance."""
-        wm = MagicMock()
-        wallet = MagicMock()
-        wallet.safes = {Chain.GNOSIS: "0x" + "b" * 40}
-        wm.load.return_value = wallet
-        mgr = _make_manager(wallet_manager=wm)
-        service = self._make_service()
-
-        with (
-            patch(
-                "operate.services.funding_manager.make_chain_ledger_api"
-            ) as mock_ledger_api,
-            patch(
-                "operate.services.funding_manager.get_owners", return_value=[EOA_ADDR]
-            ),
-            patch("operate.services.funding_manager.EthSafeTxBuilder"),
-        ):
-            # Native balance is 1000, gas reserve ~x, so withdrawable is small
-            mock_ledger_api.return_value.get_balance.return_value = 100
-
-            with pytest.raises(ValueError, match="exceeds withdrawable"):
-                mgr.partial_withdraw_service_safe(
-                    service=service,
-                    amounts={ZERO_ADDRESS: "999999999"},
-                    chain=Chain.GNOSIS,
-                )
-
-    def test_erc20_exceeds_balance_raises_value_error(self) -> None:
-        """Raises ValueError if requested ERC20 amount > balance."""
-        wm = MagicMock()
-        wallet = MagicMock()
-        wallet.safes = {Chain.GNOSIS: "0x" + "b" * 40}
-        wm.load.return_value = wallet
-        mgr = _make_manager(wallet_manager=wm)
-        service = self._make_service()
-
-        with (
-            patch(
-                "operate.services.funding_manager.make_chain_ledger_api"
-            ) as mock_ledger_api,
-            patch(
-                "operate.services.funding_manager.get_owners", return_value=[EOA_ADDR]
-            ),
-            patch(
-                "operate.services.funding_manager.registry_contracts"
-            ) as mock_registry,
-            patch("operate.services.funding_manager.EthSafeTxBuilder"),
-        ):
-            mock_ledger_api.return_value.get_balance.return_value = 0
-            mock_token_instance = MagicMock()
-            mock_token_instance.functions.balanceOf.return_value.call.return_value = 50
-            mock_registry.erc20.get_instance.return_value = mock_token_instance
-
-            with pytest.raises(ValueError, match="exceeds withdrawable"):
-                mgr.partial_withdraw_service_safe(
-                    service=service,
-                    amounts={ERC20_TOKEN: "100"},
-                    chain=Chain.GNOSIS,
-                )
 
     def test_agent_owner_path_transfers_erc20_and_native(self) -> None:
         """When owners == agent_addresses, uses crypto-based transfer."""
@@ -1243,10 +1185,9 @@ class TestPartialWithdrawServiceSafe:
             # Native balance (fully withdrawable — Safe gas is paid by signer EOA)
             mock_ledger_api.return_value.get_balance.return_value = 200
 
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ERC20_TOKEN: "100", ZERO_ADDRESS: "200"},
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ERC20_TOKEN: "100", ZERO_ADDRESS: "200"}},
             )
 
         mock_batch.assert_called_once()
@@ -1307,112 +1248,25 @@ class TestPartialWithdrawServiceSafe:
             mock_sftxb.get_safe_b_erc20_transfer_messages.return_value = [MagicMock()]
             mock_sftxb.get_safe_b_native_transfer_messages.return_value = [MagicMock()]
 
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ERC20_TOKEN: "100", ZERO_ADDRESS: "200"},
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ERC20_TOKEN: "100", ZERO_ADDRESS: "200"}},
             )
 
         mock_sftxb.get_safe_b_erc20_transfer_messages.assert_called_once()
         mock_sftxb.get_safe_b_native_transfer_messages.assert_called_once()
-        # Both message pairs settle in ONE outer Safe tx
-        assert mock_tx.settle.call_count == 1
-
-    def test_master_safe_owner_reverted_batch_raises(self) -> None:
-        """A mined-but-reverted batched outer tx (status 0) raises ChainInteractionError."""
-        master_safe = "0x" + "b" * 40
-        wm = MagicMock()
-        wallet = MagicMock()
-        wallet.safes = {Chain.GNOSIS: master_safe}
-        wm.load.return_value = wallet
-        mgr = _make_manager(wallet_manager=wm)
-        service = self._make_service()
-
-        with (
-            patch(
-                "operate.services.funding_manager.make_chain_ledger_api"
-            ) as mock_ledger_api,
-            patch(
-                "operate.services.funding_manager.get_owners",
-                return_value=[master_safe],
-            ),
-            patch(
-                "operate.services.funding_manager.registry_contracts"
-            ) as mock_registry,
-            patch(
-                "operate.services.funding_manager.EthSafeTxBuilder"
-            ) as mock_sftxb_cls,
-            patch(
-                "operate.services.funding_manager.get_currency_denom",
-                return_value="xDAI",
-            ),
-        ):
-            mock_ledger_api.return_value.get_balance.return_value = 200
-            mock_registry.gnosis_safe.get_instance.return_value.functions.nonce.return_value.call.return_value = (
-                7
-            )
-
-            mock_sftxb = MagicMock()
-            mock_sftxb_cls.return_value = mock_sftxb
-            mock_tx = MagicMock()
-            mock_sftxb.new_tx.return_value = mock_tx
-            mock_sftxb.get_safe_b_native_transfer_messages.return_value = [MagicMock()]
-            mock_tx.settle.return_value = {"status": 0}
-
-            with pytest.raises(ChainInteractionError, match="reverted on-chain"):
-                mgr.partial_withdraw_service_safe(
-                    service=service,
-                    amounts={ZERO_ADDRESS: "200"},
-                    chain=Chain.GNOSIS,
+        # Both message pairs settle in ONE outer Safe tx, which records what it moves
+        mock_tx.settle.assert_called_once_with(
+            transfers=[
+                Transfer(
+                    to=Web3.to_checksum_address(master_safe), asset=asset, amount=n
                 )
-
-    def test_master_safe_owner_none_receipt_raises(self) -> None:
-        """A timed-out batch (settle returns None) raises instead of reporting success."""
-        master_safe = "0x" + "b" * 40
-        wm = MagicMock()
-        wallet = MagicMock()
-        wallet.safes = {Chain.GNOSIS: master_safe}
-        wm.load.return_value = wallet
-        mgr = _make_manager(wallet_manager=wm)
-        service = self._make_service()
-
-        with (
-            patch(
-                "operate.services.funding_manager.make_chain_ledger_api"
-            ) as mock_ledger_api,
-            patch(
-                "operate.services.funding_manager.get_owners",
-                return_value=[master_safe],
-            ),
-            patch(
-                "operate.services.funding_manager.registry_contracts"
-            ) as mock_registry,
-            patch(
-                "operate.services.funding_manager.EthSafeTxBuilder"
-            ) as mock_sftxb_cls,
-            patch(
-                "operate.services.funding_manager.get_currency_denom",
-                return_value="xDAI",
-            ),
-        ):
-            mock_ledger_api.return_value.get_balance.return_value = 200
-            mock_registry.gnosis_safe.get_instance.return_value.functions.nonce.return_value.call.return_value = (
-                7
-            )
-
-            mock_sftxb = MagicMock()
-            mock_sftxb_cls.return_value = mock_sftxb
-            mock_tx = MagicMock()
-            mock_sftxb.new_tx.return_value = mock_tx
-            mock_sftxb.get_safe_b_native_transfer_messages.return_value = [MagicMock()]
-            mock_tx.settle.return_value = None
-
-            with pytest.raises(ChainInteractionError, match="timed out"):
-                mgr.partial_withdraw_service_safe(
-                    service=service,
-                    amounts={ZERO_ADDRESS: "200"},
-                    chain=Chain.GNOSIS,
+                for asset, n in (
+                    (Web3.to_checksum_address(ERC20_TOKEN), 100),
+                    (ZERO_ADDRESS, 200),
                 )
+            ]
+        )
 
     def test_unrecognized_owner_raises_runtime_error_native(self) -> None:
         """Raises RuntimeError in native path if owners don't match known patterns."""
@@ -1442,10 +1296,9 @@ class TestPartialWithdrawServiceSafe:
             mock_ledger_api.return_value.get_balance.return_value = 200
 
             with pytest.raises(RuntimeError, match="unrecognized owner set"):
-                mgr.partial_withdraw_service_safe(
+                mgr.withdraw_from_service_safe(
                     service=service,
-                    amounts={ZERO_ADDRESS: "200"},
-                    chain=Chain.GNOSIS,
+                    amounts={"gnosis": {ZERO_ADDRESS: "200"}},
                 )
 
     def test_unrecognized_owner_raises_runtime_error_erc20(self) -> None:
@@ -1481,10 +1334,9 @@ class TestPartialWithdrawServiceSafe:
             mock_ledger_api.return_value.get_balance.return_value = 0
 
             with pytest.raises(RuntimeError, match="unrecognized owner set"):
-                mgr.partial_withdraw_service_safe(
+                mgr.withdraw_from_service_safe(
                     service=service,
-                    amounts={ERC20_TOKEN: "100"},
-                    chain=Chain.GNOSIS,
+                    amounts={"gnosis": {ERC20_TOKEN: "100"}},
                 )
 
     def test_native_only_withdrawal_agent_owner(self) -> None:
@@ -1515,48 +1367,12 @@ class TestPartialWithdrawServiceSafe:
         ):
             mock_ledger_api.return_value.get_balance.return_value = 500
 
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ZERO_ADDRESS: "500"},
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ZERO_ADDRESS: "500"}},
             )
 
         mock_native_transfer.assert_called_once()
-
-    def test_agent_owner_dropped_transfer_raises(self) -> None:
-        """A pre-filtered (dropped) transfer fails the partial withdrawal loudly."""
-        wm = MagicMock()
-        wallet = MagicMock()
-        wallet.safes = {Chain.GNOSIS: "0x" + "b" * 40}
-        wm.load.return_value = wallet
-        mgr = _make_manager(wallet_manager=wm)
-        service = self._make_service()
-
-        with (
-            patch(
-                "operate.services.funding_manager.make_chain_ledger_api"
-            ) as mock_ledger_api,
-            patch(
-                "operate.services.funding_manager.get_owners", return_value=[EOA_ADDR]
-            ),
-            patch(
-                "operate.services.funding_manager.transfer_batch_from_safe",
-                return_value=BatchResult(tx_hash=None, sent=[]),
-            ),
-            patch("operate.services.funding_manager.EthSafeTxBuilder"),
-            patch(
-                "operate.services.funding_manager.get_currency_denom",
-                return_value="xDAI",
-            ),
-        ):
-            mock_ledger_api.return_value.get_balance.return_value = 500
-
-            with pytest.raises(RuntimeError, match="executed 0 of 1"):
-                mgr.partial_withdraw_service_safe(
-                    service=service,
-                    amounts={ZERO_ADDRESS: "500"},
-                    chain=Chain.GNOSIS,
-                )
 
     def test_erc20_only_withdrawal_agent_owner(self) -> None:
         """ERC20-only withdrawal (no native) through agent owner path."""
@@ -1591,10 +1407,9 @@ class TestPartialWithdrawServiceSafe:
             mock_registry.erc20.get_instance.return_value = mock_token_instance
             mock_ledger_api.return_value.get_balance.return_value = 0
 
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ERC20_TOKEN: "100"},
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ERC20_TOKEN: "100"}},
             )
 
         mock_batch.assert_called_once()
@@ -1607,10 +1422,9 @@ class TestPartialWithdrawServiceSafe:
         service = self._make_service()
 
         with pytest.raises(ValueError, match="Negative amount"):
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ZERO_ADDRESS: "-100"},
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ZERO_ADDRESS: "-100"}},
             )
 
     def test_non_numeric_amount_raises_value_error(self) -> None:
@@ -1619,10 +1433,9 @@ class TestPartialWithdrawServiceSafe:
         service = self._make_service()
 
         with pytest.raises(ValueError, match="Invalid amount"):
-            mgr.partial_withdraw_service_safe(
+            mgr.withdraw_from_service_safe(
                 service=service,
-                amounts={ZERO_ADDRESS: [1, 2, 3]},  # type: ignore[dict-item]
-                chain=Chain.GNOSIS,
+                amounts={"gnosis": {ZERO_ADDRESS: [1, 2, 3]}},  # type: ignore[dict-item]
             )
 
     def test_invalid_token_address_raises_value_error(self) -> None:
@@ -1642,10 +1455,9 @@ class TestPartialWithdrawServiceSafe:
             patch("operate.services.funding_manager.EthSafeTxBuilder"),
         ):
             with pytest.raises(ValueError, match="Invalid token address"):
-                mgr.partial_withdraw_service_safe(
+                mgr.withdraw_from_service_safe(
                     service=service,
-                    amounts={"not-a-valid-address": "100"},
-                    chain=Chain.GNOSIS,
+                    amounts={"gnosis": {"not-a-valid-address": "100"}},
                 )
 
 

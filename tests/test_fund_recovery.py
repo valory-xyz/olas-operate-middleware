@@ -22,7 +22,9 @@
 from http import HTTPStatus
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+from web3 import Web3
 
 from operate.constants import ZERO_ADDRESS
 from operate.operate_types import (
@@ -79,6 +81,7 @@ class TestFundRecoveryScanValidation:
             ),
             services=[],
             gas_warning={},
+            master_safes={"100": [_VALID_DESTINATION]},
         )
         with patch(
             "operate.services.fund_recovery_manager.FundRecoveryManager.scan",
@@ -93,6 +96,7 @@ class TestFundRecoveryScanValidation:
         assert resp.status_code == HTTPStatus.OK
         body = resp.json()
         assert "master_eoa_address" in body
+        assert body["master_safes"] == {"100": [_VALID_DESTINATION]}
         assert (
             body["balances"]["ethereum"][_VALID_DESTINATION]["OLAS"]
             == "123456789123456789"
@@ -154,32 +158,33 @@ class TestFundRecoveryExecuteValidation:
         )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
 
-    def test_invalid_destination_address_returns_bad_request(
-        self, client_no_account: TestClient
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            _ZERO_DESTINATION,
+            _VALID_DESTINATION[2:],
+            "0x" + Web3.to_checksum_address("0x" + "ab" * 20)[2:].swapcase(),
+            "0xBADBADBAD",
+            "my wallet",
+        ],
+    )
+    def test_wrong_destination_is_refused(
+        self, client_no_account: TestClient, destination: str
     ) -> None:
-        """A non-EVM destination address is rejected with 400."""
-        resp = client_no_account.post(
-            "/api/fund_recovery/execute",
-            json={
-                "mnemonic": _VALID_MNEMONIC,
-                "destination_address": "0xBADBADBAD",
-            },
-        )
+        """Refused before anything is read or sent."""
+        with patch(
+            "operate.services.fund_recovery_manager._mnemonic_to_address",
+            side_effect=AssertionError("must not start"),
+        ):
+            resp = client_no_account.post(
+                "/api/fund_recovery/execute",
+                json={
+                    "mnemonic": _VALID_MNEMONIC,
+                    "destination_address": destination,
+                },
+            )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_zero_address_destination_returns_bad_request(
-        self, client_no_account: TestClient
-    ) -> None:
-        """The zero address is rejected with 400 to prevent irrecoverable fund loss."""
-        resp = client_no_account.post(
-            "/api/fund_recovery/execute",
-            json={
-                "mnemonic": _VALID_MNEMONIC,
-                "destination_address": _ZERO_DESTINATION,
-            },
-        )
-        assert resp.status_code == HTTPStatus.BAD_REQUEST
-        assert "zero" in resp.json()["error"].lower()
+        assert resp.json()["error_code"] == "INVALID_DESTINATION"
 
     def test_valid_request_calls_manager_and_returns_200(
         self, client_no_account: TestClient

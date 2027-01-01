@@ -26,12 +26,14 @@ import time
 import typing as t
 import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aea.crypto.base import LedgerApi
-from autonomy.chain.tx import TxSettler
+from autonomy.chain.exceptions import TxNotConfirmedError
+from autonomy.chain.tx import TxSettler, already_known, is_refusal
+from hexbytes import HexBytes
 from web3 import Web3
-from web3.exceptions import TimeExhausted, TransactionNotFound
+from web3.exceptions import TransactionNotFound
 
 from operate.constants import (
     BRIDGE_GAS_ESTIMATE_MULTIPLIER,
@@ -49,13 +51,16 @@ from operate.operate_types import Chain, ChainAmounts
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
+from operate.utils.transactions import confirm
 from operate.wallet.master import MasterWalletManager
 
 DEFAULT_MAX_QUOTE_RETRIES = 3
 BRIDGE_TX_HARD_TIMEOUT_SECONDS = 1200
-# Status only: failure_is_final still blocks a resend while the receipt is unreadable
+# Status only: failure_state still blocks a resend while the receipt is unreadable
 BRIDGE_TX_UNREADABLE_TIMEOUT_SECONDS = 6 * 3600
 PROVIDER_REQUEST_PREFIX = "r-"
+# Nonces are read this many blocks back: a lagging node must not make a mined tx look replaced.
+NONCE_SETTLED_BLOCKS = 5
 MESSAGE_QUOTE_ZERO = "Zero-amount quote requested."
 MESSAGE_EXECUTION_SKIPPED = "Execution skipped."
 MESSAGE_EXECUTION_FAILED = "Execution failed:"
@@ -84,7 +89,17 @@ class QuoteData(LocalResource):
 
 
 @dataclass
-class ExecutionData(LocalResource):
+class SignedTx(LocalResource):
+    """A transaction as signed, stored before it is sent."""
+
+    label: str
+    tx_hash: str
+    nonce: int
+    raw_transaction: str = field(repr=False)
+
+
+@dataclass
+class ExecutionData(LocalResource):  # pylint: disable=too-many-instance-attributes
     """ExecutionData"""
 
     elapsed_time: float
@@ -93,6 +108,33 @@ class ExecutionData(LocalResource):
     from_tx_hash: t.Optional[str]
     to_tx_hash: t.Optional[str]
     provider_data: t.Optional[t.Dict]  # Provider-specific data
+    # In signing order; a repriced transaction has one entry per version.
+    signed_txs: t.List[SignedTx] = field(default_factory=list)
+    tx_count: t.Optional[int] = None
+
+    @classmethod
+    def from_json(cls, obj: t.Dict) -> "ExecutionData":
+        """Load, defaulting the transactions an older file does not carry."""
+        return t.cast(ExecutionData, super().from_json({"signed_txs": [], **obj}))
+
+    def versions_by_label(self) -> t.Dict[str, t.List[SignedTx]]:
+        """The signed versions of each transaction, in sending order."""
+        versions: t.Dict[str, t.List[SignedTx]] = {}
+        for signed_tx in self.signed_txs:
+            versions.setdefault(signed_tx.label, []).append(signed_tx)
+        return versions
+
+
+class FailureState(str, enum.Enum):
+    """What the chain and the provider know about a failed request."""
+
+    FINAL = "final"  # it can never deliver
+    RESUMABLE = (
+        "resumable"  # a stored transaction is missing, or the next was never signed
+    )
+    MISSING = "missing"  # no receipt, and nothing stored to send again
+    UNDELIVERED = "undelivered"  # mined, and may still be delivered
+    UNREADABLE = "unreadable"
 
 
 class ProviderRequestStatus(str, enum.Enum):
@@ -372,8 +414,7 @@ class Provider(ABC):
             # A stored quote can become un-buildable between quote() and
             # requirements() — e.g., persisted provider_data missing fields,
             # an API contract change, or an SDK version skew. Surface this
-            # as a per-request quote failure rather than crashing the whole
-            # bridge_refill_requirements call.
+            # as a per-request quote failure.
             self.logger.error(
                 f"[PROVIDER] Failed to build txs for request "
                 f"{provider_request.id}: {e}",
@@ -473,8 +514,12 @@ class Provider(ABC):
 
         return result
 
-    def execute(self, provider_request: ProviderRequest) -> None:
-        """Execute the request."""
+    def execute(
+        self,
+        provider_request: ProviderRequest,
+        on_signed: t.Optional[t.Callable[[], None]] = None,
+    ) -> None:
+        """Execute or resume the request; ``on_signed`` runs before each send, and its error prevents it."""
         self.logger.info(f"[PROVIDER] Executing request {provider_request.id}.")
 
         self._validate(provider_request)
@@ -485,113 +530,202 @@ class Provider(ABC):
             return
 
         self._check_executable(provider_request)
-        txs = self._get_txs(provider_request)
-
-        if not txs:
-            self.logger.info(
-                f"[PROVIDER] {MESSAGE_EXECUTION_SKIPPED} ({provider_request.status=})"
+        started = time.time()
+        execution_data = provider_request.execution_data
+        if execution_data is None:
+            txs = self._get_txs(provider_request)
+            reason = (
+                self._precheck(provider_request, txs)  # pylint: disable=E1128
+                if txs
+                else None
             )
-            provider_request.execution_data = ExecutionData(
+            if reason is not None:
+                self._fail_unsent(
+                    provider_request, f"{MESSAGE_EXECUTION_FAILED} {reason}"
+                )
+                return
+            execution_data = ExecutionData(
                 elapsed_time=0,
-                message=f"{MESSAGE_EXECUTION_SKIPPED} ({provider_request.status=})",
-                timestamp=int(time.time()),
+                message=None,
+                timestamp=int(started),
                 from_tx_hash=None,
                 to_tx_hash=None,
                 provider_data=None,
+                tx_count=len(txs),
             )
+            provider_request.execution_data = execution_data
+        else:
+            execution_data.timestamp = int(started)
+            stored = execution_data.versions_by_label()
+            txs = (
+                [(label, {}) for label in stored]
+                if len(stored) == execution_data.tx_count
+                else self._get_txs(provider_request)
+            )
+
+        if not txs:
+            message = f"{MESSAGE_EXECUTION_SKIPPED} ({provider_request.status=})"
+            self.logger.info(f"[PROVIDER] {message}")
+            execution_data.message = message
             provider_request.status = ProviderRequestStatus.EXECUTION_DONE
             return
 
-        reason = self._precheck(  # pylint: disable=assignment-from-none
-            provider_request, txs
-        )
-        if reason is not None:
-            self._fail_unsent(provider_request, f"{MESSAGE_EXECUTION_FAILED} {reason}")
+        try:
+            self._send_txs(provider_request, execution_data, txs, on_signed)
+        except Exception as e:  # pylint: disable=broad-except
+            self.logger.exception(
+                f"[PROVIDER] Error executing request {provider_request.id}: {e}"
+            )
+            # Once something was sent, the request did not fail for lack of funds.
+            unfunded = (
+                isinstance(e, InsufficientFundsException)
+                and not execution_data.signed_txs
+            )
+            execution_data.elapsed_time = time.time() - started
+            execution_data.message = f"{MESSAGE_EXECUTION_FAILED} {str(e)}"
+            execution_data.timestamp = int(time.time())
+            provider_request.status = ProviderRequestStatus.EXECUTION_FAILED
+            if unfunded:
+                execution_data.provider_data = t.cast(
+                    InsufficientFundsException, e
+                ).to_error_fields()
+                raise
             return
 
-        unsettled_tx_hash: t.Optional[str] = None
+        execution_data.elapsed_time = time.time() - started
+        execution_data.message = None
+        provider_request.status = ProviderRequestStatus.EXECUTION_PENDING
+        self.logger.info(
+            f"[PROVIDER] Finished executing request {provider_request.id}."
+        )
+
+    def _send_txs(
+        self,
+        provider_request: ProviderRequest,
+        execution_data: ExecutionData,
+        txs: t.List[t.Tuple[str, t.Dict]],
+        on_signed: t.Optional[t.Callable[[], None]],
+    ) -> None:
+        """Send the transactions in order, each once the one before it succeeded."""
+        chain = Chain(provider_request.params["from"]["chain"])
+        stored = execution_data.versions_by_label()
+        for index, (tx_label, tx) in enumerate(txs):
+            self.logger.info(f"[PROVIDER] Executing transaction {tx_label}.")
+            settler = (
+                self._send_stored(provider_request, stored[tx_label])
+                if tx_label in stored
+                else self._sign_and_send(
+                    provider_request, execution_data, tx_label, tx, on_signed
+                )
+            )
+            execution_data.from_tx_hash = settler.tx_hash
+            try:
+                confirm(settler, chain)
+                self.logger.info(f"[PROVIDER] Transaction {tx_label} settled.")
+            except TxNotConfirmedError as e:
+                if index < len(txs) - 1:
+                    raise
+                self.logger.warning(
+                    f"[PROVIDER] Transaction {tx_label} is not confirmed yet: {e}"
+                )
+
+    def _settler(self, provider_request: ProviderRequest, **kwargs: t.Any) -> TxSettler:
+        chain = Chain(provider_request.params["from"]["chain"])
+        return TxSettler(
+            ledger_api=self._from_ledger_api(provider_request),
+            crypto=self.wallet_manager.load(chain.ledger_type).crypto,
+            chain_type=chain,
+            timeout=ON_CHAIN_INTERACT_TIMEOUT,
+            retries=ON_CHAIN_INTERACT_RETRIES,
+            sleep=ON_CHAIN_INTERACT_SLEEP,
+            gas_estimate_multiplier=BRIDGE_GAS_ESTIMATE_MULTIPLIER,
+            **kwargs,
+        )
+
+    def _sign_and_send(  # pylint: disable=too-many-arguments
+        self,
+        provider_request: ProviderRequest,
+        execution_data: ExecutionData,
+        tx_label: str,
+        tx: t.Dict,
+        on_signed: t.Optional[t.Callable[[], None]],
+    ) -> TxSettler:
+        """Store a transaction once it is signed, then send it."""
+        from_ = provider_request.params["from"]
+        ledger_api = self._from_ledger_api(provider_request)
+        earlier = list(execution_data.signed_txs), execution_data.from_tx_hash
+        built: t.Dict = {}
+
+        def _build() -> t.Dict:
+            nonce = ledger_api.api.eth.get_transaction_count(from_["address"])
+            built.update(tx, nonce=nonce)
+            return dict(built)
+
+        def _store(signed: t.Dict) -> None:
+            execution_data.signed_txs.append(
+                SignedTx(
+                    label=tx_label,
+                    tx_hash=signed["hash"],
+                    nonce=built["nonce"],
+                    raw_transaction=Web3.to_hex(HexBytes(signed["raw_transaction"])),
+                )
+            )
+            execution_data.from_tx_hash = signed["hash"]
+            if on_signed is not None:
+                on_signed()
+
+        settler = self._settler(
+            provider_request,
+            tx_builder=_build,
+            on_signed=_store,
+        )
         try:
-            self.logger.info(
-                f"[PROVIDER] Executing transactions in request {provider_request.id}."
-            )
-            timestamp = time.time()
-            chain = Chain(provider_request.params["from"]["chain"])
-            from_address = provider_request.params["from"]["address"]
-            wallet = self.wallet_manager.load(chain.ledger_type)
-            from_ledger_api = self._from_ledger_api(provider_request)
-
-            for index, (tx_label, tx) in enumerate(txs):
-                self.logger.info(f"[PROVIDER] Executing transaction {tx_label}.")
-                with wrap_gas_spike_as_insufficient_funds(
-                    chain.value,
-                    f"bridge transaction {tx_label}",
-                    ledger_api=from_ledger_api,
-                    signer_address=wallet.crypto.address,
-                ):
-                    tx_settler = TxSettler(
-                        ledger_api=from_ledger_api,
-                        crypto=wallet.crypto,
-                        chain_type=chain,
-                        timeout=ON_CHAIN_INTERACT_TIMEOUT,
-                        retries=ON_CHAIN_INTERACT_RETRIES,
-                        sleep=ON_CHAIN_INTERACT_SLEEP,
-                        tx_builder=lambda: {
-                            **tx,  # noqa: B023 # pylint: disable=cell-var-from-loop
-                            "nonce": from_ledger_api.api.eth.get_transaction_count(
-                                from_address
-                            ),
-                        },
-                        gas_estimate_multiplier=BRIDGE_GAS_ESTIMATE_MULTIPLIER,
-                    ).transact()
-
-                    try:
-                        tx_settler.settle()
-                        self.logger.info(f"[PROVIDER] Transaction {tx_label} settled.")
-                    except TimeExhausted as e:
-                        if index < len(txs) - 1:
-                            unsettled_tx_hash = tx_settler.tx_hash
-                            raise
-                        self.logger.warning(
-                            f"[PROVIDER] Transaction {tx_label} settlement timed out: {e}."
-                        )
-
-            provider_request.execution_data = ExecutionData(
-                elapsed_time=time.time() - timestamp,
-                message=None,
-                timestamp=int(timestamp),
-                from_tx_hash=tx_settler.tx_hash,
-                to_tx_hash=None,
-                provider_data=None,
-            )
-            provider_request.status = ProviderRequestStatus.EXECUTION_PENDING
-            self.logger.info(
-                f"[PROVIDER] Finished executing request {provider_request.id}."
-            )
-
-        except InsufficientFundsException as e:
-            self.logger.error(f"[PROVIDER] Insufficient gas executing request: {e}")
-            provider_request.execution_data = ExecutionData(
-                elapsed_time=time.time() - timestamp,
-                message=f"{MESSAGE_EXECUTION_FAILED} {str(e)}",
-                timestamp=int(time.time()),
-                from_tx_hash=None,
-                to_tx_hash=None,
-                provider_data=e.to_error_fields(),
-            )
-            provider_request.status = ProviderRequestStatus.EXECUTION_FAILED
+            with wrap_gas_spike_as_insufficient_funds(
+                from_["chain"],
+                f"bridge transaction {tx_label}",
+                ledger_api=ledger_api,
+                signer_address=settler.crypto.address,
+            ):
+                return settler.transact()
+        except Exception:
+            # transact() raises only if nothing was sent: there is nothing to look up.
+            execution_data.signed_txs, execution_data.from_tx_hash = earlier
             raise
 
+    def _send_stored(
+        self, provider_request: ProviderRequest, versions: t.List[SignedTx]
+    ) -> TxSettler:
+        """Send a stored transaction again, unless one of its versions was mined."""
+        eth = self._from_ledger_api(provider_request).api.eth
+        settler = self._settler(provider_request, tx_builder=dict)
+        mined = self._mined(eth, versions)
+        if mined is not None:
+            settler.tx_hash = mined[0]
+            return settler
+        latest = versions[-1]
+        settler.tx_hash = latest.tx_hash
+        try:
+            eth.send_raw_transaction(HexBytes(latest.raw_transaction))
         except Exception as e:  # pylint: disable=broad-except
-            self.logger.error(f"[PROVIDER] Error executing request: {e}")
-            provider_request.execution_data = ExecutionData(
-                elapsed_time=time.time() - timestamp,
-                message=f"{MESSAGE_EXECUTION_FAILED} {str(e)}",
-                timestamp=int(time.time()),
-                from_tx_hash=unsettled_tx_hash,
-                to_tx_hash=None,
-                provider_data=None,
+            if is_refusal(e) and not already_known(str(e)):
+                raise
+            self.logger.warning(
+                f"[PROVIDER] Transaction {latest.tx_hash} may be sent already: {e}"
             )
-            provider_request.status = ProviderRequestStatus.EXECUTION_FAILED
+        return settler
+
+    @staticmethod
+    def _mined(
+        eth: t.Any, versions: t.List[SignedTx]
+    ) -> t.Optional[t.Tuple[str, bool]]:
+        """Hash of the version that was mined, and whether it succeeded."""
+        for version in versions:
+            try:
+                receipt = eth.get_transaction_receipt(version.tx_hash)
+            except TransactionNotFound:
+                continue
+            return version.tx_hash, receipt["status"] == 1
+        return None
 
     @staticmethod
     def _check_executable(provider_request: ProviderRequest) -> None:
@@ -603,7 +737,10 @@ class Provider(ABC):
             raise RuntimeError(
                 f"Cannot execute request {provider_request.id}: quote data not present."
             )
-        if provider_request.execution_data:
+        if (
+            provider_request.execution_data
+            and not provider_request.execution_data.signed_txs
+        ):
             raise RuntimeError(
                 f"Cannot execute request {provider_request.id}: execution data already present."
             )
@@ -636,30 +773,61 @@ class Provider(ABC):
         """Get the explorer link for a transaction."""
         raise NotImplementedError()
 
-    def failure_is_final(self, provider_request: ProviderRequest) -> bool:
-        """Whether a failed request certainly delivered nothing, so resending it is safe.
+    def failure_state(self, provider_request: ProviderRequest) -> FailureState:
+        """Say whether a failed request may still deliver, and what Retry can do.
 
         A failed mark can come from a status timeout, and a deposit that mined
         may still be delivered after one: only the provider's own terminal
-        status or an origin transaction that never succeeded settles it.
+        status or an origin transaction that can never succeed settles it.
         """
         execution_data = provider_request.execution_data
         if not execution_data or not execution_data.from_tx_hash:
-            return True
+            return FailureState.FINAL
         if self._reported_terminal_failure(provider_request):
-            return True
+            return FailureState.FINAL
+        eth = self._from_ledger_api(provider_request).api.eth
         try:
-            receipt = self._from_ledger_api(
-                provider_request
-            ).api.eth.get_transaction_receipt(execution_data.from_tx_hash)
+            if execution_data.signed_txs:
+                sender = provider_request.params["from"]["address"]
+                return self._stored_state(eth, sender, execution_data)
+            receipt = eth.get_transaction_receipt(execution_data.from_tx_hash)
         except TransactionNotFound:
-            return True
+            return FailureState.MISSING
         except Exception as e:  # pylint: disable=broad-except
             self.logger.warning(
-                f"[PROVIDER] Cannot read receipt of {execution_data.from_tx_hash}: {e}"
+                f"[PROVIDER] Cannot look up {execution_data.from_tx_hash}: {e}"
             )
-            return False
-        return receipt["status"] != 1
+            return FailureState.UNREADABLE
+        return (
+            FailureState.UNDELIVERED if receipt["status"] == 1 else FailureState.FINAL
+        )
+
+    def _stored_state(
+        self, eth: t.Any, sender: str, execution_data: ExecutionData
+    ) -> FailureState:
+        by_label = execution_data.versions_by_label()
+        if len(by_label) != execution_data.tx_count and all(
+            label.startswith("approve") for label in by_label
+        ):
+            # Nothing was paid, and the quote may have expired since.
+            return FailureState.FINAL
+        # Read before the receipts: a transaction mined in between is then found.
+        next_nonce = eth.get_transaction_count(
+            sender, max(0, eth.block_number - NONCE_SETTLED_BLOCKS)
+        )
+        last_hash = execution_data.from_tx_hash
+        for versions in by_label.values():
+            mined = self._mined(eth, versions)
+            if mined is None:
+                replaced = all(v.nonce < next_nonce for v in versions)
+                return FailureState.FINAL if replaced else FailureState.RESUMABLE
+            last_hash, succeeded = mined
+            if not succeeded:
+                return FailureState.FINAL
+        if len(by_label) != execution_data.tx_count:
+            return FailureState.RESUMABLE
+        execution_data.from_tx_hash = last_hash
+        return FailureState.UNDELIVERED
 
     def _reported_terminal_failure(  # pylint: disable=unused-argument
         self, provider_request: ProviderRequest

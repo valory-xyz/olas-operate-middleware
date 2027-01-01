@@ -22,7 +22,6 @@ import logging
 import time
 import typing as t
 from contextlib import contextmanager
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -489,10 +488,10 @@ class TestExecutionStatus:
 class TestRouting:
     """BridgeManager sends every configured pool to Balancer."""
 
-    def test_every_pool_is_routed_to_balancer(self, tmp_path: Path) -> None:
+    def test_every_pool_is_routed_to_balancer(self) -> None:
         """Each native-in pool route goes to Balancer, with no fallback."""
         manager = BridgeManager(
-            path=tmp_path, wallet_manager=MagicMock(), logger=logging.getLogger("t")
+            wallet_manager=MagicMock(), logger=logging.getLogger("t")
         )
 
         for chain, token_out in BALANCER_POOLS:

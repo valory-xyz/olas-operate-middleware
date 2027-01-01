@@ -52,6 +52,42 @@ class InsufficientFundsException(Exception):
         }
 
 
+class TransactionReverted(ChainInteractionError):
+    """A mined transaction that moved nothing."""
+
+    def __init__(self, message: str, tx_hash: str) -> None:
+        """Initialise with message and the hash of the reverted transaction."""
+        super().__init__(message, tx_hash)
+        self.tx_hash = tx_hash
+
+    def __str__(self) -> str:
+        """Return only the message, not the full args tuple."""
+        return self.args[0]
+
+
+class DrainIncompleteError(ChainInteractionError):
+    """A drain that stopped early; ``moved`` is what it moved before that."""
+
+    def __init__(self, message: str, moved: t.Dict[str, int]) -> None:
+        """Initialise with message and the amounts moved per asset."""
+        super().__init__(message, moved)
+        self.moved = moved
+
+    def __str__(self) -> str:
+        """Return only the message, not the full args tuple."""
+        return self.args[0]
+
+
+class InvalidDestinationError(ValueError):
+    """A destination that funds must not be sent to."""
+
+    error_code: t.ClassVar[str] = "INVALID_DESTINATION"
+
+
+class StakingLockedError(RuntimeError):
+    """The service can't be decommissioned because its stake can't be withdrawn yet."""
+
+
 class ServicePackageDownloadError(Exception):
     """The service package, or the agent release that vouches for it, could not be fetched, verified or read."""
 

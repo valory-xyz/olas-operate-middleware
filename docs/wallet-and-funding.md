@@ -115,13 +115,33 @@ Two durable properties follow from this model:
 - Entries that cannot succeed (insufficient balance for the requested
   amount, a transfer that would revert) are filtered out and logged
   before the batch is sent, so one infeasible asset does not block the
-  rest of the operation. Flows that promise exact amounts (such as
-  partial withdrawals) instead fail loudly when any requested transfer
-  cannot be included.
+  rest of the operation. Flows that promise exact amounts (funding an
+  agent or withdrawing from its Safe on request) instead check every
+  transfer on every chain first, and send nothing if one cannot succeed.
 - Only Safe-signed transfers can join a batch. Transfers signed by an
   EOA (the root wallet, or an agent key acting alone) always settle as
   individual transactions, so mixed operations consist of one batched
   Safe transaction plus individual EOA transactions for any remainder.
+
+### What is known about a transfer
+Every transaction goes through one confirm step
+(`operate/utils/transactions.py`), which waits for the receipt and raises
+if the transaction reverted or can't be confirmed. Either one ends a
+withdrawal, a decommission or the funding of an agent: nothing more is sent
+after it. The one exception is claiming rewards before a decommission, which
+may revert. Fund recovery reports the error and goes on with its next step.
+
+These operations also record what they have to move and every
+transaction they sent. The reply says whether everything arrived, nothing was
+sent, or it isn't known, with the hashes (see
+[api.md](api.md#transfer-result)). An unconfirmed transaction may still
+land, so it is never reported as failed.
+
+### Where funds may leave to
+A withdrawal and a fund recovery never send to one of the user's own Pearl
+Safes, whatever chain it is on: a Safe exists only on the chains it was
+created on, and funds sent to its address elsewhere can be lost. See
+[api.md](api.md#destination-check).
 
 ## Funding run
 
@@ -185,10 +205,12 @@ end up; quoting, monitoring and execution are shared:
 3. **Source leg**, **swaps** and **Safe create + transfer** (everything above
    the Master EOA reserve moves to the Master Safe), then, for USDC sources,
    **delegation clearing**. Before the source leg is sent, the request that
-   delivers destination native is re-quoted as exact-input (Relay
+   delivers the leftover coin is re-quoted as exact-input (Relay
    `EXACT_INPUT`) over its input plus whatever the deposit leaves beyond the
-   raw quote, so that leftover leaves the origin Master EOA with the run and
-   arrives as destination native. The exact-input quote is used only if it
+   raw quote, so that leftover leaves the origin Master EOA with the run. The
+   leftover coin is USDC when a later swap is paid in USDC, otherwise
+   destination native; on a same-chain run a USDC leftover is simply not
+   swapped. The exact-input quote is used only if it
    still delivers what the quoted leg promised. Funds held before the run
    only pay toward the raw quote and are never swept. Only the unused part of
    the USDC gas allowance stays behind, or for a native source twice its
@@ -199,14 +221,30 @@ end up; quoting, monitoring and execution are shared:
    checks it again before creating the Safe (see
    [`POST /api/funding_run`](api.md#post-apifunding_run)).
 
-Routing reuses the bridge providers through `BridgeManager.quote_requests`,
-which never touches the Transak/bridge flow's cached bundle. One run exists at
-a time. The run is persisted in `funding_runs/<id>.json` (with
+### Price limit and retry
+The amount shown to the user is the most a run may cost. Before each source
+leg or swap is sent, what the parts cost more than when that amount was shown
+is added up, converted to the source coin at the rate the source leg paid, and
+compared with the buffer that was shown (`shown_buffer`). A part that got
+cheaper adds no room, and money sent beyond the amount shown does not raise
+the limit. Above it, or when the Master EOA lacks the coin, the run stops as
+`FAILED` with a `price_stop` and sends nothing until the user accepts the new
+amount.
+
+Every bridge or swap transaction is signed, stored in the run file
+(`ExecutionData.signed_txs`) and only then sent. A retry looks up every stored
+version and sends the same bytes again if none was mined, so a part cannot be
+paid twice; it asks for a new quote only once the old transaction can no longer
+land, or if only an approval was sent and the payment never signed. The stored raw transactions are never logged or returned by a route.
+
+### Routing and persistence
+Routing goes through the bridge providers (`BridgeManager.quote_requests` and
+`execute_request`). One run exists at a time. The run is persisted in `funding_runs/<id>.json` (with
 `funding_runs/active.json` pointing at the live one and indexing each
 service's latest completed `onboard` run), and every transition is
 stored before its side effect: after a restart a step with a recorded UserOp
 hash, tx hash or Relay `requestId` is reconciled, never blindly resent, and a
-retry re-quotes only failed requests. A `FAILED` run with nothing in flight
+retry re-quotes only failed requests that can no longer land. A `FAILED` run with nothing in flight
 can be cancelled instead, leaving its funds in the Master EOA. While a run moves Master EOA funds it
 holds `FundingManager.master_eoa_lock`, so the periodic funding job cannot
 spend them mid-run.

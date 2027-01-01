@@ -152,6 +152,8 @@ def test_count_is_shared_across_routes(pearl: t.Tuple[_Pearl, TestClient]) -> No
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     wait = PasswordLimiter.WAIT_SECONDS
     assert response.json() == {
+        "outcome": "not_sent",
+        "transfers": [],
         "error": "too_many_attempts",
         "state": "slowed",
         "retry_after": wait,

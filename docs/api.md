@@ -81,6 +81,55 @@ The API uses appropriate HTTP status codes:
 - `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
 - `500 Internal Server Error`: Server-side errors. An error no route handles returns `{"error": "Internal server error. Please check the logs."}`; the detail is only logged
 
+### Transfer result
+
+`POST /api/wallet/withdraw` and, under `/api/v2/service/{service_config_id}`, `POST …/terminate_and_withdraw`, `…/withdraw_safe` and `…/fund` answer with the same body, whether they succeed or not:
+
+```json
+{
+  "outcome": "sent",
+  "error": null,
+  "transfers": [
+    { "chain": "gnosis", "token": "0x0000000000000000000000000000000000000000", "tx_hash": "0x..." }
+  ]
+}
+```
+
+| `outcome` | Meaning | Status |
+|---|---|---|
+| `sent` | Every transfer is mined and succeeded. `error` is `null` | 200 |
+| `not_sent` | Nothing moved, so the request can be repeated | 400, 401, 404, 409, 429 or 500 |
+| `unknown` | Something was sent, but it isn't known that everything arrived. Repeating the request could pay twice | 500 |
+
+- `transfers` has one entry per chain and token that was due, listed before the first transaction is sent. It is empty if the request was refused before that. `token` is a checksummed address, the zero address for the native token
+- `tx_hash` is set if the token's full amount was sent in transactions that didn't revert, also if they aren't confirmed yet. If a token moved in two parts, it is the hash of the larger one. Otherwise it is `null`, as it is for a native rest that later fees left too small to pay for its own transfer
+- Fees paid from the account that is being emptied don't count as missing
+- The first transaction that reverts or can't be confirmed ends the action. Each one is waited for up to `ON_CHAIN_INTERACT_TIMEOUT`
+- With `not_sent` only, a signer without enough gas adds `"error_code": "INSUFFICIENT_SIGNER_GAS"`, `chain` and `prefill_amount_wei`, and a refused destination adds `"error_code": "INVALID_DESTINATION"`
+
+```json
+{
+  "outcome": "not_sent",
+  "error": "Failed to withdraw funds due to insufficient funds.",
+  "transfers": [
+    { "chain": "gnosis", "token": "0x0000000000000000000000000000000000000000", "tx_hash": null }
+  ],
+  "error_code": "INSUFFICIENT_SIGNER_GAS",
+  "chain": "gnosis",
+  "prefill_amount_wei": "750000000000000000"
+}
+```
+
+### Destination check
+
+`POST /api/wallet/withdraw` and `POST /api/fund_recovery/execute` refuse a destination with 400 and `"error_code": "INVALID_DESTINATION"`, before anything is sent, if it
+
+- isn't an address starting with `0x`, or its mixed-case spelling isn't the valid checksum
+- is the zero address
+- is one of the user's Pearl Safes on any chain, in any letter case: a Safe may not exist on the chain that is sent to
+
+Agent Safes are accepted.
+
 ## General API Information
 
 ### `GET /api`
@@ -416,8 +465,10 @@ Withdraw funds to the target account, using Master Safe first and
 falling back to Master EOA if needed. All Master Safe transfers of a
 chain are batched into a single MultiSend transaction; only the Master
 EOA legs (if any) settle as additional individual transactions. The
-per-asset `transfer_txs` lists are preserved for compatibility — assets
-withdrawn in the same batch share the same transaction hashes.
+request waits while a funding run spends from the Master EOA.
+
+A native amount may exceed the balance by a little dust: what fees used
+up isn't reported as missing.
 
 **Request Body:**
 
@@ -434,65 +485,12 @@ withdrawn in the same batch share the same transaction hashes.
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "message": "Funds withdrawn successfully.",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Missing or invalid password - 401):**
-
-```json
-{
-  "error": "Password is not valid."
-}
-```
-
-**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
-
-**Response (Insufficient funds - 400):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Insufficient funds: (...)",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }  
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs.",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }  
-}
-```
+- 400: the [destination](#destination-check) is refused, or the signer or the wallet lacks funds
+- 401: not logged in, or the password is missing or wrong
+- 429: see [Password attempt limit](#password-attempt-limit); the result also carries its `state` and `retry_after`
+- 500: failed
 
 ### `POST /api/wallet/private_key`
 
@@ -1025,6 +1023,69 @@ Only if `require_consistent_owners = true`.
 ```json
 {
   "error": "Failed to complete recovery. Please check the logs."
+}
+```
+
+## Fund Recovery
+
+Recovers funds from a seed phrase alone, without an account on this device. The seed phrase is never logged or stored.
+
+### `POST /api/fund_recovery/scan`
+
+Find what the seed phrase's Master EOA controls, on every recovery chain.
+
+**Request Body:**
+
+```json
+{
+  "mnemonic": "word1 word2 ..."
+}
+```
+
+**Response (Success - 200):**
+
+```json
+{
+  "master_eoa_address": "0x...",
+  "balances": { "100": { "0x...": { "0x0000000000000000000000000000000000000000": "1000000000000000000" } } },
+  "services": [ { "chain_id": 100, "service_id": 42, "state": 4, "can_unstake": true } ],
+  "gas_warning": { "100": { "insufficient": false } },
+  "master_safes": { "100": ["0x..."] }
+}
+```
+
+`master_safes` lists every Pearl Safe that was found per chain id, also empty ones. None of them is accepted as the destination of `execute`.
+
+### `POST /api/fund_recovery/execute`
+
+Move everything that was found to `destination_address`. The Pearl Safes of all chains are looked up before the first transaction. Nothing is sent on a chain whose Pearl Safes can't be read, and the error is listed in `errors`.
+
+**Request Body:**
+
+```json
+{
+  "mnemonic": "word1 word2 ...",
+  "destination_address": "0x..."
+}
+```
+
+**Response (Finished, also if some steps failed - 200):**
+
+```json
+{
+  "success": true,
+  "partial_failure": false,
+  "total_funds_moved": { "100": { "0x...": { "0x0000000000000000000000000000000000000000": "1000000000000000000" } } },
+  "errors": []
+}
+```
+
+**Response (Refused destination - 400):** see [Destination check](#destination-check).
+
+```json
+{
+  "error": "The destination is one of your Pearl Safes.",
+  "error_code": "INVALID_DESTINATION"
 }
 ```
 
@@ -2732,40 +2793,15 @@ Stop a running service deployment locally.
 
 ### `POST /api/v2/service/{service_config_id}/terminate_and_withdraw`
 
-Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe.
+Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe. Repeating it after a partial run moves what is left.
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result). The tokens due are what the agent safe and the agent signer hold, and the bond and security deposit that unbonding returns. What the agent signer holds isn't listed if it can't pay for its own transfer. Claiming staking rewards is optional: if the claim is refused or reverts, the rest goes on, but if it can't be confirmed, the action stops.
 
-```json
-{
-  "error": null,
-  "message": "Terminate and withdraw successful"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Terminate and withdraw failed - 500):**
-
-```json
-{
-  "error": "Failed to terminate and withdraw funds. Please check the logs."
-}
-```
+- 400: a signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 409: the service can't be unstaked yet. Checked before the first transaction
+- 500: failed
 
 ### `GET /api/v2/service/{service_config_id}/safe_withdrawable_balance`
 
@@ -2810,7 +2846,7 @@ Get per-chain, per-token withdrawable balances for the Agent Safe. Native token 
 
 ### `POST /api/v2/service/{service_config_id}/withdraw_safe`
 
-Withdraw user-specified amounts from the Agent Safe to the Master Safe without stopping the agent. ERC20 tokens are transferred before native to avoid depleting gas. Empty or zero-amount requests are treated as a no-op (200). The operation is non-atomic across chains — if a multi-chain withdrawal fails partway, `succeeded_chains` reflects which chains completed.
+Withdraw user-specified amounts from the Agent Safe to the Master Safe without stopping the agent. Zero amounts are skipped, and a request without any other amount is a no-op (200). Whether every transfer on every chain is covered and would succeed is checked before the first one is sent; if one isn't, nothing is sent.
 
 **Request Body:**
 
@@ -2825,66 +2861,16 @@ Withdraw user-specified amounts from the Agent Safe to the Master Safe without s
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "error": null,
-  "message": "Funds withdrawn successfully.",
-  "succeeded_chains": ["gnosis"]
-}
-```
-
-**Response (Invalid request - 400):**
-
-```json
-{
-  "error": "Invalid withdrawal request.",
-  "detail": "Requested amount for 0x... on gnosis exceeds withdrawable balance.",
-  "succeeded_chains": []
-}
-```
-
-**Response (Insufficient signer gas - 400):**
-
-```json
-{
-  "error": "Partial withdrawal failed due to insufficient signer gas.",
-  "succeeded_chains": [],
-  "error_code": "INSUFFICIENT_SIGNER_GAS",
-  "chain": "gnosis",
-  "prefill_amount_wei": "750000000000000000"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs.",
-  "succeeded_chains": []
-}
-```
+- 400: invalid body, an amount above the balance, or the signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 500: failed
 
 ### `POST /api/v2/service/{service_config_id}/fund`
 
-Funds the agent or service Safe from Master Safe. Fails (409 - Request conflict) if a funding operation is already in progress.
+Funds the agent or service Safe from Master Safe. Whether every transfer on every chain is covered and would succeed is checked before the first one is sent; if one isn't, nothing is sent.
 
 **Request Body:**
 
@@ -2899,62 +2885,13 @@ Funds the agent or service Safe from Master Safe. Fails (409 - Request conflict)
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "error": null,
-  "message": "Funded from Master Safe successfully"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Invalid address - 400):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Address 0x... is not an agent EOA or service Safe for service service_123."
-}
-```
-
-**Response (Insufficient funds - 400):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Insufficient funds: (...)"
-}
-```
-
-**Response (Funding already in progress - 409):**
-
-```json
-{
-  "error": "Funding already in progress for service service_123."
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Please check the logs."
-}
-```
+- 400: invalid body, an address that is neither an agent EOA nor the service Safe, an amount above the balance, or the signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 409: a funding operation is already in progress for this service
+- 500: failed
 
 ## Service achievements
 
@@ -3030,205 +2967,6 @@ Acknowledge a service achievement.
 }
 ```
 
-## Bridge Management
-
-### `POST /api/bridge/bridge_refill_requirements`
-
-Get bridge refill requirements for cross-chain transactions.
-
-**Request Body:**
-
-```json
-{
-  "bridge_requests": [
-    {
-      "from": {
-        "chain": "ethereum",
-        "address": "0x<Master EOA or Master Safe>",
-        "token": "0x0000000000000000000000000000000000000000"
-      },
-      "to": {
-        "chain": "gnosis",
-        "address": "0x<Master EOA or Master Safe>",
-        "token": "0x0000000000000000000000000000000000000000",
-        "amount": "1000000000000000000"
-      }
-    }
-  ],
-  "force_update": false
-}
-```
-
-`from.address` must be the Master EOA or the Master Safe on `from.chain`, and `to.address` the Master EOA or the Master Safe on `to.chain`.
-
-**Response (Success - 200):**
-
-```json
-{
-  "balances": {
-    "ethereum": {
-      "0x...": {
-        "0x0000000000000000000000000000000000000000": "1000000000000000000"
-      }
-    }
-  },
-  "bridge_refill_requirements": {
-    "ethereum": {
-      "0x...": {
-        "0x0000000000000000000000000000000000000000": "500000000000000000"
-      }
-    }
-  },
-  "bridge_total_requirements": {
-    "ethereum": {
-      "0x...": {
-        "0x0000000000000000000000000000000000000000": "1500000000000000000"
-      }
-    }
-  },
-  "expiration_timestamp": 1234567890,
-  "is_refill_required": true
-}
-```
-
-**Response (Invalid parameters - 400):**
-```json
-{
-  "error": "Invalid bridge request parameters."
-}
-```
-
-**Response (Not logged in - 401):**
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-### `POST /api/bridge/execute`
-
-Execute bridge transaction.
-
-**Request Body:**
-
-```json
-{
-  "id": "bundle_123"
-}
-```
-
-**Response (Success - 200):**
-
-```json
-{
-  "id": "bundle_123",
-  "bridge_request_status": [
-    {
-      "eta": 1234567890,
-      "explorer_link": "https://gnosisscan.com/tx/0x...",
-      "message": "Transaction executed successfully",
-      "status": "EXECUTION_DONE",
-      "tx_hash": "0x...",
-    }
-  ]
-}
-```
-
-Individual bridge request status:
-
-- `QUOTE_DONE`: A quote is available.
-- `QUOTE_FAILED`: Failed to request a quote.
-- `EXECUTION_PENDING`: Execution submitted and pending to be finalized.
-- `EXECUTION_DONE`: Execution finalized successfully.<sup>&#8224;</sup>
-- `EXECUTION_FAILED`: Execution failed.<sup>&#8224;</sup>
-- `EXECUTION_UNKNOWN`: Execution unknown.
-
-<sup>&#8224;</sup>Final status: bridge request status will not change after reaching this status.
-
-**Response (Invalid bundle ID - 400):**
-
-```json
-{
-  "error": "Invalid bundle ID or transaction failed."
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to execute bridge transaction. Please check the logs."
-}
-```
-
-### `GET /api/bridge/last_executed_bundle_id`
-
-Get the last executed bundle ID.
-
-**Response (Success - 200):**
-
-```json
-{
-  "id": "bundle_123"
-}
-```
-
-### `GET /api/bridge/status/{id}`
-
-Get bridge transaction status.
-
-**Response (Success - 200):**
-
-```json
-{
-  "id": "bundle_123",
-  "bridge_request_status": [
-    {
-      "eta": 1234567890,
-      "explorer_link": "https://gnosisscan.com/tx/0x...",
-      "message": "Transaction executed successfully",
-      "status": "EXECUTION_DONE",
-      "tx_hash": "0x...",
-    }
-  ]
-}
-```
-
-Individual bridge request status:
-
-- `QUOTE_DONE`: A quote is available.
-- `QUOTE_FAILED`: Failed to request a quote.
-- `EXECUTION_PENDING`: Execution submitted and pending to be finalized.
-- `EXECUTION_DONE`: Execution finalized successfully.<sup>&#8224;</sup>
-- `EXECUTION_FAILED`: Execution failed.<sup>&#8224;</sup>
-- `EXECUTION_UNKNOWN`: Execution unknown.
-
-<sup>&#8224;</sup>Final status: bridge request status will not change after reaching this status.
-
-**Response (Invalid bundle ID - 400):**
-
-```json
-{
-  "error": "Invalid bundle ID."
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to get bridge status. Please check the logs."
-}
-```
-
 ## Funding Run
 
 A funding run turns **one** user transfer of a supported token on a supported chain into the tokens Pearl needs on the destination chain. The user sends to `source.deposit_address`: the Master Safe for an exact `onboard`/`deposit` run (below), otherwise the Master EOA on the source chain; Pearl then bridges, swaps, creates the Master Safe if missing and moves the funds into it. USDC sources on Ethereum, Base, Optimism, Polygon and Arbitrum work from a zero native balance (EIP-7702 + ERC-4337, gas paid in USDC through Circle Paymaster). See [wallet-and-funding.md](wallet-and-funding.md#funding-run).
@@ -3290,7 +3028,7 @@ If every net target is already met, the run is created directly as `COMPLETED` w
   "destination": { "chain": "polygon", "wallet": "master_safe" },
   "service_config_id": "sc-...",
   "backup_owner": "0x...",
-  "quote": { "required_amount": "15000000", "received_amount": "4000000", "outstanding_amount": "11000000", "eta_seconds": 180, "quoted_at": 1790592071, "next_refresh_at": 1790592251, "exact": false },
+  "quote": { "required_amount": "15000000", "received_amount": "4000000", "outstanding_amount": "11000000", "eta_seconds": 180, "quoted_at": 1790592071, "next_refresh_at": 1790592251, "exact": false, "leftover_symbol": "USDC" },
   "quote_message": null,
   "to_receive": [ { "token": "0x0000...", "symbol": "POL", "amount": "6000000000000000000" } ],
   "steps": [
@@ -3301,20 +3039,28 @@ If every net target is already met, the run is created directly as `COMPLETED` w
     { "id": "safe", "kind": "SAFE_AND_TRANSFER", "status": "PENDING", "visible": false, "...": "..." },
     { "id": "clear_delegation", "kind": "CLEAR_DELEGATION", "status": "PENDING", "visible": false, "...": "..." }
   ],
-  "error": null
+  "error": null,
+  "price_stop": null
 }
 ```
 
 - Run `status` ∈ `AWAITING_DEPOSIT | QUOTE_FAILED | PROCESSING | FAILED | COMPLETED | CANCELLED`; step `status` ∈ `PENDING | PROCESSING | DONE | FAILED`.
 - `quote.required_amount` is what the user is asked to send for this run and `quote.received_amount` what they have sent; `outstanding_amount` is the difference, and `0` once the `RECEIVE` step is `DONE` (any unused buffer is not owed). Source-token funds the Master EOA already held when the run was created lower `required_amount` and are never counted in `received_amount`, so `received_amount > 0` means a deposit arrived. The `RECEIVE` step's `amount` equals `required_amount`, and what was received once it is `DONE`.
-- `quote.exact` is `true` for a run needing no bridge or swap: a single net target funded with that token on its own chain (in `onboard`/`deposit` only for a non-native target and when the Master Safe exists there, since native may include the Master EOA reserve). Its `required_amount` is exactly the target, its `source.deposit_address` is the Master Safe (the Master EOA for `signer_gas`), it is never re-quoted (`refresh_quote` returns it unchanged) and its only step is `RECEIVE`. Otherwise `required_amount` includes a buffer for price movement (`FUNDING_RUN_BUFFER_BPS` per step kind present, on the amount asked before the USDC gas allowance). A deposit proceeds once it covers the quote without the buffer and still covers the final re-quote without it; whatever the deposit leaves after the requested tokens reaches the destination as native: Master EOA reserve first, the rest to the Master Safe. Funds held before the run are never swept.
+- `quote.exact` is `true` for a run needing no bridge or swap: a single net target funded with that token on its own chain (in `onboard`/`deposit` only for a non-native target and when the Master Safe exists there, since native may include the Master EOA reserve). Its `required_amount` is exactly the target, its `source.deposit_address` is the Master Safe (the Master EOA for `signer_gas`), it is never re-quoted (`refresh_quote` returns it unchanged) and its only step is `RECEIVE`. Otherwise `required_amount` includes a buffer for price movement (`FUNDING_RUN_BUFFER_BPS` per step kind present, on the amount asked before the USDC gas allowance). A deposit proceeds once it covers the quote without the buffer and still covers the final re-quote without it; whatever the deposit leaves after the requested tokens reaches the destination as `quote.leftover_symbol`: USDC when a later swap is paid in USDC, otherwise native. It goes to the Master Safe (native: Master EOA reserve first). Funds held before the run are never swept.
 - `quote` is `null` until a quote succeeded; `quote_message` is `"Couldn't get a quote"` while `QUOTE_FAILED` (the provider detail is logged, not returned), or `"<SYMBOL> can't be delivered to <Chain> yet"` when a target token has no route at all (`FUNDING_RUN_UNROUTABLE`: OLAS on Mode). Such a run is never quoted. The quote is refreshed every `next_refresh_at`; once the deposit covers the quote without its buffer the run re-quotes once more and moves to `PROCESSING`, after which the selection can no longer change.
 - Step kinds: `RECEIVE` (the deposit arriving at the Master EOA), `BRIDGE` (the carrier moved to the destination chain; for a native source it is the only source-leg step), `NATIVE` (destination native for fees), one `SWAP` per remaining target token, then the hidden `SAFE_AND_TRANSFER` (non-exact `onboard`/`deposit` runs, and non-exact `signer_gas` runs when the Master Safe exists) and `CLEAR_DELEGATION` (USDC sources only). `is_slow` flags a step running well past its ETA.
 - `to_receive` is the **net** delivery: the shortfall after existing balances (`onboard`, `signer_gas`) or the entered amounts (`deposit`); it can be empty. A token outside the known token maps gets its `symbol` from its on-chain ERC-20 `symbol()`, or `null` when that cannot be read.
 - `service_config_id` is the service an `onboard` run funds, so the app can tell one agent's run from another's; `null` for `deposit` and `signer_gas`.
 - `destination.wallet` is `master_safe` for `onboard`/`deposit` and `master_eoa` for `signer_gas`.
 - `backup_owner` is the backup owner the run will create the Master Safe with, or `null` when the run creates none.
-- `error` is `{"step_id", "message"}` when `FAILED`, plus `error_code` when the Safe step refused the backup owner (below). `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"` unless the backup owner was refused (below). `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- `error` is `{"step_id", "message"}` when `FAILED`, plus `error_code` when a part costs more than the amount shown (`PRICE_ABOVE_SHOWN`, see `price_stop`) or the Safe step refused the backup owner (below). `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"` unless the backup owner was refused (below). `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- `price_stop` is set while the run is stopped by a price, and `null` otherwise. Once the deposit arrived, each part (source leg or swap) must fit the amount shown: what the parts cost more than when that amount was shown, added up, may not exceed its buffer (a part that got cheaper adds no room, and gas is not counted), and the Master EOA must hold the coin the part is paid in. A part that does not fit is not sent; the parts before it stay `DONE`.
+
+  ```json
+  { "chain": "polygon", "token": "0x3c49...", "symbol": "USDC", "decimals": 6, "deposit_address": "0x<MasterEOA>", "new_amount": "16200000", "available_amount": "15800000", "missing_amount": "400000", "next_refresh_at": 1790592251 }
+  ```
+
+  `new_amount` is what the stopped part costs now, `available_amount` what the Master EOA has for it after gas (kept current while stopped) and `missing_amount` what to add at `deposit_address` on `chain`.
 - Before creating the Master Safe, the Safe step checks the run's `backup_owner` again. A refusal fails the step without creating the Safe, with `message` `"Couldn't create your Pearl Wallet"` and an `error_code`: `BACKUP_OWNER_CHANGED` (another backup owner is linked now), `BACKUP_OWNER_NOT_LINKED` (none is linked and the run's is on no existing Master Safe), `BACKUP_OWNER_CHECK_FAILED` (an existing Safe's owners could not be read) or `BACKUP_OWNER_INVALID`.
 
 **Errors:** `400` / `503` with an `error_code` when a Master Safe would be created and its backup owner is refused: `400` carries `"Invalid funding run request."` with `BACKUP_OWNER_NOT_LINKED` or `BACKUP_OWNER_INVALID` (not an address, the Master EOA, or a linked backup owner that is not valid), `503` carries `"Couldn't check the backup wallet. Please try again."` with `BACKUP_OWNER_CHECK_FAILED`; no run is created. A `409` conflict is returned before the backup owner is checked. `400` a malformed body, an unsupported source chain/token (including a required-token source that does not qualify, see `source.token`), a missing `deposit_amounts`/`service_config_id`, a `deposit_amounts` token the Pearl Wallet does not hold on that chain, or an `onboard` destination that is not the service home chain; `409` while another run is `PROCESSING`/`FAILED`, or is waiting and has received a deposit. Every refusal carries one fixed `error` message per status (`"Invalid funding run request."`, `"Funding run not found."`, `"Funding run conflicts with the current run state."`); the detail is logged, not returned.
@@ -3343,17 +3089,35 @@ The latest `COMPLETED` `onboard` run of each service asked for, so the app can m
 
 ### `POST /api/funding_run/{id}/refresh_quote`
 
-Re-quote now. Valid only in `AWAITING_DEPOSIT` / `QUOTE_FAILED`. No request body. An exact run waiting for its deposit is returned unchanged.
+Re-quote now. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED`, and on a price stop, where it only updates `price_stop`. No request body. An exact run waiting for its deposit is returned unchanged.
 
 ### `POST /api/funding_run/{id}/retry`
 
-Resume a `FAILED` run at its failed step. After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner linked now, and after `BACKUP_OWNER_INVALID` or `BACKUP_OWNER_NOT_LINKED` it does too when one is linked. After `BACKUP_OWNER_NOT_LINKED` with none linked, link the run's `backup_owner` first (`PUT /api/wallet/safe`, `chain: "all"`), then retry. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
+Resume a `FAILED` run at its failed step.
+
+**Request Body (optional):** `{ "accepted_amount": "16200000" }`, a positive whole number in the units of `price_stop.new_amount`. It only matters on a price stop:
+
+- with it, the run goes on as long as the stopped part costs at most that amount, and stops again otherwise. Accepting uses up the rest of the buffer;
+- without it, nothing is sent and the run stays stopped with a fresh price.
+
+Bridge and swap transactions are stored before they are sent, so a retry looks each one up first:
+
+| On the chain | Retry |
+|---|---|
+| Mined | Nothing is sent, the run goes on |
+| Not found, nonce still free | The same transaction is sent again |
+| Reverted, or its nonce was used by another | New quote, within the price limit |
+| Cannot be looked up, or the run was stored before transactions were kept | Nothing is sent, the run stays `FAILED` with the "not confirmed yet" message |
+
+If one of the new quotes fails, nothing is sent and the run stays `FAILED` with `"Couldn't get a quote"`.
+
+After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner linked now, and after `BACKUP_OWNER_INVALID` or `BACKUP_OWNER_NOT_LINKED` it does too when one is linked. After `BACKUP_OWNER_NOT_LINKED` with none linked, link the run's `backup_owner` first (`PUT /api/wallet/safe`, `chain: "all"`), then retry. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
 
 ### `DELETE /api/funding_run/{id}`
 
-Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request may still deliver (the cases where `retry` shows the "not confirmed yet" message). Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
+Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request was mined but not delivered yet or cannot be looked up. A sent transaction that isn't found does not block it, since one that is always refused would block every later run. Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
 
-**Errors (run routes):** `404` unknown run id; `409` wrong state for the action.
+**Errors (run routes):** `400` a malformed `retry` body or `accepted_amount`; `404` unknown run id; `409` wrong state for the action.
 
 ## Store Management
 

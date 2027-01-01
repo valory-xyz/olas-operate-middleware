@@ -242,7 +242,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
   - Service CRUD and deployment operations
   - Wallet and Safe management
   - Recovery workflows
-  - Bridge operations for cross-chain transfers
+  - Funding runs (one deposit, bridged and swapped into what Pearl needs)
 - `launch.py`: reads the launch config from stdin, `detach_stdin` (stdin to the null device, and on Windows the standard input handle too), and the middleware that requires its token on every request and a JSON `Content-Type` on every write
 - `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
 - `request_log.py`: `RequestSummaryMiddleware`, one `<METHOD> <route template> <status> <ms>ms` line per write or failed request (uvicorn's access log is off; no body is logged)
@@ -269,11 +269,11 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - Cases: `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`). Pearl tests its redactor against the pinned middleware's copy of this file and against its fixture copy (`middlewareVectors` in `frontend/tests/electron/fixtures/redaction_fakes.json`), which must equal it; change the rules, this file and that copy together
 
 **Bridge Management (`operate/bridge/`)**
-- `bridge_manager.py`: Orchestrates cross-chain token transfers; `quote_requests` quotes without touching the cached Transak/bridge bundle
+- `bridge_manager.py`: Picks the providers of a route, quotes it (`quote_requests`) and executes single requests (`execute_request`). Only the funding run uses it; it has no routes and stores nothing
 - `providers/`: Relay, Mayan, native bridge and Balancer implementations. Balancer (`balancer_provider.py`) does same-chain swaps through pools listed in `BALANCER_POOLS`, e.g. xDAI -> OLAS on Gnosis, which Relay cannot route. Relay status is tracked by the quote's `requestId` via `GET /intents/status/v3`
 
 **Funding Run (`operate/funding_run/`)**
-- `manager.py`: `FundingRunManager`, a persisted, resumable state machine turning one deposit (chosen chain + token; see `docs/wallet-and-funding.md#funding-run` for where it is sent) into the destination tokens: quote (+ buffer) → receive → source leg (leftover swept as destination native) → swaps → Safe create + transfer → EIP-7702 delegation clearing. Modes `onboard`, `deposit`, `signer_gas`; one run at a time; advanced by `run_job()` scheduled after login
+- `manager.py`: `FundingRunManager`, a persisted, resumable state machine turning one deposit (chosen chain + token; see `docs/wallet-and-funding.md#funding-run` for where it is sent) into the destination tokens: quote (+ buffer) → receive → source leg (leftover swept as USDC if a later swap is paid in USDC, else destination native) → swaps, each within the amount shown (`price_stop`) → Safe create + transfer → EIP-7702 delegation clearing. Modes `onboard`, `deposit`, `signer_gas`; one run at a time; advanced by `run_job()` scheduled after login
 - `models.py`: `FundingRun` / `FundingRunStep` persisted under `funding_runs/` (`active.json` points at the live run)
 - `operate/wallet/gas_abstraction.py`: `GasAbstractedSender`, the USDC-paid ERC-4337 UserOperation sender (EIP-7702 to `Simple7702Account`, Circle Paymaster permit, Candide bundler) used for USDC source legs
 - See `docs/wallet-and-funding.md#funding-run` for the custody model and `docs/api.md#funding-run` for the routes
@@ -292,7 +292,9 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - **Service deployment states:** BUILT=1, DEPLOYING=2, DEPLOYED=3, STOPPING=4, STOPPED=5
 - **Service env variables:** `fixed`, `computed`, `user`
 - **Funding flow:** Master EOA funds Master Safe, which funds Agent Safe/EOA; agents can request funds via `healthcheck.json`
-- **Transaction batching:** Safe-signed multi-transfer flows (funding loop, drains, withdrawals) execute as one Gnosis MultiSend transaction per chain. The primitives live in `operate/utils/gnosis.py` (`Transfer`, `BatchResult`, `transfer_batch_from_safe`, `send_safe_multisend_txs`); wallet-level APIs are `MasterWallet.transfer_batch` and `transfer_batch_from_safe_then_eoa`. Infeasible entries are pre-filtered (simulated via `eth_call`) and logged instead of reverting the whole batch; EOA-signed transfers cannot join a batch
+- **Transaction batching:** Safe-signed multi-transfer flows (funding loop, drains, withdrawals) execute as one Gnosis MultiSend transaction per chain. The primitives live in `operate/utils/transactions.py` (`Transfer`) and `operate/utils/gnosis.py` (`BatchResult`, `transfer_batch_from_safe`, `send_safe_multisend_txs`); wallet-level APIs are `MasterWallet.transfer_batch` and `transfer_batch_from_safe_then_eoa`. Infeasible entries are pre-filtered (`prepare_batch_from_safe`, simulated via `eth_call`) and logged instead of reverting the whole batch, or raise before anything is sent with `require_all`; EOA-signed transfers cannot join a batch
+- **Sending a transaction:** every `TxSettler` goes through `confirm` in `operate/utils/transactions.py`, with the transfers it makes. A route that moves the user's funds is a `TransferRoute` in `operate/cli.py`, runs through `move_funds` and lists what is due on `current_transfer_log()` before the first send; its reply is built in `operate/operate_http/transfer_result.py` (see `docs/api.md#transfer-result`). On such a route's path, a broad `except` around a send must let `TxNotConfirmedError` through
+- **Destinations the user enters:** `check_destination` in `operate/validators.py`
 
 ## Important Conventions
 

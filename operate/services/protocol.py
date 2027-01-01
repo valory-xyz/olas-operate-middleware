@@ -92,6 +92,7 @@ from operate.utils.gnosis import (
     normalize_tx_data_to_bytes,
     skill_input_hex_to_payload,
 )
+from operate.utils.transactions import Transfer, confirm
 from operate.wallet.master import MasterWallet
 
 ETHEREUM_ERC20 = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
@@ -212,14 +213,8 @@ class GnosisSafeTransaction:
                 ) from e
         return t.cast(t.Dict, tx)
 
-    def settle(self) -> TxReceipt:
-        """Settle the transaction.
-
-        Raises ``ChainInteractionError`` if the transaction is mined but
-        reverts (status 0): ``TxSettler`` does not raise on a reverted receipt,
-        so without this guard a silently-reverted Safe tx would be returned as
-        a success and callers would proceed believing on-chain state changed.
-        """
+    def settle(self, transfers: t.Sequence[Transfer] = ()) -> TxReceipt:
+        """Settle the transaction; ``transfers`` is what it moves."""
         with wrap_gas_spike_as_insufficient_funds(
             self.chain_type.value,
             "settle Safe transaction",
@@ -227,7 +222,7 @@ class GnosisSafeTransaction:
             signer_address=self.crypto.address,
         ):
             try:
-                settler = (
+                settler = confirm(
                     TxSettler(
                         ledger_api=self.ledger_api,
                         crypto=self.crypto,
@@ -236,9 +231,9 @@ class GnosisSafeTransaction:
                         timeout=ON_CHAIN_INTERACT_TIMEOUT,
                         retries=ON_CHAIN_INTERACT_RETRIES,
                         sleep=ON_CHAIN_INTERACT_SLEEP,
-                    )
-                    .transact()
-                    .settle()
+                    ).transact(),
+                    chain=OperateChain(self.chain_type.value),
+                    transfers=transfers,
                 )
             except ChainInteractionError as e:
                 # TxSettler wraps a builder error in a plain ChainInteractionError.
@@ -247,12 +242,7 @@ class GnosisSafeTransaction:
                     raise cause from None  # pylint: disable=raising-non-exception
                 raise
 
-        receipt = settler.tx_receipt
-        if receipt is not None and receipt.get("status") == 0:
-            raise ChainInteractionError(
-                f"Safe transaction {settler.tx_hash} reverted on-chain."
-            )
-        return t.cast(TxReceipt, receipt)
+        return t.cast(TxReceipt, settler.tx_receipt)
 
 
 SERVICE_INFO_TS_START_INDEX = 3
@@ -546,23 +536,26 @@ class StakingManager:
         # this is very bad way to do it but it works because the ERC721 contract expects two arguments
         # for approve call (spender, token_id), and the ERC20 contract wrapper used here from open-autonomy
         # passes the amount as the second argument.
-        TxSettler(
-            ledger_api=och.ledger_api,
-            crypto=och.crypto,
-            chain_type=och.chain_type,
-            timeout=ON_CHAIN_INTERACT_TIMEOUT,
-            retries=ON_CHAIN_INTERACT_RETRIES,
-            sleep=ON_CHAIN_INTERACT_SLEEP,
-            tx_builder=lambda: registry_contracts.erc20.get_approve_tx(
+        confirm(
+            TxSettler(
                 ledger_api=och.ledger_api,
-                contract_address=service_registry,
-                spender=staking_contract,
-                sender=och.crypto.address,
-                amount=service_id,  # TODO: This is a workaround and it should be fixed
-            ),
-        ).transact().settle()
+                crypto=och.crypto,
+                chain_type=och.chain_type,
+                timeout=ON_CHAIN_INTERACT_TIMEOUT,
+                retries=ON_CHAIN_INTERACT_RETRIES,
+                sleep=ON_CHAIN_INTERACT_SLEEP,
+                tx_builder=lambda: registry_contracts.erc20.get_approve_tx(
+                    ledger_api=och.ledger_api,
+                    contract_address=service_registry,
+                    spender=staking_contract,
+                    sender=och.crypto.address,
+                    amount=service_id,  # TODO: This is a workaround and it should be fixed
+                ),
+            ).transact(),
+            chain=self.chain,
+        )
 
-        return (
+        return confirm(
             TxSettler(
                 ledger_api=och.ledger_api,
                 crypto=och.crypto,
@@ -582,11 +575,9 @@ class StakingManager:
                     },
                     raise_on_try=True,
                 ),
-            )
-            .transact()
-            .settle()
-            .tx_hash
-        )
+            ).transact(),
+            chain=self.chain,
+        ).tx_hash
 
     def check_if_unstaking_possible(
         self,
@@ -647,7 +638,7 @@ class StakingManager:
             key=key, chain_type=ChainType(self.chain.value), password=password
         )
 
-        return (
+        return confirm(
             TxSettler(
                 ledger_api=och.ledger_api,
                 crypto=och.crypto,
@@ -667,11 +658,9 @@ class StakingManager:
                     },
                     raise_on_try=True,
                 ),
-            )
-            .transact()
-            .settle()
-            .tx_hash
-        )
+            ).transact(),
+            chain=self.chain,
+        ).tx_hash
 
     def get_stake_approval_tx_data(
         self,
@@ -1098,23 +1087,29 @@ class _ChainUtil:
             owner_to_signature[
                 manager.ledger_api.api.to_checksum_address(owner_crypto.address)
             ] = signature[2:]
-        tx = registry_contracts.gnosis_safe.get_raw_safe_transaction(
-            ledger_api=manager.ledger_api,
-            contract_address=multisig,
-            sender_address=owner_cryptos[0].address,
-            owners=tuple(owners),  # type: ignore
-            to_address=tx_params["to_address"],
-            value=tx_params["ether_value"],
-            data=tx_params["data"],
-            safe_tx_gas=tx_params["safe_tx_gas"],
-            signatures_by_owner=owner_to_signature,
-            operation=SafeOperation.DELEGATE_CALL.value,
+        confirm(
+            TxSettler(
+                ledger_api=manager.ledger_api,
+                crypto=owner_cryptos[0],
+                chain_type=self.chain_type,
+                timeout=ON_CHAIN_INTERACT_TIMEOUT,
+                retries=ON_CHAIN_INTERACT_RETRIES,
+                sleep=ON_CHAIN_INTERACT_SLEEP,
+                tx_builder=lambda: registry_contracts.gnosis_safe.get_raw_safe_transaction(
+                    ledger_api=manager.ledger_api,
+                    contract_address=multisig,
+                    sender_address=owner_cryptos[0].address,
+                    owners=tuple(owners),  # type: ignore
+                    to_address=tx_params["to_address"],
+                    value=tx_params["ether_value"],
+                    data=tx_params["data"],
+                    safe_tx_gas=tx_params["safe_tx_gas"],
+                    signatures_by_owner=owner_to_signature,
+                    operation=SafeOperation.DELEGATE_CALL.value,
+                ),
+            ).transact(),
+            chain=OperateChain(self.chain_type.value),
         )
-        stx = owner_cryptos[0].sign_transaction(tx)
-        tx_digest = manager.ledger_api.send_signed_transaction(stx)
-        receipt = manager.ledger_api.api.eth.wait_for_transaction_receipt(tx_digest)
-        if receipt["status"] != 1:
-            raise RuntimeError("Error swapping owners")
 
     def staking_slots_available(self, staking_contract: str) -> bool:
         """Check if there are available slots on the staking contract"""

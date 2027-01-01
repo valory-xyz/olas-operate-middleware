@@ -26,11 +26,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from autonomy.chain.exceptions import ChainInteractionError, ChainTimeoutError
+from autonomy.chain.exceptions import (
+    ChainInteractionError,
+    ChainTimeoutError,
+    TxNotConfirmedError,
+)
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from web3 import Web3
-from web3.exceptions import TimeExhausted
 
 from operate.constants import (
     CLEAR_DELEGATION_GAS_ESTIMATE_MULTIPLIER,
@@ -43,6 +46,8 @@ from operate.exceptions import (
     BackupOwnerCheckFailedError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
+    DrainIncompleteError,
+    TransactionReverted,
 )
 from operate.funding_run.manager import LOCK_TIMEOUT
 from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
@@ -171,6 +176,11 @@ class TestMasterWalletAbstractMethods:
         """Test that base transfer_batch() raises NotImplementedError."""
         with pytest.raises(NotImplementedError):
             self._base().transfer_batch(Chain.GNOSIS, [("0x", ZERO_ADDRESS, 1)])
+
+    def test_check_batch_raises(self) -> None:
+        """Test that base check_batch() raises NotImplementedError."""
+        with pytest.raises(NotImplementedError):
+            self._base().check_batch(Chain.GNOSIS, [])
 
     def test_transfer_batch_from_safe_then_eoa_raises(self) -> None:
         """Test that base transfer_batch_from_safe_then_eoa() raises NotImplementedError."""
@@ -601,6 +611,37 @@ class TestEthereumDrain:
         assert call_kwargs["amount"] == 100
         assert call_kwargs["from_safe"] is False
         assert list(moved.values()) == [100]
+
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_of_the_safe_reports_a_sent_transaction_that_failed(
+        self, tmp_path: Path, error: t.Any
+    ) -> None:
+        """The caller hears that the Safe may still hold its funds."""
+        wallet = _make_wallet(
+            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
+        )
+        with (
+            patch.object(wallet, "get_balance", return_value=100),
+            patch.object(wallet, "transfer_batch", side_effect=error("x", tx_hash="1")),
+            pytest.raises(error),
+        ):
+            wallet.drain("0xWithdrawal", Chain.GNOSIS)
+
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_of_the_signer_stops_and_tells_what_moved(
+        self, tmp_path: Path, error: t.Any
+    ) -> None:
+        """Nothing follows a failed transaction, and the one before it counts."""
+        wallet = _make_wallet(tmp_path)
+        results = ["0x1", error("no receipt of 0x2", tx_hash="0x2")]
+        with (
+            patch.object(wallet, "get_balance", return_value=100),
+            patch.object(wallet, "transfer", side_effect=results) as transfer,
+            pytest.raises(DrainIncompleteError, match="0x2") as exc_info,
+        ):
+            wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
+
+        assert exc_info.value.moved == {transfer.call_args_list[0].kwargs["asset"]: 100}
 
 
 # ---------------------------------------------------------------------------
@@ -2251,6 +2292,32 @@ class TestTransferFromEoaDrainModeRetry:
             mock_settler_cls.call_count == 3
         ), "Expected 3 TxSettler constructions (one per retry attempt)"
 
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_mode_is_not_repeated_after_a_send(
+        self, tmp_path: Path, error: t.Any
+    ) -> None:
+        """An error that looks like a gas spike doesn't send a second drain."""
+        wallet = _make_wallet(tmp_path)
+        wallet._crypto = MagicMock(address=EOA_ADDR)  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "get_balance", return_value=1_000_000),
+            patch.object(wallet, "ledger_api"),
+            patch(
+                "operate.wallet.master.estimate_transfer_tx_fee", return_value=100_000
+            ),
+            patch("operate.wallet.master.TxSettler") as settler,
+        ):
+            settler.return_value.transact.return_value = settler.return_value
+            settler.return_value.settle.side_effect = error(
+                "-32000 insufficient MaxFeePerGas for sender balance", tx_hash="0x1"
+            )
+            with pytest.raises(error):
+                wallet._transfer_from_eoa(  # pylint: disable=protected-access
+                    SAFE_ADDR, 1_000_000, Chain.GNOSIS
+                )
+
+        settler.return_value.transact.assert_called_once()
+
     def test_drain_mode_raises_insufficient_funds_after_all_retries_fail(
         self, tmp_path: Path
     ) -> None:
@@ -2419,6 +2486,7 @@ class TestTransferFromEoaDrainModeRetry:
                 return self
 
             tx_hash = "0xok"
+            tx_receipt = None
 
         mock_api = MagicMock()
 
@@ -2520,6 +2588,12 @@ class TestTransferBatch:
         with pytest.raises(ValueError, match="does not have a Safe"):
             wallet.transfer_batch(Chain.GNOSIS, [(EOA_ADDR, ZERO_ADDRESS, 1)])
 
+    def test_check_raises_without_safe(self, tmp_path: Path) -> None:
+        """Test that check_batch raises ValueError when chain has no Safe."""
+        wallet = _make_wallet(tmp_path)
+        with pytest.raises(ValueError, match="does not have a Safe"):
+            wallet.check_batch(Chain.GNOSIS, [Transfer(EOA_ADDR, ZERO_ADDRESS, 1)])
+
     def test_empty_transfers_returns_none(self, tmp_path: Path) -> None:
         """Test that an empty transfer list short-circuits to None."""
         wallet = _make_wallet(
@@ -2585,15 +2659,19 @@ def _batch_ctx(
     Yields the (transfer_batch, transfer) mocks; ``balances`` feeds
     ``get_balance`` in call order. The transfer_batch fake mirrors a fully
     executed batch (``sent`` = requested transfers) unless ``batch_hash``
-    is None, which mimics an all-pre-filtered batch.
+    is None, which mimics a transfer that can't be made.
     """
 
     def _fake_batch(
-        chain: Chain, transfers: t.List, rpc: t.Optional[str] = None
+        chain: Chain,
+        transfers: t.List,
+        rpc: t.Optional[str] = None,
+        require_all: bool = False,
     ) -> BatchResult:
         del chain, rpc
+        assert require_all
         if batch_hash is None:
-            return BatchResult(tx_hash=None, sent=[])
+            raise ValueError("it exceeds the remaining Safe balance")
         return BatchResult(tx_hash=batch_hash, sent=list(transfers))
 
     with (
@@ -2726,19 +2804,18 @@ class TestTransferBatchFromSafeThenEoa:
         assert eoa_kwargs["amount"] == 60
         assert eoa_kwargs["from_safe"] is False
 
-    def test_batch_none_with_safe_leg_raises(self, tmp_path: Path) -> None:
-        """A None batch despite a due Safe leg aborts before the EOA legs."""
+    def test_refused_safe_leg_raises(self, tmp_path: Path) -> None:
+        """A Safe leg that can't be made aborts before the EOA legs."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
         # ERC20: safe=50, eoa=100; amount 120 → safe leg 50 is due, but the
-        # batch sends nothing (fully pre-filtered) → infrastructure failure
-        # or balance race → fail loudly, EOA legs must not run.
+        # Safe changed since → fail loudly, EOA legs must not run.
         with _batch_ctx(wallet, balances=[50, 100], batch_hash=None) as (
             _mock_batch,
             mock_transfer,
         ):
-            with pytest.raises(RuntimeError, match="executed 0 of 1"):
+            with pytest.raises(ValueError, match="exceeds the remaining"):
                 wallet.transfer_batch_from_safe_then_eoa(
                     Chain.GNOSIS, [(EOA_ADDR, TOKEN_ADDR, 120)]
                 )
@@ -3252,7 +3329,11 @@ class TestClearDelegation:
         assert auth.authority.hex().lower() == account.address[2:].lower()
 
     @pytest.mark.parametrize(
-        "error", [TimeExhausted("receipt"), ChainTimeoutError("not synced")]
+        "error",
+        [
+            TxNotConfirmedError("no receipt", tx_hash="0xclear"),
+            ChainTimeoutError("not synced"),
+        ],
     )
     def test_unmined_clearing_returns_its_hash(
         self, tmp_path: Path, error: Exception

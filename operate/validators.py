@@ -24,7 +24,13 @@ contracts in one place so the two cannot drift between call sites.
 """
 
 import re
+import typing as t
 from pathlib import Path
+
+from web3 import Web3
+
+from operate.constants import ZERO_ADDRESS
+from operate.exceptions import InvalidDestinationError
 
 # Operator-supplied filesystem-path validator. Rejects any value containing a
 # ``..`` traversal segment (anchored to a path-separator boundary) and any
@@ -75,3 +81,23 @@ def validated_safe_id(value: str) -> str:
     if not SAFE_ID_RE.fullmatch(value):
         raise ValueError(f"Unsafe identifier: {value!r}")
     return value
+
+
+def check_destination(address: t.Any, pearl_safes: t.Iterable[str]) -> str:
+    """Return ``address`` checksummed, or raise ``InvalidDestinationError`` (rules: docs/api.md#destination-check)."""
+    if (
+        not isinstance(address, str)
+        or not address.startswith("0x")
+        or not Web3.is_address(address)
+        # Mixed case is a checksum, which ``is_address`` doesn't verify.
+        or (
+            address[2:] not in (address[2:].lower(), address[2:].upper())
+            and not Web3.is_checksum_address(address)
+        )
+    ):
+        raise InvalidDestinationError("The destination is not a valid address.")
+    if address == ZERO_ADDRESS:
+        raise InvalidDestinationError("The destination is the zero address.")
+    if address.lower() in {safe.lower() for safe in pearl_safes}:
+        raise InvalidDestinationError("The destination is one of your Pearl Safes.")
+    return Web3.to_checksum_address(address)

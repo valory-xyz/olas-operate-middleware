@@ -37,6 +37,7 @@ from aea.helpers.base import IPFSHash
 from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainType
+from autonomy.chain.exceptions import TxNotConfirmedError
 from autonomy.chain.metadata import IPFS_URI_PREFIX
 
 from operate.constants import (
@@ -60,6 +61,7 @@ from operate.exceptions import (
     AgentCouldNotEnableRecoveryModuleError,
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
+    StakingLockedError,
 )
 from operate.keys import KeysManager
 from operate.ledger import CHAINS, UnsupportedChainError, get_default_rpc
@@ -111,6 +113,7 @@ from operate.utils.gnosis import (
     transfer_erc20_from_safe,
 )
 from operate.utils.locks import KeyedLocks
+from operate.utils.transactions import Transfer, current_transfer_log
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
 
 # pylint: disable=redefined-builtin
@@ -152,10 +155,14 @@ _STATES_REQUIRING_UNBOND = (
 
 
 def _sum_erc20_transfers_from(
-    logs: t.Iterable[t.Mapping[str, t.Any]], token: str, sender: str
+    logs: t.Iterable[t.Mapping[str, t.Any]],
+    token: str,
+    sender: str,
+    receiver: t.Optional[str] = None,
 ) -> int:
-    """Sum the amounts of ``token`` that ``sender`` transfers in ``logs``."""
+    """Sum the amounts of ``token`` that ``sender`` transfers, to ``receiver`` if given, in ``logs``."""
     sender_bytes = bytes.fromhex(sender[2:])
+    receiver_bytes = bytes.fromhex(receiver[2:]) if receiver else None
     total = 0
     for log in logs:
         topics = log["topics"]
@@ -165,6 +172,7 @@ def _sum_erc20_transfers_from(
             and len(topics) == 3
             and bytes(topics[0]) == TRANSFER_EVENT_TOPIC
             and bytes(topics[1])[-20:] == sender_bytes
+            and receiver_bytes in (None, bytes(topics[2])[-20:])
         ):
             total += int.from_bytes(bytes(log["data"]), "big")
     return total
@@ -1473,8 +1481,9 @@ class ServiceManager:
         service: Service,
         chain: str,
         chain_data: t.Any,
+        bond: t.Sequence[Transfer] = (),
     ) -> None:
-        """Batch terminate + unbond into one tx when applicable."""
+        """Batch terminate + unbond into one tx when applicable; ``bond`` is what that returns."""
         on_chain_state = self._get_on_chain_state(service=service, chain=chain)
         needs_unbond = on_chain_state == OnChainState.TERMINATED_BONDED
 
@@ -1484,7 +1493,7 @@ class ServiceManager:
             self.logger.info("Terminating from ACTIVE_REGISTRATION (no unbond)")
             sftxb.new_tx().add(
                 sftxb.get_terminate_data(service_id=chain_data.token)
-            ).settle()
+            ).settle(transfers=bond)
         elif on_chain_state in (
             OnChainState.FINISHED_REGISTRATION,
             OnChainState.DEPLOYED,
@@ -1496,7 +1505,7 @@ class ServiceManager:
                 sftxb.new_tx()
                 .add(sftxb.get_terminate_data(service_id=chain_data.token))
                 .add(sftxb.get_unbond_data(service_id=chain_data.token))
-                .settle()
+                .settle(transfers=bond)
             )
         elif needs_unbond:
             self.logger.info("Unbonding service")
@@ -1504,7 +1513,7 @@ class ServiceManager:
                 sftxb.get_unbond_data(
                     service_id=chain_data.token,
                 )
-            ).settle()
+            ).settle(transfers=bond)
 
     @staticmethod
     def _is_staking_locked(
@@ -1633,13 +1642,87 @@ class ServiceManager:
 
         return prefix
 
+    def terminate_and_withdraw(self, service_config_id: str) -> None:
+        """Terminate and move all funds to the Master Safes; a locked stake raises ``StakingLockedError`` first."""
+        service = self.load(service_config_id=service_config_id)
+        bonds: t.Dict[str, t.List[Transfer]] = {}
+        due: t.Dict[str, t.List[Transfer]] = {}
+        for chain, chain_config in service.chain_configs.items():
+            sftxb = self.get_eth_safe_tx_builder(
+                ledger_config=chain_config.ledger_config
+            )
+            if self._is_staking_locked(
+                chain=chain,
+                sftxb=sftxb,
+                service_id=chain_config.chain_data.token,
+                current_staking_program=self._get_current_staking_program(
+                    service, chain
+                ),
+            ):
+                raise StakingLockedError(
+                    f"The stake on {chain} can't be withdrawn yet. Try again later."
+                )
+            master_safe = self.wallet_manager.load(
+                chain_config.ledger_config.chain.ledger_type
+            ).safes[Chain(chain)]
+            bonds[chain] = self._bond_to_return(sftxb, service, chain, master_safe)
+            due[chain] = bonds[chain] + self.funding_manager.service_transfers_due(
+                service=service, chain=Chain(chain), withdrawal_address=master_safe
+            )
+
+        log = current_transfer_log()
+        for chain, transfers in due.items():
+            for transfer in transfers:
+                log.expect(Chain(chain), transfer, payer=service.agent_addresses[0])
+
+        for chain, chain_config in service.chain_configs.items():
+            self.terminate_service_on_chain_from_safe(
+                service_config_id=service_config_id,
+                chain=chain,
+                staking_locked=False,
+                bond=bonds[chain],
+            )
+            self.drain(
+                service_config_id=service_config_id,
+                chain_str=chain,
+                withdrawal_address=self.wallet_manager.load(
+                    chain_config.ledger_config.chain.ledger_type
+                ).safes[Chain(chain)],
+            )
+
+    def _bond_to_return(
+        self, sftxb: EthSafeTxBuilder, service: Service, chain: str, master_safe: str
+    ) -> t.List[Transfer]:
+        """The tokens that terminating and unbonding return, without the few wei of native deposits."""
+        service_id = service.chain_configs[chain].chain_data.token
+        if service_id == NON_EXISTENT_TOKEN:
+            return []
+        token_utility = registry_contracts.service_registry_token_utility.get_instance(
+            ledger_api=sftxb.ledger_api,
+            contract_address=CONTRACTS[Chain(chain)]["service_registry_token_utility"],
+        ).functions
+        token, security_deposit = token_utility.mapServiceIdTokenDeposit(
+            service_id
+        ).call()
+        amount = token_utility.getOperatorBalance(master_safe, service_id).call()
+        # The registry keeps the deposit on record after it was returned.
+        if (
+            self._get_on_chain_state(service=service, chain=chain)
+            in _STATES_REQUIRING_TERMINATE
+        ):
+            amount += security_deposit
+        if token == ZERO_ADDRESS or amount == 0:
+            return []
+        return [Transfer(to=master_safe, asset=token, amount=amount)]
+
     def terminate_service_on_chain_from_safe(  # pylint: disable=too-many-locals,too-many-statements
         self,
         service_config_id: str,
         chain: str,
         staking_locked: t.Optional[bool] = None,
+        bond: t.Sequence[Transfer] = (),
     ) -> None:
-        """Terminate service on-chain; ``staking_locked`` is read when omitted."""
+        """Terminate service on-chain; ``bond`` is what terminating and unbonding return."""
 
         self.logger.info("terminate_service_on_chain_from_safe")
         service = self.load(service_config_id=service_config_id)
@@ -1717,7 +1800,7 @@ class ServiceManager:
                             service_id=chain_data.token,
                         )
                     )
-                    .settle()
+                    .settle(transfers=bond)
                 )
             else:
                 self.logger.info(
@@ -1725,10 +1808,10 @@ class ServiceManager:
                     "falling through to stepwise terminate"
                 )
                 # Fall through to stepwise terminate+unbond below
-                self._terminate_and_unbond(sftxb, service, chain, chain_data)
+                self._terminate_and_unbond(sftxb, service, chain, chain_data, bond)
         else:
             # Not staked: batch terminate + unbond
-            self._terminate_and_unbond(sftxb, service, chain, chain_data)
+            self._terminate_and_unbond(sftxb, service, chain, chain_data, bond)
 
         # Swap service safe
         current_safe_owners = sftxb.get_service_safe_owners(service_id=chain_data.token)
@@ -1906,7 +1989,7 @@ class ServiceManager:
             return e
         return None
 
-    def _enable_recovery_module(  # pylint: disable=too-many-locals
+    def _enable_recovery_module(  # pylint: disable=too-many-locals,too-many-statements
         self,
         service_config_id: str,
         chain: str,
@@ -1969,6 +2052,8 @@ class ServiceManager:
                     chain_type=ChainType(chain),
                     safe=service_safe_address,
                 ).add(enable_module_data).settle()
+            except TxNotConfirmedError:
+                raise
             except InsufficientFundsException as e:
                 raise AgentCouldNotEnableRecoveryModuleError(
                     f"Could not enable the recovery module on the Agent Safe "
@@ -1996,7 +2081,7 @@ class ServiceManager:
                 ):
                     tx.add(message)
                 tx.settle()
-            except InsufficientFundsException:
+            except (InsufficientFundsException, TxNotConfirmedError):
                 raise
             except Exception as e:  # pylint: disable=broad-except
                 raise RecoveryModuleNotEnabledError(
@@ -2584,11 +2669,13 @@ class ServiceManager:
     def _claim_on_chain_from_safe_best_effort(
         self, service_config_id: str, chain: str
     ) -> None:
-        """Claim rewards, logging a failure instead of raising so the caller's flow goes on."""
+        """Claim rewards, logging any failure except a claim that may still land, which raises."""
         try:
             self.claim_on_chain_from_safe(
                 service_config_id=service_config_id, chain=chain
             )
+        except TxNotConfirmedError:
+            raise
         except Exception as e:  # pylint: disable=broad-except
             self.logger.exception(
                 f"Failed to claim or sweep staking rewards for {service_config_id} on {chain}: {e}"
@@ -2664,6 +2751,16 @@ class ServiceManager:
         # A claim can pay several receivers, so every reward transfer counts.
         amount_claimed = _sum_erc20_transfers_from(
             logs=receipt["logs"], token=reward_token, sender=staking_contract
+        )
+        current_transfer_log().raise_due(
+            Chain(chain),
+            reward_token,
+            _sum_erc20_transfers_from(
+                logs=receipt["logs"],
+                token=reward_token,
+                sender=staking_contract,
+                receiver=chain_config.chain_data.multisig,
+            ),
         )
         # Staking contracts that predate direct Master Safe payouts still pay
         # rewards into the Agent Safe, so sweep it.
