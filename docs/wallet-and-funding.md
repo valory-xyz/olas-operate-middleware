@@ -222,8 +222,9 @@ every later quote that the user isn't shown first stays within the request's
 `max_from_amount`. A new quote from `POST /api/bridge/bridge_refill_requirements`
 is shown, so it may exceed the limit and then raises it. The limit works like this:
 
-- It is the highest quoted input the user was shown. For a run's swaps, which are
-  quoted again after the source leg, the deposited swap buffer is added.
+- For a bundle, it is the highest quoted input the user was shown. For a run, it
+  is the input in the last quote before the run starts; its swaps, which are
+  quoted again after the source leg, also get the deposited swap buffer.
 - A source leg that also sweeps the leftover may take the leftover on top; a
   retry without the sweep goes back to the amount before it.
 - A run saved by an older version may not know the amount shown for a request.

@@ -37,6 +37,11 @@ from web3.exceptions import TransactionNotFound
 from operate.bridge.bridge_manager import BridgeManager
 from operate.bridge.providers.provider import (
     ExecutionData,
+)
+from operate.bridge.providers.provider import (
+    MESSAGE_QUOTE_FAILED as PROVIDER_QUOTE_FAILED,
+)
+from operate.bridge.providers.provider import (
     Provider,
     ProviderRequest,
     ProviderRequestStatus,
@@ -162,7 +167,7 @@ class FakeProvider:
         if self.shown_limit(request) is not None:
             return False
         request.status = ProviderRequestStatus.QUOTE_FAILED
-        t.cast(QuoteData, request.quote_data).message = "Quote failed."
+        t.cast(QuoteData, request.quote_data).message = PROVIDER_QUOTE_FAILED
         return True
 
     is_zero = staticmethod(Provider.is_zero)
@@ -4617,7 +4622,7 @@ class TestExecutionEdgeCases:
         assert env.bridge.quote_count == 0
         assert env.bridge.executed == []
         assert env.reload(run).status == FundingRunStatus.FAILED
-        assert _logged(env, "Quote failed.")
+        assert _logged(env, PROVIDER_QUOTE_FAILED)
 
     @pytest.mark.parametrize(
         ("quote_data", "message"),
