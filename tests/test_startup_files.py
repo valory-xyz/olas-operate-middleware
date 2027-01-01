@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import typing as t
+from contextlib import contextmanager
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
@@ -87,7 +88,14 @@ GOOD: t.Dict[str, t.Dict[str, t.Any]] = {
     SERVICE_FILE: SERVICE,
     DEPLOYMENT_FILE: DEPLOYMENT,
 }
-DAMAGED = ["", "{", "[]", "{}", "\x00\x00"]
+DAMAGED = [
+    "",
+    "{",
+    "[]",
+    "{}",
+    "\x00\x00",
+    pytest.param("[" * 200_000, id="deeply nested"),
+]
 
 
 def _write(home: Path, file: str, content: t.Any) -> Path:
@@ -122,6 +130,27 @@ def _failure(home: Path) -> StartFailure:
 
 def _full_disk(*_: t.Any, **__: t.Any) -> None:
     raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@contextmanager
+def _locked_once(operation: str) -> t.Iterator[None]:
+    """Refuse the first ``Path`` ``operation``, as Windows does while a file is in use."""
+    original = getattr(Path, operation)
+    tries = []
+
+    def _try(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        tries.append(self)
+        if len(tries) == 1:
+            raise PermissionError("in use")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch("operate.utils.platform.system", return_value="Windows"),
+        patch("operate.utils.time.sleep"),
+        patch.object(Path, operation, _try),
+    ):
+        yield
+    assert len(tries) > 1
 
 
 def _forbid(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -293,7 +322,7 @@ class TestRestore:
         assert _snapshot(home) == before
 
     def test_failed_restore_of_an_agent(self, home: Path) -> None:
-        """The start goes on without the agent, and its files stay."""
+        """The start goes on, and only a failed `config.json` makes the agent unreadable."""
         for file in (SERVICE_FILE, DEPLOYMENT_FILE):
             _write(home, file, "")
             _write(home, f"{file}.0.bak", GOOD[file])
@@ -347,6 +376,24 @@ class TestRestore:
         assert _failure(home).file == Path("user.json")
         assert f"user.json is damaged: {reason}" in caplog.text
         assert "private" not in caplog.text
+
+    def test_unusable_value_is_logged_without_content(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An error's message can hold the value, so only its type is logged."""
+        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": "private"})
+        _check(home)
+        assert "deployment.json is damaged: ValueError." in caplog.text
+        assert "private" not in caplog.text
+
+    def test_short_windows_lock_does_not_keep_damaged_settings(
+        self, home: Path
+    ) -> None:
+        """The removal is tried again."""
+        _write(home, "settings.json", "")
+        with _locked_once("unlink"):
+            _check(home)
+        assert not (home / "settings.json").exists()
 
     @pytest.mark.parametrize("file", ["user.json", SERVICE_FILE])
     def test_disk_full_while_restoring(self, home: Path, file: str) -> None:
@@ -496,6 +543,14 @@ class TestMissingWallet:
         app.wallet_manager.create(LedgerType.ETHEREUM)
         assert app.wallet_manager.exists(LedgerType.ETHEREUM)
 
+    def test_short_windows_lock_does_not_stop_the_move(self, unfinished: Path) -> None:
+        """The rename is tried again."""
+        _write(unfinished, "wallets/ethereum.txt", "key")
+        with _locked_once("rename"):
+            _check(unfinished)
+        (aside,) = (unfinished / "wallets").iterdir()
+        assert (aside / "ethereum.txt").read_text() == "key"
+
     def test_nothing_to_move(self, unfinished: Path) -> None:
         """Earlier leftovers stay where they are."""
         _write(unfinished, "wallets/incomplete_1/ethereum.txt", "x")
@@ -622,6 +677,48 @@ class TestAgents:
             answer = client.get("/api/v2/services/deployment")
         assert list(answer.json()) == ["sc-2"]
 
+    def test_maintenance_skips_an_agent_with_a_forbidden_deployment(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other agents are still looked at."""
+        chain_configs = {
+            "gnosis": {
+                "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
+                "chain_data": {
+                    "instances": [],
+                    "token": 1,
+                    "multisig": "0x" + "3" * 40,
+                    "user_params": {
+                        "staking_program_id": "no_staking",
+                        "nft": "nft",
+                        "agent_id": 1,
+                        "cost_of_bond": "1",
+                        "fund_requirements": {},
+                    },
+                },
+            }
+        }
+        for service_id in (SERVICE_ID, "sc-2"):
+            config = {"service_config_id": service_id, "chain_configs": chain_configs}
+            _write(home, f"services/{service_id}/config.json", {**SERVICE, **config})
+            _write(home, f"services/{service_id}/package/keep", "")
+        app = OperateApp(home=home)
+        app.password = PASSWORD
+        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
+        result = app.service_manager().service_maintenance()
+        # Without a Safe on the chain, an agent that was looked at is skipped.
+        assert result == {"processed": [], "skipped": ["sc-2:gnosis"], "failed": []}
+
+    def test_quickstart_finds_an_agent_with_a_forbidden_deployment(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A second agent would be created otherwise."""
+        manager = OperateApp(home=home).service_manager()
+        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
+        assert [service["service_config_id"] for service in manager.json] == [
+            SERVICE_ID
+        ]
+
     def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -713,6 +810,20 @@ class TestUpgradeCopy:
     def _copies(self, home: Path) -> t.List[str]:
         return sorted(path.name for path in home.parent.iterdir() if path != home)
 
+    @contextmanager
+    def _copy_fails(self, path: Path, error: OSError) -> t.Iterator[None]:
+        """Fail with ``error`` halfway through the copy of ``path`` only."""
+        copy2 = shutil.copy2
+
+        def _copy2(src: t.Any, dst: t.Any, **kwargs: t.Any) -> t.Any:
+            if Path(src) == path:
+                Path(dst).write_text("half")
+                raise error
+            return copy2(src, dst, **kwargs)
+
+        with patch("operate.startup_files.shutil.copy2", side_effect=_copy2):
+            yield
+
     def test_contents(self, home: Path, caplog: pytest.LogCaptureFixture) -> None:
         """Only the listed files are copied; links, sockets and pipes are left out and logged."""
         kept = [
@@ -769,27 +880,52 @@ class TestUpgradeCopy:
     ) -> None:
         """The wallets and keys are worth a copy without it."""
         _write(home, file, "{}")
-        copy2 = shutil.copy2
-
-        def _copy2(src: t.Any, dst: t.Any, **kwargs: t.Any) -> t.Any:
-            if Path(src) == home / file:
-                raise PermissionError(errno.EACCES, "Permission denied")
-            return copy2(src, dst, **kwargs)
-
-        with patch("operate.startup_files.shutil.copy2", side_effect=_copy2):
+        error = PermissionError(errno.EACCES, "Permission denied")
+        with self._copy_fails(home / file, error):
             make_upgrade_copy(home, home.parent / "copy")
         assert not (home.parent / "copy" / file).exists()
         assert (home.parent / "copy" / WALLET_FILE).exists()
         assert f"Left {home / file} out of the copy" in caplog.text
 
-    @pytest.mark.parametrize("file", ["user.json", WALLET_FILE])
+    @pytest.mark.parametrize("file", [SERVICE_FILE, "a-quickstart-config.json"])
+    def test_disk_full_at_a_config_fails_the_copy(self, home: Path, file: str) -> None:
+        """Every later file would be missing too."""
+        _write(home, file, "{}")
+        error = OSError(errno.ENOSPC, "No space left on device")
+        with (
+            self._copy_fails(home / file, error),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == []
+
     def test_account_file_that_cannot_be_copied_fails_the_copy(
-        self, home: Path, file: str
+        self, home: Path
     ) -> None:
         """A copy without it would look complete."""
+        error = PermissionError(errno.EACCES, "Permission denied")
         with (
-            patch("operate.startup_files.shutil.copy2", side_effect=PermissionError),
-            pytest.raises((PermissionError, shutil.Error)),
+            self._copy_fails(home / "user.json", error),
+            pytest.raises(PermissionError),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == []
+
+    @pytest.mark.parametrize("folder", ["wallets", "keys"])
+    def test_account_folder_that_cannot_be_copied_fails_the_copy(
+        self, home: Path, folder: str
+    ) -> None:
+        """A copy without one of its files would look complete."""
+        copytree = shutil.copytree
+
+        def _copytree(src: t.Any, dst: t.Any, **kwargs: t.Any) -> t.Any:
+            copytree(src, dst, **kwargs)
+            if Path(src) == home / folder:
+                raise shutil.Error([(src, dst, "[Errno 13] Permission denied")])
+
+        with (
+            patch("operate.startup_files.shutil.copytree", side_effect=_copytree),
+            pytest.raises(shutil.Error),
         ):
             make_upgrade_copy(home, home.parent / "copy")
         assert self._copies(home) == []
@@ -817,20 +953,7 @@ class TestUpgradeCopy:
 
     def test_short_windows_lock_does_not_lose_the_copy(self, home: Path) -> None:
         """The rename is tried again."""
-        rename = Path.rename
-        tries = []
-
-        def _rename(self: Path, target: Path) -> Path:
-            tries.append(target)
-            if len(tries) == 1:
-                raise PermissionError("in use")
-            return rename(self, target)
-
-        with (
-            patch("operate.utils.platform.system", return_value="Windows"),
-            patch("operate.utils.time.sleep"),
-            patch.object(Path, "rename", _rename),
-        ):
+        with _locked_once("rename"):
             make_upgrade_copy(home, home.parent / "copy")
         assert self._copies(home) == ["copy"]
 
@@ -959,6 +1082,14 @@ class TestUpgradeWrites:
             patch.object(Path, "write_text", _write_text),
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
+
+    def test_validity_of_an_agent_never_built_writes_nothing(self, home: Path) -> None:
+        """It can be read on a full disk."""
+        (home / DEPLOYMENT_FILE).unlink()
+        manager = OperateApp(home=home).service_manager()
+        with patch("operate.utils.write_private_file", side_effect=_full_disk):
+            assert manager.get_services_validity() == {SERVICE_ID: True}
+        assert not (home / DEPLOYMENT_FILE).exists()
 
     def test_kill_file_refused_for_another_reason(self, home: Path) -> None:
         """Only a full disk is tolerated."""

@@ -58,7 +58,7 @@ This is why the middleware is best understood as a coordinator rather than as a 
 - A good backup that cannot be put in place stops the start for a shared file; an agent's `config.json` makes the agent unreadable.
 - An unreadable agent is not upgraded.
 - With no usable backup, the damaged file and its backups stay as they are, except for files that start from defaults.
-- The copy made at an upgrade holds `user.json`, `settings.json`, `pearl_store.json`, quickstart configs, `wallets/`, `keys/`, `wallet_recovery/`, `funding_runs/` and each agent's `config.json`, not the agents' own data. If it fails, the start goes on without it; a quickstart or agent config that cannot be read is only left out.
+- The copy made at an upgrade holds `user.json`, `settings.json`, `pearl_store.json`, quickstart configs, `wallets/`, `keys/`, `wallet_recovery/`, `funding_runs/` and each agent's `config.json`, not the agents' own data. If it fails, the start goes on without it; links, special files (sockets, pipes, devices) and a quickstart or agent config that cannot be read are only left out.
 - An `operate.version` that may not be read is left alone, and no copy is made.
 
 ## Core system domains

@@ -344,7 +344,7 @@ class ServiceManager:
     @property
     def json(self) -> t.List[t.Dict]:
         """Returns the list of available services."""
-        return [service.json for service in self.get_usable_services()]
+        return [service.json for service in self.get_all_services()[0]]
 
     def exists(self, service_config_id: str) -> bool:
         """Check if service exists."""

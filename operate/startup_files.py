@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""The start's one check of the stored files, which restores damaged ones, and the copy made at an upgrade."""
+"""The start's one check of the stored files, and the copy made at an upgrade."""
 
 import json
 import logging
@@ -401,7 +401,7 @@ def _not_regular(folder: str, names: t.List[str]) -> t.Set[str]:
 
 
 def make_upgrade_copy(home: Path, target: Path) -> None:
-    """Copy the files a user cannot do without to ``target``, all or nothing; only an agent's or quickstart's config that cannot be read is left out."""
+    """Copy the files a user cannot do without to ``target``, all or nothing; only links, special files and an agent's or quickstart's config that cannot be read are left out."""
     partial = target.with_name(f"{target.name}.tmp")
     try:
         shutil.rmtree(partial, ignore_errors=True)

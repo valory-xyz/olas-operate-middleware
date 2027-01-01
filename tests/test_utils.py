@@ -227,6 +227,19 @@ class TestReplaceFile:
             assert path.stat().st_mode & 0o777 == 0o640
         assert list(tmp_path.iterdir()) == [path]
 
+    @pytest.mark.skipif(os.name == "nt", reason="Links need a permission on Windows")
+    def test_stale_link_is_not_written_through(self, tmp_path: Path) -> None:
+        """A link left at the temporary file's place keeps its target intact."""
+        path = tmp_path / "file"
+        target = tmp_path / "target"
+        for file in (path, target):
+            file.write_text("old")
+        (tmp_path / ".file.tmp").symlink_to(target)
+        replace_file_text(path, "new")
+        assert path.read_text() == "new"
+        assert not path.is_symlink()
+        assert target.read_text() == "old"
+
     def test_is_disk_full(self) -> None:
         """Also for a wrapped error and for the errors copytree collects."""
         cause = OSError(errno.EDQUOT, "Quota exceeded")

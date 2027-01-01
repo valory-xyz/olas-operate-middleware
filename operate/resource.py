@@ -21,6 +21,7 @@
 
 import inspect
 import json
+import logging
 import shutil
 import types
 import typing as t
@@ -31,6 +32,8 @@ from operate.utils import replacing, safe_file_operation
 
 # pylint: disable=too-many-return-statements,no-member
 
+
+logger = logging.getLogger(__name__)
 
 N_BACKUPS = 5
 
@@ -138,9 +141,9 @@ class LocalResource:
                 tmp_path.write_text(json.dumps(self.json, indent=2), encoding="utf-8")
                 is_written = True
         except (PermissionError, FileNotFoundError):
-            # Windows may refuse the replace; the old content then stays
             if not is_written:
                 raise
+            logger.error(f"Could not replace {path}; it was not saved.", exc_info=True)
 
         self.load(self.path)  # Validate before making backup
 

@@ -153,8 +153,10 @@ def test_store_confirmed_replaces_the_file_without_raising(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("refused", [True, False])
-def test_store_leaves_no_temporary_file(tmp_path: Path, refused: bool) -> None:
-    """A refused replace keeps the old content without raising; a failed write raises."""
+def test_store_leaves_no_temporary_file(
+    tmp_path: Path, refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refused replace keeps the old content and is logged; a failed write raises."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
     key.path = tmp_path / "key.json"
     key.store()
@@ -164,6 +166,7 @@ def test_store_leaves_no_temporary_file(tmp_path: Path, refused: bool) -> None:
     if refused:
         with patch("operate.utils.os.replace", side_effect=PermissionError("in use")):
             key.store()
+        assert f"Could not replace {key.path}; it was not saved." in caplog.text
     else:
 
         def _refuse(path: Path, *_: object, **__: object) -> None:

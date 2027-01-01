@@ -22,6 +22,7 @@
 import errno
 import json
 import logging
+import shutil
 import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -834,6 +835,44 @@ class TestMigrateServiceBafybei:
         backup_deployment = backups[0] / "deployment"
         assert not backup_deployment.exists()
 
+    def test_migrate_service_bafybei_unreadable_deployment_is_not_copied(
+        self, tmp_path: Path
+    ) -> None:
+        """Only the service's own `deployment` folder is left out."""
+        path = tmp_path / "bafybeitest"
+        for file in ("deployment/agent", "package/deployment/keep"):
+            (path / file).parent.mkdir(parents=True)
+            (path / file).write_text("x")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        with patch("operate.migration.shutil.rmtree", side_effect=PermissionError):
+            manager._copy_legacy_service(path)  # pylint: disable=protected-access
+        (backup,) = tmp_path.glob("backup_*")
+        copied = [p.relative_to(backup) for p in backup.rglob("*") if p.is_file()]
+        assert copied == [Path("package/deployment/keep")]
+
+    def test_migrate_service_bafybei_incomplete_copy_that_stays_is_logged(
+        self, tmp_path: Path
+    ) -> None:
+        """It looks like a good copy otherwise."""
+        path = tmp_path / "bafybeitest"
+        path.mkdir()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _copytree(_: Path, target: Path, **__: t.Any) -> None:
+            target.mkdir()
+            raise shutil.Error([])
+
+        with (
+            patch("operate.migration.shutil.copytree", side_effect=_copytree),
+            patch("operate.migration.shutil.rmtree"),
+            pytest.raises(shutil.Error),
+        ):
+            manager._copy_legacy_service(path)  # pylint: disable=protected-access
+        (left,) = tmp_path.glob("backup_*")
+        manager.logger.error.assert_called_once_with(  # type: ignore[attr-defined]
+            f"Could not delete the incomplete {left}."
+        )
+
     @pytest.mark.parametrize("content", ["", '{"version": 99}'])
     def test_migrate_service_bafybei_unusable_config_is_not_copied(
         self, tmp_path: Path, content: str
@@ -858,7 +897,7 @@ class TestMigrateServiceBafybei:
         )
         manager = MigrationManager(home=tmp_path, logger=MagicMock())
 
-        def _copytree(_: Path, target: Path) -> None:
+        def _copytree(_: Path, target: Path, **__: t.Any) -> None:
             target.mkdir()
             raise OSError(errno.ENOSPC, "No space left")
 

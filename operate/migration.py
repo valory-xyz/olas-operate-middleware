@@ -205,18 +205,22 @@ class MigrationManager:
                 f"{retired_host} with the default RPC."
             )
 
-    @staticmethod
-    def _copy_legacy_service(path: Path) -> None:
+    def _copy_legacy_service(self, path: Path) -> None:
         """Copy a legacy service folder, without its deployment, all or nothing."""
         backup_path = path.parent / f"backup_{int(time())}_{path.name}"
         try:
-            shutil.copytree(path, backup_path)
+            shutil.copytree(
+                path,
+                backup_path,
+                ignore=lambda folder, _: (
+                    {"deployment"} if Path(folder) == path else set()
+                ),
+            )
         except BaseException:
             shutil.rmtree(backup_path, ignore_errors=True)
+            if backup_path.exists():
+                self.logger.error(f"Could not delete the incomplete {backup_path}.")
             raise
-        deployment_path = backup_path / "deployment"
-        if deployment_path.is_dir():
-            shutil.rmtree(deployment_path)
 
     def _migrate_service(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
         self,
