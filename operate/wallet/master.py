@@ -57,6 +57,7 @@ from operate.exceptions import (
     BackupOwnerCheckFailedError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
+    DrainIncompleteError,
     InsufficientFundsException,
     TransactionReverted,
 )
@@ -84,7 +85,6 @@ from operate.utils import create_backup, subtract_dicts
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     BatchResult,
-    Transfer,
     add_owner,
 )
 from operate.utils.gnosis import create_safe as create_gnosis_safe
@@ -103,7 +103,7 @@ from operate.utils.gnosis import (
     transfer_batch_from_safe,
     transfer_erc20_from_safe,
 )
-from operate.utils.transactions import confirm, current_transfer_log
+from operate.utils.transactions import Transfer, confirm, current_transfer_log
 
 logger = setup_logger(name="master_wallet")
 
@@ -353,9 +353,7 @@ class MasterWallet(LocalResource):
             Balance as BigInt
         """
         if from_safe:
-            if chain not in self.safes:
-                raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
-
+            self._require_safe(chain)
             address = self.safes[chain]
         else:
             address = self.address
@@ -421,8 +419,8 @@ class EthereumMasterWallet(
             )
 
         to = Web3().to_checksum_address(to)
-        if from_safe and chain not in self.safes:
-            raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
+        if from_safe:
+            self._require_safe(chain)
 
         balance = self.get_balance(chain=chain, asset=asset, from_safe=from_safe)
         if balance < amount:
@@ -811,12 +809,7 @@ class EthereumMasterWallet(
         """Transfer multiple ``(to, asset, amount)`` entries from the Master Safe in one tx.
 
         Safe-only by design: EOA transfers cannot join a MultiSend batch.
-        Entries are pre-filtered (non-positive amounts, per-asset over-balance,
-        failing simulation) instead of failing the whole batch; the returned
-        ``BatchResult.sent`` lists exactly the executed transfers — empty,
-        with ``tx_hash is None``, when nothing survives the pre-filter.
-        With ``require_all``, an entry that can't be made raises
-        ``ValueError`` before anything is sent.
+        See ``transfer_batch_from_safe``.
         """
         self._require_safe(chain)
         if not transfers:
@@ -998,7 +991,9 @@ class EthereumMasterWallet(
     ) -> t.Dict[str, int]:
         """Drain all erc20/native assets to the given account.
 
-        Returns a mapping of asset address to amount transferred.
+        Returns a mapping of asset address to amount transferred. A transaction
+        that reverts or can't be confirmed ends the drain and raises; with
+        ``from_safe=False``, ``DrainIncompleteError`` holds what moved before it.
 
         With ``from_safe=True`` all assets move in one batched Safe tx whose
         pre-filter may drop individual entries; the returned amounts are the
@@ -1031,7 +1026,11 @@ class EthereumMasterWallet(
                     ],
                     rpc=rpc,
                 )
-            except (InsufficientFundsException, TxNotConfirmedError):
+            except (
+                InsufficientFundsException,
+                TxNotConfirmedError,
+                TransactionReverted,
+            ):
                 # preserve the standardized error contract for callers
                 raise
             except Exception as exc:  # pylint: disable=broad-except
@@ -1056,8 +1055,8 @@ class EthereumMasterWallet(
                     rpc=rpc,
                 )
                 moved[asset] = balance
-            except TxNotConfirmedError:
-                raise
+            except (TxNotConfirmedError, TransactionReverted) as exc:
+                raise DrainIncompleteError(str(exc), moved=moved) from exc
             except Exception as exc:  # pylint: disable=broad-except
                 logger.warning(
                     "Failed to transfer asset %s on chain %s: %s",
@@ -1549,8 +1548,7 @@ class EthereumMasterWallet(
     ) -> bool:
         """Adds a backup owner if not present, or updates it by the provided backup owner. Setting a None backup owner will remove the current one, if any."""
         ledger_api = self.ledger_api(chain=chain, rpc=rpc)
-        if chain not in self.safes:
-            raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
+        self._require_safe(chain)
         safe = t.cast(str, self.safes[chain])
         owners = get_owners(ledger_api=ledger_api, safe=safe)
 

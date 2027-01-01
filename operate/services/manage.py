@@ -108,13 +108,12 @@ from operate.services.service import (
     remove_key_copies,
 )
 from operate.utils.gnosis import (
-    Transfer,
     get_asset_balance,
     simulate_safe_sub_tx,
     transfer_erc20_from_safe,
 )
 from operate.utils.locks import KeyedLocks
-from operate.utils.transactions import current_transfer_log
+from operate.utils.transactions import Transfer, current_transfer_log
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
 
 # pylint: disable=redefined-builtin
@@ -1644,11 +1643,7 @@ class ServiceManager:
         return prefix
 
     def terminate_and_withdraw(self, service_config_id: str) -> None:
-        """Terminate the service and move all its funds to the Master Safe, on every chain.
-
-        Raises ``StakingLockedError`` before any transaction if the stake can't
-        be withdrawn yet on one of the chains.
-        """
+        """Terminate and move all funds to the Master Safes; a locked stake raises ``StakingLockedError`` first."""
         service = self.load(service_config_id=service_config_id)
         bonds: t.Dict[str, t.List[Transfer]] = {}
         due: t.Dict[str, t.List[Transfer]] = {}
@@ -1698,12 +1693,7 @@ class ServiceManager:
     def _bond_to_return(
         self, sftxb: EthSafeTxBuilder, service: Service, chain: str, master_safe: str
     ) -> t.List[Transfer]:
-        """The tokens that terminating and unbonding the service return to the Master Safe.
-
-        Terminating returns the security deposit and unbonding the agent bond.
-        The native deposits of a service secured by a token are a few wei, so
-        they are left out.
-        """
+        """The tokens that terminating and unbonding return, without the few wei of native deposits."""
         service_id = service.chain_configs[chain].chain_data.token
         if service_id == NON_EXISTENT_TOKEN:
             return []
@@ -1732,11 +1722,7 @@ class ServiceManager:
         staking_locked: t.Optional[bool] = None,
         bond: t.Sequence[Transfer] = (),
     ) -> None:
-        """Terminate service on-chain.
-
-        :param staking_locked: whether the stake is still locked; read when omitted.
-        :param bond: what unbonding returns to the Master Safe, to record it as moved.
-        """
+        """Terminate service on-chain; ``bond`` is what terminating and unbonding return."""
 
         self.logger.info("terminate_service_on_chain_from_safe")
         service = self.load(service_config_id=service_config_id)
@@ -2683,10 +2669,7 @@ class ServiceManager:
     def _claim_on_chain_from_safe_best_effort(
         self, service_config_id: str, chain: str
     ) -> None:
-        """Claim rewards, logging a failure so the caller's flow goes on.
-
-        Only a claim that may still land raises: sending more could go wrong.
-        """
+        """Claim rewards, logging any failure except a claim that may still land, which raises."""
         try:
             self.claim_on_chain_from_safe(
                 service_config_id=service_config_id, chain=chain

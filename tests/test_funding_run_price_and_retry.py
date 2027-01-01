@@ -27,6 +27,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from web3.exceptions import Web3RPCError
 
 from operate.bridge.providers.provider import (
     Provider,
@@ -50,6 +51,7 @@ from operate.funding_run.models import (
 )
 from operate.ledger.profiles import OLAS
 from operate.operate_types import Chain
+from operate.serialization import BigInt
 
 from tests.test_bridge_provider_signed_txs import (
     CRYPTO,
@@ -62,6 +64,7 @@ from tests.test_funding_run_manager_unit import (  # noqa: F401
     Env,
     FakeBridge,
     FakeProvider,
+    GAS,
     MODULE,
     NATIVE,
     POLYGON_OLAS,
@@ -234,10 +237,120 @@ class TestPriceLimit:
             int(run.start_prices[r.id]) for r in run.source_requests
         ) + (buffer + 1)
         assert stop["missing_amount"] == "0"
+        assert int(stop["available_amount"]) == env.balances[
+            (Chain.BASE, BASE_USDC)
+        ] - int(run.usdc_gas_cap or 0)
+        assert run.usdc_gas_cap
 
         env.manager.retry(run.id, stop["new_amount"])
         env.tick_until(run, FundingRunStatus.COMPLETED)
         env.sender.prepare_batch.assert_called_once()
+
+    def test_rise_before_the_start_of_a_same_chain_run_stops_it(
+        self, tmp_path: Path
+    ) -> None:
+        """No source leg contains the swap's new price, so it counts here."""
+        env = Env(tmp_path)
+        run = _deposit_run(
+            env,
+            source_chain="polygon",
+            source_token=POLYGON_USDC,
+            amounts={POLYGON_OLAS: 40},
+        )
+        buffer = int(run.buffer_amount or 0)
+        env.bridge.rises[POLYGON_OLAS] = buffer + 1
+        env.balances[(Chain.POLYGON, POLYGON_USDC)] = _required(run) + 10 * buffer
+        _all_succeed(env)
+
+        _stop(env, run)
+
+        assert env.bridge.executed == []
+
+    def test_rise_before_the_start_counts_once(self, tmp_path: Path) -> None:
+        """The source leg that pays for the dearer swap already contains the rise."""
+        env = Env(tmp_path)
+        run = _deposit_run(env)
+        buffer = int(run.buffer_amount or 0)
+        env.bridge.rises[POLYGON_OLAS] = buffer
+        env.balances[(Chain.BASE, BASE_USDC)] = _required(run) + 10 * buffer
+        _all_succeed(env)
+
+        env.tick_until(run, FundingRunStatus.COMPLETED)
+
+    @pytest.mark.parametrize(("limit", "stops"), [(20, True), (21, False)])
+    def test_converted_extra_cost_is_rounded_up(
+        self, tmp_path: Path, limit: int, stops: bool
+    ) -> None:
+        """10 more xDAI at slightly over two USDC each cost 21 USDC, not 20."""
+        env = Env(tmp_path)
+        gnosis_olas = OLAS[Chain.GNOSIS]
+        kwargs: t.Dict = {
+            "destination_chain": "gnosis",
+            "amounts": {gnosis_olas: 10},
+        }
+        probe = _deposit_run(Env(tmp_path / "probe"), **kwargs)
+        (delivered,) = [
+            r.params["to"]["amount"]
+            for r in probe.source_requests
+            if r.params["to"]["chain"] == "gnosis"
+        ]
+        env.bridge.rises[NATIVE] = delivered + 1
+        run = _deposit_run(env, **kwargs)
+        raw = _required(run) - int(run.buffer_amount or 0)
+        run = _before_swaps(env, extra=raw - _required(run), **kwargs)
+        run.shown_buffer = BigInt(limit)
+        run.store()
+        env.balances[(Chain.GNOSIS, NATIVE)] = 10**30
+        env.bridge.rises[gnosis_olas] = 10
+        env.bridge.outcomes[gnosis_olas] = DONE
+
+        if stops:
+            _stop(env, run)
+        else:
+            env.tick_until(run, FundingRunStatus.COMPLETED)
+
+    @pytest.mark.parametrize("lacks", [0, 1])
+    def test_native_swap_leaves_enough_for_gas(
+        self, tmp_path: Path, lacks: int
+    ) -> None:
+        """Its price and its gas come from the same balance."""
+        env = Env(tmp_path)
+        run = _overfunded(
+            env,
+            extra=0,
+            source_chain="polygon",
+            source_token=NATIVE,
+            amounts={POLYGON_OLAS: 40},
+        )
+        assert env.bridge.executed == []
+        env.balances[(Chain.POLYGON, NATIVE)] = 40 + GAS - lacks
+
+        with NO_FAILED_WAIT:
+            if lacks:
+                assert _stop(env, run)["missing_amount"] == "1"
+                assert env.bridge.executed == []
+            else:
+                env.manager.tick()
+                assert env.bridge.executed == [POLYGON_OLAS]
+
+    @pytest.mark.parametrize(("waited", "stops"), [(120, False), (121, True)])
+    def test_missing_coin_is_waited_for_two_minutes(
+        self, tmp_path: Path, waited: int, stops: bool
+    ) -> None:
+        """Counted from the step that should have delivered it."""
+        env = Env(tmp_path)
+        run = _before_swaps(env)
+        env.manager.tick()
+        env.balances[(Chain.POLYGON, POLYGON_USDC)] = 0
+        run = env.reload(run)
+        finished = run.step(STEP_NATIVE).finished_at or 0
+        assert finished
+        assert env.bridge.executed == []
+
+        with patch(f"{MODULE}._now", return_value=finished + waited):
+            env.manager.tick()
+
+        assert (env.reload(run).status == FundingRunStatus.FAILED) == stops
 
     def test_limit_survives_a_failed_final_quote(self, tmp_path: Path) -> None:
         """A quote that failed after the deposit arrived does not move the limit."""
@@ -331,7 +444,10 @@ class TestPriceLimit:
         run = env.manager.retry(run.id, str(40 + rise) if accepted else None)
 
         assert run.status == FundingRunStatus.FAILED
-        assert env.manager.run_json(run)["price_stop"]["new_amount"] == str(40 + rise)
+        body = env.manager.run_json(run)
+        assert body["price_stop"]["new_amount"] == str(40 + rise)
+        assert body["error"]["message"] == MESSAGE_QUOTE_FAILED
+        assert body["error"]["error_code"] == ERROR_PRICE_ABOVE_SHOWN
         assert env.bridge.executed == []
 
     def test_accepted_amount_is_sent(self, tmp_path: Path) -> None:
@@ -511,6 +627,7 @@ class TestPriceLimit:
         run = _before_swaps(env)
         data = json.loads(run.path.read_text())
         data["start_prices"] = {}
+        data["shown_buffer"] = 39
         run.path.write_text(json.dumps(data))
 
         def _requirements(request: ProviderRequest) -> t.Dict:
@@ -522,8 +639,13 @@ class TestPriceLimit:
 
         assert env.bridge.executed == []
         assert run.price_stop is None
-        assert _logged(env, "No price for")
+        assert _logged(env, "has no start price")
+
+        # Without the old price nobody can tell whether the new one fits.
         env.manager.retry(run.id)
+        stop = _stop(env, run)
+        assert env.bridge.executed == []
+        env.manager.retry(run.id, stop["new_amount"])
         env.tick_until(run, FundingRunStatus.COMPLETED)
 
 
@@ -722,6 +844,23 @@ class TestRetry:
 
         approval, deposit, again = chain.sent
         assert deposit == again != approval
+
+    def test_payment_that_was_never_signed_gets_a_new_quote(
+        self, tmp_path: Path, chain: FakeChain
+    ) -> None:
+        """After the approval alone, the price is checked again."""
+        env, provider = _chain_env(tmp_path, chain)
+        provider.approvals = True
+        run = _native_run(env)
+        chain.send_errors = [None, Web3RPCError("insufficient funds for gas")]
+        run = env.tick_until(run, FundingRunStatus.FAILED)
+        env.bridge.rises[NATIVE] = int(run.shown_buffer or 0) + 1
+        sent = len(chain.sent)
+
+        env.manager.retry(run.id)
+        _stop(env, run)
+
+        assert len(chain.sent) == sent
 
     @pytest.mark.parametrize("swap", [False, True], ids=["source-leg", "swap"])
     def test_process_that_stops_before_sending_sends_the_stored_one(

@@ -51,7 +51,7 @@ from operate.ledger import (
 from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
-from operate.utils.transactions import Transfer, confirm
+from operate.utils.transactions import Transfer, confirm, fee_of
 
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
@@ -777,9 +777,8 @@ def transfer_batch_from_safe(  # pylint: disable=too-many-arguments
 ) -> BatchResult:
     """Transfer multiple ``(to, asset, amount)`` entries from a Safe in one tx.
 
-    ``asset == ZERO_ADDRESS`` denotes the chain's native asset. Entries go
-    through ``prepare_batch_from_safe`` first: one that can't be made is
-    dropped, or raises before anything is sent with ``require_all``. Returns a
+    ``asset == ZERO_ADDRESS`` denotes the chain's native asset. For dropped
+    entries and ``require_all`` see ``prepare_batch_from_safe``. Returns a
     ``BatchResult`` whose ``sent`` lists exactly the executed transfers (the
     batch is atomic), empty with ``tx_hash is None`` when none is left.
     A single remaining transfer is routed to the single-tx path:
@@ -900,10 +899,7 @@ def gas_fees_spent_in_tx(
     """Get gas fees spent in a transaction."""
     tx_receipt = ledger_api.api.eth.get_transaction_receipt(tx_hash)
     if tx_receipt:
-        # Use effectiveGasPrice (EIP-1559) or fallback to gasPrice (legacy)
-        gas_price = tx_receipt.get("effectiveGasPrice") or tx_receipt.get("gasPrice", 0)
-        gas_fee = tx_receipt["gasUsed"] * gas_price
-        return gas_fee
+        return fee_of(tx_receipt)
 
     raise ChainInteractionError(f"Cannot fetch transaction receipt for {tx_hash}.")
 

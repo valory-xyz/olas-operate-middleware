@@ -214,10 +214,7 @@ class GnosisSafeTransaction:
         return t.cast(t.Dict, tx)
 
     def settle(self, transfers: t.Sequence[Transfer] = ()) -> TxReceipt:
-        """Settle the transaction; ``transfers`` is what it moves.
-
-        Raises ``TransactionReverted`` if the transaction is mined but reverts.
-        """
+        """Settle the transaction; ``transfers`` is what it moves."""
         with wrap_gas_spike_as_insufficient_funds(
             self.chain_type.value,
             "settle Safe transaction",

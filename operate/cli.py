@@ -157,18 +157,15 @@ from operate.services.service import (
 )
 from operate.settings import Settings
 from operate.utils import kill_file, kill_route, operate_home
-from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
 from operate.utils.transactions import (
     TransferLog,
-    current_transfer_log,
     record_transfers,
 )
 from operate.validators import (
     SAFE_ID_PATTERN,
     SAFE_ID_RE,
-    check_destination,
     validated_safe_id,
 )
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
@@ -682,13 +679,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         failure: str,
         value_error_status: HTTPStatus = HTTPStatus.BAD_REQUEST,
     ) -> JSONResponse:
-        """Run an action that moves funds off the event loop, and say what it sent.
-
-        :param action: sends the transactions.
-        :param failure: what to say if nothing was sent, without a full stop.
-        :param value_error_status: the status if the action refuses its input.
-        :return: the ``TransferResult`` reply.
-        """
+        """Run an action that moves funds off the event loop, and reply with what it sent."""
         log = TransferLog()
 
         def _fn() -> None:
@@ -1537,37 +1528,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         data = await request.json()
 
-        def _fn() -> None:
-            wallet_manager = operate.wallet_manager
-            to = check_destination(
-                data.get("to"),
-                [safe for wallet in wallet_manager for safe in wallet.safes.values()],
-            )
-            log = current_transfer_log()
-            transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
-            for chain_str, tokens in data.get("withdraw_assets", {}).items():
-                chain = Chain(chain_str)
-                payer = wallet_manager.load(chain.ledger_type).address
-                transfers_by_chain[chain] = [
-                    Transfer(to=to, asset=asset, amount=int(amount))
-                    for asset, amount in tokens.items()
-                    if int(amount) > 0
-                ]
-                for transfer in transfers_by_chain[chain]:
-                    log.expect(chain, transfer, payer=payer)
-
-            # A funding run can hold this lock for a whole source leg.
-            with operate.funding_manager.master_eoa_lock:
-                for chain, transfers in transfers_by_chain.items():
-                    if transfers:
-                        wallet_manager.load(
-                            chain.ledger_type
-                        ).transfer_batch_from_safe_then_eoa(
-                            chain=chain, transfers=transfers
-                        )
-
         return await move_funds(
-            _fn,
+            lambda: operate.funding_manager.withdraw_from_master(
+                data.get("to"), data.get("withdraw_assets", {})
+            ),
             failure="Failed to withdraw funds",
             value_error_status=HTTPStatus.INTERNAL_SERVER_ERROR,
         )

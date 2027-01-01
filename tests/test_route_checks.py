@@ -337,7 +337,10 @@ def test_password_in_body_is_the_current_password(path: str) -> None:
         path, _account(new_password), json={"password": PASSWORD_IN_USE}
     )
     assert accepted.json() != _failure_body(path, PASSWORD_CHECK)
-    accepted_operate.wallet_manager.load.assert_called()
+    assert (
+        accepted_operate.wallet_manager.load.called
+        or accepted_operate.funding_manager.withdraw_from_master.called
+    )
     assert refused.status_code == HTTPStatus.UNAUTHORIZED
     assert refused.json() == _failure_body(path, PASSWORD_CHECK)
 

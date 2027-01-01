@@ -39,14 +39,7 @@ def transfer_result(
     status: HTTPStatus = HTTPStatus.INTERNAL_SERVER_ERROR,
     fields: t.Optional[t.Dict[str, str]] = None,
 ) -> JSONResponse:
-    """The reply of a finished action.
-
-    :param log: what the action had to move and what it sent.
-    :param error: why the action ended early, if it did.
-    :param status: the status if nothing was sent.
-    :param fields: more about ``error``; true only if nothing was sent.
-    :return: the reply.
-    """
+    """The reply of a finished action; ``status`` and ``fields`` apply only if nothing was sent."""
     outcome = log.outcome(failed=error is not None)
     content: t.Dict[str, t.Any] = {
         "outcome": outcome.value,

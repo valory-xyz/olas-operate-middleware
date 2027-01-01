@@ -185,6 +185,21 @@ def test_fee_of_the_paying_account_lowers_the_native_due(
     assert _rows(log) == ["0x1", "0x2"]
 
 
+def test_fee_of_a_reverted_transaction_lowers_the_native_due() -> None:
+    """A revert the action tolerates still burned gas of the emptied account."""
+    log = TransferLog()
+    log.expect(CHAIN, _native(1000), payer=SIGNER)
+    reverted = {"status": 0, "gasUsed": 50, "effectiveGasPrice": 1}
+
+    with record_transfers(log):
+        with pytest.raises(TransactionReverted):
+            confirm(_settler("0x1", receipt=reverted), CHAIN)
+        confirm(_settler("0x2"), CHAIN, [_native(950)])
+
+    assert log.outcome(failed=False) == TransferOutcome.SENT
+    assert _rows(log) == ["0x2"]
+
+
 def test_fee_of_another_account_does_not_lower_the_due() -> None:
     """A native amount that comes from a Safe is due in full."""
     log = TransferLog()

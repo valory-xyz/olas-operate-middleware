@@ -169,8 +169,7 @@ class FundingRun(LocalResource):  # pylint: disable=too-many-instance-attributes
     # Block the UserOp was built at: its EntryPoint event cannot be earlier.
     user_op_block: t.Optional[int] = None
     source_tx_hash: t.Optional[str] = None
-    # Stored before requests are sent. If the process stops mid-send, a request
-    # is reported as interrupted; a UserOp is recorded only for the ones in it.
+    # Stored before sending, so a crash mid-send is reported as interrupted, not resent.
     sending_request_ids: t.List[str] = field(default_factory=list)
     # EIP-7702 bookkeeping, both authorizations are bound to source_chain.
     delegation_auth_nonce: t.Optional[int] = None

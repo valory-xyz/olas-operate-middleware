@@ -65,6 +65,19 @@ class TransactionReverted(ChainInteractionError):
         return self.args[0]
 
 
+class DrainIncompleteError(ChainInteractionError):
+    """A drain that stopped early; ``moved`` is what it moved before that."""
+
+    def __init__(self, message: str, moved: t.Dict[str, int]) -> None:
+        """Initialise with message and the amounts moved per asset."""
+        super().__init__(message, moved)
+        self.moved = moved
+
+    def __str__(self) -> str:
+        """Return only the message, not the full args tuple."""
+        return self.args[0]
+
+
 class InvalidDestinationError(ValueError):
     """A destination that funds must not be sent to."""
 

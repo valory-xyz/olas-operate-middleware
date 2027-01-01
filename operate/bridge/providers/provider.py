@@ -28,7 +28,6 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
-import rlp
 from aea.crypto.base import LedgerApi
 from autonomy.chain.exceptions import TxNotConfirmedError
 from autonomy.chain.tx import TxSettler, already_known, is_refusal
@@ -60,8 +59,7 @@ BRIDGE_TX_HARD_TIMEOUT_SECONDS = 1200
 # Status only: failure_state still blocks a resend while the receipt is unreadable
 BRIDGE_TX_UNREADABLE_TIMEOUT_SECONDS = 6 * 3600
 PROVIDER_REQUEST_PREFIX = "r-"
-# Nonces are compared this many blocks back, so a node that lags behind the one
-# that answered cannot make a mined transaction look replaced.
+# Nonces are read this many blocks back: a lagging node must not make a mined tx look replaced.
 NONCE_SETTLED_BLOCKS = 5
 MESSAGE_QUOTE_ZERO = "Zero-amount quote requested."
 MESSAGE_EXECUTION_SKIPPED = "Execution skipped."
@@ -96,6 +94,7 @@ class SignedTx(LocalResource):
 
     label: str
     tx_hash: str
+    nonce: int
     raw_transaction: str = field(repr=False)
 
 
@@ -111,7 +110,6 @@ class ExecutionData(LocalResource):  # pylint: disable=too-many-instance-attribu
     provider_data: t.Optional[t.Dict]  # Provider-specific data
     # In signing order; a repriced transaction has one entry per version.
     signed_txs: t.List[SignedTx] = field(default_factory=list)
-    # How many transactions the request needs.
     tx_count: t.Optional[int] = None
 
     @classmethod
@@ -166,13 +164,6 @@ class ProviderRequest(LocalResource):
     quote_data: t.Optional[QuoteData]
     execution_data: t.Optional[ExecutionData]
     fallback_provider_ids: t.Optional[t.List[str]] = None
-
-
-def _nonce_of(signed_tx: SignedTx) -> int:
-    raw = HexBytes(signed_tx.raw_transaction)
-    is_typed = raw[0] < 0x80  # typed transactions start with (chain id, nonce)
-    fields = rlp.decode(bytes(raw[1:] if is_typed else raw))
-    return int.from_bytes(fields[1 if is_typed else 0], "big")
 
 
 class Provider(ABC):
@@ -528,11 +519,7 @@ class Provider(ABC):
         provider_request: ProviderRequest,
         on_signed: t.Optional[t.Callable[[], None]] = None,
     ) -> None:
-        """Execute the request, or go on with one whose transactions are partly stored.
-
-        ``on_signed`` is called with every signed transaction already in the
-        request and before it is sent; an error it raises prevents the send.
-        """
+        """Execute or resume the request; ``on_signed`` runs before each send, and its error prevents it."""
         self.logger.info(f"[PROVIDER] Executing request {provider_request.id}.")
 
         self._validate(provider_request)
@@ -586,7 +573,9 @@ class Provider(ABC):
         try:
             self._send_txs(provider_request, execution_data, txs, on_signed)
         except Exception as e:  # pylint: disable=broad-except
-            self.logger.error(f"[PROVIDER] Error executing request: {e}")
+            self.logger.exception(
+                f"[PROVIDER] Error executing request {provider_request.id}: {e}"
+            )
             # Once something was sent, the request did not fail for lack of funds.
             unfunded = (
                 isinstance(e, InsufficientFundsException)
@@ -665,12 +654,19 @@ class Provider(ABC):
         from_ = provider_request.params["from"]
         ledger_api = self._from_ledger_api(provider_request)
         earlier = list(execution_data.signed_txs), execution_data.from_tx_hash
+        built: t.Dict = {}
+
+        def _build() -> t.Dict:
+            nonce = ledger_api.api.eth.get_transaction_count(from_["address"])
+            built.update(tx, nonce=nonce)
+            return dict(built)
 
         def _store(signed: t.Dict) -> None:
             execution_data.signed_txs.append(
                 SignedTx(
                     label=tx_label,
                     tx_hash=signed["hash"],
+                    nonce=built["nonce"],
                     raw_transaction=Web3.to_hex(HexBytes(signed["raw_transaction"])),
                 )
             )
@@ -680,10 +676,7 @@ class Provider(ABC):
 
         settler = self._settler(
             provider_request,
-            tx_builder=lambda: {
-                **tx,
-                "nonce": ledger_api.api.eth.get_transaction_count(from_["address"]),
-            },
+            tx_builder=_build,
             on_signed=_store,
         )
         try:
@@ -812,16 +805,21 @@ class Provider(ABC):
     def _stored_state(
         self, eth: t.Any, sender: str, execution_data: ExecutionData
     ) -> FailureState:
+        by_label = execution_data.versions_by_label()
+        if len(by_label) != execution_data.tx_count and all(
+            label.startswith("approve") for label in by_label
+        ):
+            # Nothing was paid, and the quote may have expired since.
+            return FailureState.FINAL
         # Read before the receipts: a transaction mined in between is then found.
         next_nonce = eth.get_transaction_count(
             sender, max(0, eth.block_number - NONCE_SETTLED_BLOCKS)
         )
-        by_label = execution_data.versions_by_label()
         last_hash = execution_data.from_tx_hash
         for versions in by_label.values():
             mined = self._mined(eth, versions)
             if mined is None:
-                replaced = all(_nonce_of(v) < next_nonce for v in versions)
+                replaced = all(v.nonce < next_nonce for v in versions)
                 return FailureState.FINAL if replaced else FailureState.RESUMABLE
             last_hash, succeeded = mined
             if not succeeded:

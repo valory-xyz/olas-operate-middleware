@@ -24,7 +24,7 @@ A good mental model is:
 There are two durable ways users interact with the system:
 
 - a local command-line interface for direct operation, setup, and recovery tasks,
-- a daemon-backed HTTP interface for account, service, wallet, recovery, and bridge actions.
+- a daemon-backed HTTP interface for account, service, wallet, recovery, and funding-run actions.
 
 These are two access surfaces over the same underlying control-plane model.
 The important point is that both surfaces act on the same persisted local state and the same service/wallet/protocol relationships.
@@ -81,7 +81,7 @@ Its stable responsibilities are:
 ### Account and access domain
 The account domain protects entry to the local control plane.
 
-Its stable responsibility is to ensure that local service, wallet, recovery, and bridge actions occur inside an authenticated, password-protected model.
+Its stable responsibility is to ensure that local service, wallet, recovery, and funding-run actions occur inside an authenticated, password-protected model.
 
 ## Persistent local state
 

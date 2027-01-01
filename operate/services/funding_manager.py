@@ -76,7 +76,6 @@ from operate.services.protocol import EthSafeTxBuilder, StakingManager, StakingS
 from operate.services.service import NON_EXISTENT_TOKEN, Service
 from operate.utils import concurrent_execute
 from operate.utils.gnosis import (
-    Transfer,
     drain_eoa,
     estimate_transfer_tx_fee,
     get_asset_balance,
@@ -86,7 +85,8 @@ from operate.utils.gnosis import (
     transfer_erc20_from_eoa,
 )
 from operate.utils.locks import KeyedLocks
-from operate.utils.transactions import current_transfer_log
+from operate.utils.transactions import Transfer, current_transfer_log
+from operate.validators import check_destination
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
 
 # An ERC20 `transfer` typically uses ~3x the gas of a native transfer.
@@ -263,16 +263,11 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
     ) -> int:
         """The fee of a native transfer, or 0 if the sender is too gas-poor to estimate it."""
         try:
-            # update_with_gas_estimate inside estimate_transfer_tx_fee uses
-            # raise_on_try=False, so a failed eth_estimateGas leaves
-            # tx['gas']=0 → fee=0.
+            # A failed eth_estimateGas leaves gas at 0, so the fee is 0 too.
             return estimate_transfer_tx_fee(
                 chain=chain, sender_address=sender, to=to, ledger_api=ledger_api
             )
         except (Web3RPCError, ChainInteractionError) as e:
-            # The estimate itself can fail with "insufficient funds for
-            # gas * price + value" when the EOA cannot even pay for the
-            # eth_estimateGas dry-run.
             if "insufficient funds" not in str(e).lower():
                 raise
             return 0
@@ -318,7 +313,12 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 sender=agent_address,
                 to=withdrawal_address,
             )
-            if fee and native_balance > fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER:
+            if not fee and native_balance > DUST[chain]:
+                self.logger.warning(
+                    f"No transfer fee for {agent_address} on {chain.value}; its "
+                    f"{native_balance} native units are listed as due."
+                )
+            if native_balance > (fee * DEFAULT_GAS_ESTIMATE_MULTIPLIER or DUST[chain]):
                 balances.append((ZERO_ADDRESS, native_balance))
         return [
             Transfer(to=withdrawal_address, asset=token, amount=amount)
@@ -393,10 +393,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     )
                 for message in messages:
                     tx.add(message)
-            # settle() raises unless the outer tx succeeded. That covers every
-            # inner transfer only because safeTxGas == 0 (the EthSafeTxBuilder
-            # default): otherwise the Safe would swallow an inner failure
-            # (ExecutionFailure event, outer status 1).
+            # Covers every inner transfer only while safeTxGas == 0: otherwise the Safe swallows inner failures.
             tx.settle(transfers=transfers)
 
     def _is_agent_owned(
@@ -547,15 +544,41 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
             "withdrawable_amounts": withdrawable_amounts,
         }
 
+    def withdraw_from_master(
+        self, to: t.Any, amounts: t.Dict[str, t.Dict[str, str]]
+    ) -> None:
+        """Withdraw the amounts per chain and token from the Master Safes, then the Master EOA."""
+        to = check_destination(
+            to,
+            [safe for wallet in self.wallet_manager for safe in wallet.safes.values()],
+        )
+        log = current_transfer_log()
+        transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
+        for chain_str, tokens in amounts.items():
+            chain = Chain(chain_str)
+            payer = self.wallet_manager.load(chain.ledger_type).address
+            transfers_by_chain[chain] = [
+                Transfer(to=to, asset=asset, amount=int(amount))
+                for asset, amount in tokens.items()
+                if int(amount) > 0
+            ]
+            for transfer in transfers_by_chain[chain]:
+                log.expect(chain, transfer, payer=payer)
+
+        # A funding run can hold this lock for a whole source leg.
+        with self.master_eoa_lock:
+            for chain, transfers in transfers_by_chain.items():
+                if transfers:
+                    self.wallet_manager.load(
+                        chain.ledger_type
+                    ).transfer_batch_from_safe_then_eoa(
+                        chain=chain, transfers=transfers
+                    )
+
     def withdraw_from_service_safe(
         self, service: Service, amounts: t.Dict[str, t.Dict[str, str]]
     ) -> None:
-        """Withdraw user-specified amounts from the Agent Safes to the Master Safes.
-
-        ``amounts`` maps chain -> token address -> wei-string amount. Zero
-        entries are skipped. Either every transfer on every chain can be made,
-        or nothing is sent and ``ValueError`` is raised.
-        """
+        """Withdraw the amounts per chain and token to the Master Safes, or raise ``ValueError`` and send nothing."""
         to_withdraw: t.Dict[Chain, t.List[Transfer]] = {}
         for chain_str, token_amounts in amounts.items():
             chain = Chain(chain_str)
@@ -564,10 +587,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         service_config_id = service.service_config_id
         log = current_transfer_log()
 
-        # The per-(service, chain) locks prevent TOCTOU races from concurrent
-        # withdrawal requests on the same service safe without blocking
-        # unrelated funding operations or withdrawals on other services/chains.
-        # Every caller takes them in the same order.
+        # Locked per chain against concurrent withdrawals, in sorted order so two requests can't deadlock.
         with ExitStack() as locks:
             for chain in sorted(to_withdraw, key=lambda chain: chain.value):
                 locks.enter_context(
@@ -1421,13 +1441,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
     def fund_chain_amounts(
         self, amounts: ChainAmounts, require_all: bool = False
     ) -> None:
-        """Fund chain amounts.
-
-        When ``require_all`` is True, raises ``ValueError`` before anything is
-        sent on any chain if the Master Safe can't make one of the requested
-        transfers (e.g. due to insufficient balance), so callers receive an
-        explicit error rather than a silent no-op.
-        """
+        """Fund chain amounts; ``require_all`` raises ``ValueError`` before any send if one transfer can't be made."""
         transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)

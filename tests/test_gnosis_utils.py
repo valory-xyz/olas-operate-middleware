@@ -23,11 +23,11 @@ import typing as t
 from unittest.mock import MagicMock, patch
 
 import pytest
-from autonomy.chain.exceptions import ChainInteractionError
+from autonomy.chain.exceptions import ChainInteractionError, TxNotConfirmedError
 from web3.exceptions import ContractLogicError
 
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, TransactionReverted
 from operate.operate_types import Chain
 from operate.serialization import BigInt
 from operate.utils.gnosis import (
@@ -1480,6 +1480,24 @@ class TestDrainEoa:
         assert mock_txsettler_cls.return_value.transact.call_count == 3
         # Verify exception chaining preserves the original gas error
         assert exc_info.value.__cause__ is gas_error
+
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_eoa_is_not_repeated_after_a_send(self, error: t.Any) -> None:
+        """An error that looks like a gas spike doesn't send a second drain."""
+        ledger_api = MagicMock()
+        ledger_api.get_balance.return_value = 10_000
+        with (
+            patch("operate.utils.gnosis.TxSettler") as settler,
+            patch("operate.utils.gnosis.estimate_transfer_tx_fee", return_value=100),
+        ):
+            settler.return_value.transact.return_value = settler.return_value
+            settler.return_value.settle.side_effect = error(
+                "-32000 insufficient MaxFeePerGas for sender balance", tx_hash="0x1"
+            )
+            with pytest.raises(error):
+                drain_eoa(ledger_api, MagicMock(), "0xWithdrawal", 100)
+
+        settler.return_value.transact.assert_called_once()
 
     def test_drain_eoa_retries_on_rpc_rejection_succeeds(self) -> None:
         """Retry loop succeeds on second attempt after first raises -32000."""

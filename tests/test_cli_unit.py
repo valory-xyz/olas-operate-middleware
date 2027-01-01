@@ -70,7 +70,7 @@ from operate.services.deployment_runner import (
     DeploymentManager,
     kill_process,
 )
-from operate.services.funding_manager import FundingInProgressError
+from operate.services.funding_manager import FundingInProgressError, FundingManager
 from operate.services.service import Deployment
 from operate.wallet.master import (
     CreateSafeStatus,
@@ -1319,6 +1319,9 @@ class TestWalletWithdrawRoute:
         ua = MagicMock()
         ua.is_valid.return_value = True
         m.user_account = ua
+        m.funding_manager.withdraw_from_master = FundingManager(
+            MagicMock(), m.wallet_manager, MagicMock()
+        ).withdraw_from_master
         return m
 
     def test_not_logged_in(self) -> None:
@@ -4215,7 +4218,7 @@ class TestWithdrawSafeEndpoint:
         assert resp.json() == {"outcome": "sent", "error": None, "transfers": []}
 
     def test_value_error_returns_400(self) -> None:
-        """When partial_withdraw raises ValueError, returns 400."""
+        """When withdraw_from_service_safe raises ValueError, returns 400."""
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
         svc_mgr = m.service_manager.return_value

@@ -48,7 +48,7 @@ from operate.constants import (
     WALLETS_DIR,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InvalidDestinationError
+from operate.exceptions import DrainIncompleteError, InvalidDestinationError
 from operate.keys import KeysManager
 from operate.ledger import get_default_ledger_api, get_default_rpc
 from operate.ledger.profiles import (
@@ -196,8 +196,12 @@ def _fetch_logs_in_chunks(
     start_block: int,
     end_block: int,
     topics: t.List[t.Optional[str]],
+    strict: bool = False,
 ) -> t.Set[t.Tuple[str, int]]:
-    """Fetch ``(to, token_id)`` pairs of Transfer logs, adjusting chunk sizes on failure."""
+    """Fetch ``(to, token_id)`` pairs of Transfer logs, adjusting chunk sizes on failure.
+
+    With *strict*, a chunk that fails at the minimum size raises instead of being skipped.
+    """
     transfers: t.Set[t.Tuple[str, int]] = set()
     current_start = start_block
     chunk_size = 100_000
@@ -225,6 +229,8 @@ def _fetch_logs_in_chunks(
 
         except Exception as e:  # pylint: disable=broad-except
             if chunk_size <= 1:
+                if strict:
+                    raise
                 logger.warning(
                     f"Log chunk [{current_start},{chunk_end}] failed at minimum size: {e}"
                 )
@@ -241,6 +247,8 @@ def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional
         if not ledger_api.api.eth.get_code(safe):
             return False
         owners = get_owners(ledger_api=ledger_api, safe=safe)
+    except (BadFunctionCallOutput, ContractLogicError):
+        return False  # a contract, but not a Safe
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(f"Could not read the owners of mint recipient {safe}: {exc}")
         return None
@@ -252,6 +260,7 @@ def _enumerate_services_minted_to_owned_safes(
     chain: Chain,
     service_registry_address: str,
     eoa_address: str,
+    strict: bool = False,
 ) -> t.List[int]:
     """
     Enumerate IDs of services minted to a Safe owned by *eoa_address*.
@@ -259,6 +268,7 @@ def _enumerate_services_minted_to_owned_safes(
     Pearl mints the service NFT to the Master Safe and moves it to the staking
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
+    With *strict*, mints or owners that can't be read raise.
     """
     try:
         w3 = ledger_api.api
@@ -268,8 +278,11 @@ def _enumerate_services_minted_to_owned_safes(
             SERVICE_REGISTRY_START_BLOCKS[chain],
             w3.eth.block_number,
             [TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
+            strict=strict,
         )
     except Exception as exc:  # pylint: disable=broad-except
+        if strict:
+            raise
         logger.warning(f"Service enumeration failed on {chain.value}: {exc}")
         return []
 
@@ -279,6 +292,8 @@ def _enumerate_services_minted_to_owned_safes(
         if recipient not in owned_by_eoa:
             owned = _is_safe_owner(ledger_api, recipient, eoa_address)
             if owned is None:
+                if strict:
+                    raise RuntimeError(f"The owners of {recipient} can't be read.")
                 continue  # not cached, so the recipient's next mint retries
             owned_by_eoa[recipient] = owned
         if owned_by_eoa[recipient]:
@@ -367,9 +382,8 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
 
     Only safes where *eoa_address* is a confirmed owner are returned.
 
-    A service whose MasterSafe can't be read is skipped, or raises with *strict*.
-    An owner that isn't a Safe (the calls revert or return nothing) is always
-    skipped: a retry would not change it.
+    With *strict*, anything that can't be read raises instead of being skipped;
+    an owner that isn't a Safe is always skipped.
     """
     safe_services: t.Dict[str, t.List[int]] = {}
 
@@ -394,6 +408,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             chain=chain,
             service_registry_address=service_registry_address,
             eoa_address=eoa_address,
+            strict=strict,
         )
 
     # ── 2. MasterSafe resolution per service ID ─────────────────────────────
@@ -871,15 +886,13 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
         Returns
         -------
         FundRecoveryExecuteResponse
-            HTTP 200 always; ``partial_failure=True`` signals that not all steps
+            ``partial_failure=True`` signals that not all steps
             succeeded so the frontend can offer a retry CTA.
 
         Raises
         ------
         InvalidDestinationError
-            Before anything is sent, if the destination is not a usable address
-            or is one of the user's Pearl Safes on any chain. Nothing is sent on
-            a chain whose Pearl Safes can't be read.
+            If the destination is unusable or one of the user's Pearl Safes; nothing is sent.
         """
         check_destination(destination_address, pearl_safes=())
         eoa_address = _mnemonic_to_address(mnemonic)
@@ -1125,7 +1138,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                     exc,
                                 )
                                 errors.append(
-                                    f"chain={chain_id} safe={safe_addr} drain_safe: {type(exc).__name__}"
+                                    f"chain={chain_id} safe={safe_addr} drain_safe: {type(exc).__name__}: {exc}"
                                 )
                             finally:
                                 # Always remove the injected safe before moving on
@@ -1136,11 +1149,15 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
 
                         # ── Step 6: Drain Master EOA ──────────────────────────────────
                         try:
-                            moved = wallet.drain(
-                                withdrawal_address=destination_checksum,
-                                chain=chain,
-                                from_safe=False,
-                            )
+                            try:
+                                moved = wallet.drain(
+                                    withdrawal_address=destination_checksum,
+                                    chain=chain,
+                                    from_safe=False,
+                                )
+                            except DrainIncompleteError as exc:
+                                moved = exc.moved
+                                errors.append(f"chain={chain_id} drain_eoa: {exc}")
                             for token, amount in moved.items():
                                 prev = chain_funds_moved.get(eoa_address, {}).get(
                                     token, BigInt(0)

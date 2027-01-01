@@ -29,9 +29,7 @@ It is a persisted state machine advanced by one background loop. Every
 transition is stored before its side effect, and a step with a recorded
 UserOp hash, tx hash or Relay requestId is reconciled, never blindly resent.
 
-Every price after the deposit arrived is held against the amount shown then. A
-rise that its buffer cannot pay stops the run before anything is sent (a "price
-stop"), until the user accepts the new amount.
+Price limit and retry: see docs/wallet-and-funding.md.
 """
 
 import asyncio
@@ -789,13 +787,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             return run
 
     def retry(self, run_id: str, accepted_amount: t.Optional[str] = None) -> FundingRun:
-        """Resume a FAILED run at its failed step.
-
-        A step whose on-chain effect has landed meanwhile (e.g. Relay later
-        reports success) is reconciled instead of resent, and a transaction
-        that may still land is sent again unchanged. After a price stop nothing
-        is sent without `accepted_amount`, in the units of its `new_amount`.
-        """
+        """Resume a FAILED run at its failed step; a price stop needs ``accepted_amount``."""
         accepted = self._parse_accepted_amount(accepted_amount)
         with self._locked():
             run = self.load(run_id)
@@ -861,10 +853,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _plan_retry(
         self, run: FundingRun
     ) -> t.Optional[t.Tuple[t.List[ProviderRequest], t.List[ProviderRequest]]]:
-        """The failed requests to go on with, and the ones that need a new quote.
-
-        None if one of them may still deliver, so nothing may be sent.
-        """
+        """The failed requests to resume and to re-quote, or None if one may still deliver."""
         resumed: t.List[ProviderRequest] = []
         outdated: t.List[ProviderRequest] = []
         for step in run.steps:
@@ -1054,7 +1043,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         try:
             run.start_prices[request.id] = BigInt(self._price(request))
         except Exception as e:  # pylint: disable=broad-except
-            self.logger.warning(f"[FUNDING RUN] No price for {request.id}: {e}")
+            # A start price of zero makes the next quote ask the user.
+            run.start_prices[request.id] = BigInt(0)
+            self.logger.error(
+                f"[FUNDING RUN] {run.id} has no start price for {request.id}, so "
+                f"its next price needs the user's yes: {e}"
+            )
 
     def _shown(self, run: FundingRun) -> t.Optional[_Shown]:
         """The amount shown, if the deposit covers it."""
@@ -1166,7 +1160,14 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             ),
             default=0,
         )
-        if fits and _now() - last_done <= BALANCE_SYNC_SECONDS:
+        costs = {**run.extra_costs, **extra}
+        waits = fits and _now() - last_done <= BALANCE_SYNC_SECONDS
+        self.logger.info(
+            f"[FUNDING RUN] {run.id} {'waits' if waits else 'stops'} before "
+            f"{list(prices)}: {prices=}, {spendable=}, "
+            f"{costs=}, {limit=}"
+        )
+        if waits:
             return False
         self._stop_for_price(run, steps, requests)
         return False
@@ -1206,6 +1207,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         """Get the stopped part's new price; the run stays stopped."""
         steps, requests = self._stopped(run)
         fresh = self._requote(run, requests)
+        t.cast(t.Dict[str, str], run.error)["message"] = (
+            MESSAGE_QUOTE_FAILED if fresh is None else MESSAGE_PRICE_ABOVE_SHOWN
+        )
         if fresh is None:
             t.cast(t.Dict[str, str], run.price_stop)["quoted_at"] = str(_now())
             return False

@@ -33,6 +33,7 @@ from web3.exceptions import TransactionNotFound, Web3RPCError
 from operate.bridge.providers.provider import (
     ExecutionData,
     FailureState,
+    NONCE_SETTLED_BLOCKS,
     Provider,
     ProviderRequest,
     ProviderRequestStatus,
@@ -59,11 +60,18 @@ class FakeChain:
         self.mines: t.List[t.Optional[int]] = []
         self.send_errors: t.List[t.Optional[Exception]] = []
         self.read_error: t.Optional[Exception] = None
+        self.last_nonce_block = 0
+        self.after_read: t.Optional[t.Callable[[], None]] = None
 
     def mine(self, tx_hash: str, status: int = 1) -> None:
         """Mine a transaction."""
         self.receipts[tx_hash] = status
         self.nonce += 1
+
+    def _was_read(self) -> None:
+        after_read, self.after_read = self.after_read, None
+        if after_read is not None:
+            after_read()
 
     # eth API
 
@@ -82,6 +90,7 @@ class FakeChain:
         if self.read_error is not None:
             raise self.read_error
         if tx_hash not in self.receipts:
+            self._was_read()
             raise TransactionNotFound(tx_hash)
         return AttributeDict({"status": self.receipts[tx_hash], "blockNumber": 1})
 
@@ -89,9 +98,12 @@ class FakeChain:
         """Only mined transactions are known."""
         return self.get_transaction_receipt(tx_hash)
 
-    def get_transaction_count(self, *_: t.Any) -> int:
-        """Next nonce."""
-        return self.nonce
+    def get_transaction_count(self, _: str, block: t.Optional[int] = None) -> int:
+        """Next nonce at a block, or now."""
+        is_earlier = block is not None and block < self.last_nonce_block
+        nonce = self.nonce - is_earlier
+        self._was_read()
+        return nonce
 
     def get_balance(self, *_: t.Any) -> int:
         """Nothing."""
@@ -297,11 +309,8 @@ def test_refusal_after_a_sent_transaction_is_not_insufficient_funds(
     assert [tx.label for tx in _execution(request).signed_txs] == [APPROVE]
     assert _execution(request).from_tx_hash == _execution(request).signed_txs[0].tx_hash
 
-    chain.sent.clear()
-    _resume(provider, request)
-    assert len(chain.sent) == 1
-    assert [tx.label for tx in _execution(request).signed_txs] == [APPROVE, DEPOSIT]
-    assert request.status == ProviderRequestStatus.EXECUTION_PENDING
+    # Nothing was paid, so the deposit gets a new quote.
+    assert provider.failure_state(request) == FailureState.FINAL
 
 
 @pytest.mark.parametrize("labels", [(DEPOSIT,), (APPROVE, DEPOSIT)])
@@ -323,19 +332,58 @@ def test_missing_transaction_is_sent_again_unchanged(
     )
 
 
-def test_missing_first_transaction_is_followed_by_the_second(chain: FakeChain) -> None:
-    """An approval that got lost is sent again, and the deposit after it."""
+def test_missing_approval_gets_a_new_quote(chain: FakeChain) -> None:
+    """An approval pays nothing, so the deposit isn't signed from an old quote."""
     provider = _provider(APPROVE, DEPOSIT)
     request = _request()
     chain.mines = [None]
     provider.execute(request)
+
     assert request.status == ProviderRequestStatus.EXECUTION_FAILED
-    approval = chain.sent[0]
+    assert provider.failure_state(request) == FailureState.FINAL
+
+
+def test_second_payment_follows_a_resent_first_one(chain: FakeChain) -> None:
+    """A payment that got lost is sent again, and the next one after it."""
+    provider = _provider("deposit-0", "deposit-1")
+    request = _request()
+    chain.mines = [None]
+    provider.execute(request)
+    first = chain.sent[0]
 
     _resume(provider, request)
 
-    assert chain.sent[:2] == [approval, approval]
+    assert chain.sent[:2] == [first, first]
     assert len(chain.sent) == 3
+
+
+@pytest.mark.parametrize(
+    ("used_at", "state"),
+    [
+        (100 - NONCE_SETTLED_BLOCKS + 1, FailureState.RESUMABLE),
+        (100 - NONCE_SETTLED_BLOCKS, FailureState.FINAL),
+    ],
+)
+def test_nonce_counts_only_once_it_is_settled(
+    chain: FakeChain, used_at: int, state: FailureState
+) -> None:
+    """A node may know a nonce before another one knows the receipt."""
+    provider = _provider()
+    request = _unconfirmed(chain, provider)
+    chain.nonce += 1
+    chain.last_nonce_block = used_at
+
+    assert provider.failure_state(request) == state
+
+
+def test_transaction_mined_during_the_lookup_is_found(chain: FakeChain) -> None:
+    """Otherwise its used nonce would pass for a replacement, and be paid again."""
+    provider = _provider()
+    request = _unconfirmed(chain, provider)
+    tx_hash = t.cast(str, _execution(request).from_tx_hash)
+    chain.after_read = lambda: chain.mine(tx_hash)
+
+    assert provider.failure_state(request) != FailureState.FINAL
 
 
 def test_transaction_mined_before_the_resend_is_not_sent(chain: FakeChain) -> None:

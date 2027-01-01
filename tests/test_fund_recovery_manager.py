@@ -29,7 +29,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import InvalidDestinationError
+from operate.exceptions import DrainIncompleteError, InvalidDestinationError
 from operate.operate_types import (
     Chain,
     FundRecoveryExecuteResponse,
@@ -2528,6 +2528,65 @@ def test_execute_sends_nothing_on_a_chain_whose_safes_cannot_be_read() -> None:
     assert result.success is False
     assert len(result.errors) == 1
     assert f"chain={Chain.GNOSIS.id}: the Pearl Safes can't be read" in result.errors[0]
+
+
+def test_execute_reports_what_moved_before_a_failed_signer_transaction() -> None:
+    """The amount counts, and the error names the transaction."""
+    wallet, run = _execute_with_safes({Chain.GNOSIS: {}}, _DEST_ADDR)
+    wallet.drain.side_effect = DrainIncompleteError("no receipt of 0x2", {"0xusdc": 7})
+
+    result = run()
+
+    (moved,) = result.total_funds_moved[str(Chain.GNOSIS.id)].values()
+    assert moved == {"0xusdc": 7}
+    assert result.partial_failure is True
+    assert result.errors == [f"chain={Chain.GNOSIS.id} drain_eoa: no receipt of 0x2"]
+
+
+def _discover_from_logs(
+    ledger_api: MagicMock, owners: t.Any
+) -> t.Dict[str, t.List[int]]:
+    """Strict discovery while the subgraph is down."""
+    with (
+        patch(f"{_MODULE}._fetch_services_from_subgraph", side_effect=OSError),
+        patch(f"{_MODULE}.StakingManager"),
+        patch(f"{_MODULE}.get_default_rpc"),
+        patch(f"{_MODULE}.get_owners", side_effect=owners),
+    ):
+        return _get_master_safes_from_contracts(
+            chain=Chain.GNOSIS,
+            ledger_api=ledger_api,
+            service_registry_address=_SERVICE_REGISTRY,
+            eoa_address=_TEST_EOA_ADDRESS,
+            subgraph_url="http://subgraph",
+            strict=True,
+        )
+
+
+@pytest.mark.parametrize("fails", ["block number", "logs", "owners"])
+def test_strict_discovery_raises_if_the_fallback_cannot_read(fails: str) -> None:
+    """Otherwise an unreadable chain would count as one without Pearl Safes."""
+    ledger_api = MagicMock()
+    eth = ledger_api.api.eth
+    eth.block_number = SERVICE_REGISTRY_START_BLOCKS[Chain.GNOSIS]
+    eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 1)]
+    if fails == "block number":
+        del eth.block_number
+    if fails == "logs":
+        eth.get_logs.side_effect = OSError("rpc down")
+
+    with pytest.raises((OSError, AttributeError, RuntimeError)):
+        _discover_from_logs(ledger_api, OSError("rpc down"))
+
+
+def test_strict_discovery_skips_recipients_that_are_no_safes() -> None:
+    """A contract without owners would otherwise block recovery for good."""
+    ledger_api = MagicMock()
+    eth = ledger_api.api.eth
+    eth.block_number = SERVICE_REGISTRY_START_BLOCKS[Chain.GNOSIS]
+    eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 1)]
+
+    assert _discover_from_logs(ledger_api, ContractLogicError("reverted")) == {}
 
 
 def test_execute_without_a_service_registry_finds_no_safes() -> None:

@@ -104,7 +104,7 @@ The API uses appropriate HTTP status codes:
 - `transfers` has one entry per chain and token that was due, listed before the first transaction is sent. It is empty if the request was refused before that. `token` is a checksummed address, the zero address for the native token
 - `tx_hash` is set if the token's full amount was sent in transactions that didn't revert, also if they aren't confirmed yet. If a token moved in two parts, it is the hash of the larger one. Otherwise it is `null`, as it is for a native rest that later fees left too small to pay for its own transfer
 - Fees paid from the account that is being emptied don't count as missing
-- The first transaction that reverts or can't be confirmed ends the action. Each one is waited for up to 10 minutes
+- The first transaction that reverts or can't be confirmed ends the action. Each one is waited for up to `ON_CHAIN_INTERACT_TIMEOUT`
 - With `not_sent` only, a signer without enough gas adds `"error_code": "INSUFFICIENT_SIGNER_GAS"`, `chain` and `prefill_amount_wei`, and a refused destination adds `"error_code": "INVALID_DESTINATION"`
 
 ```json
@@ -3115,7 +3115,7 @@ After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner 
 
 ### `DELETE /api/funding_run/{id}`
 
-Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request was mined but not delivered yet or cannot be looked up. Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
+Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request was mined but not delivered yet or cannot be looked up. A sent transaction that isn't found does not block it, since one that is always refused would block every later run. Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
 
 **Errors (run routes):** `400` a malformed `retry` body or `accepted_amount`; `404` unknown run id; `409` wrong state for the action.
 

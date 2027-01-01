@@ -1,3 +1,22 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
 """The one confirm step of every transaction, and the record of what a money action sent."""
 
 import typing as t
@@ -152,27 +171,19 @@ def current_transfer_log() -> TransferLog:
     return _current_log.get() or TransferLog()
 
 
-def _fee_of(receipt: t.Any) -> int:
+def fee_of(receipt: t.Any) -> int:
     """The fee of a mined transaction, with the L1 part that OP-stack chains add."""
-    try:
-        price = receipt.get("effectiveGasPrice") or receipt.get("gasPrice") or 0
-        l1_fee = receipt.get("l1Fee") or 0
-        if isinstance(l1_fee, str):
-            l1_fee = int(l1_fee, 16)
-        return int(receipt["gasUsed"]) * int(price) + int(l1_fee)
-    except (KeyError, TypeError, ValueError) as e:
-        logger.warning(f"Could not read the fee from a receipt: {e!r}")
-        return 0
+    price = receipt.get("effectiveGasPrice") or receipt.get("gasPrice") or 0
+    l1_fee = receipt.get("l1Fee") or 0
+    if isinstance(l1_fee, str):
+        l1_fee = int(l1_fee, 16)
+    return int(receipt["gasUsed"]) * int(price) + int(l1_fee)
 
 
 def confirm(
     settler: TxSettler, chain: Chain, transfers: t.Iterable[Transfer] = ()
 ) -> TxSettler:
-    """Wait for a sent transaction, and raise unless it is mined and succeeded.
-
-    Raises ``TxNotConfirmedError`` if it may still land and
-    ``TransactionReverted`` if it moved nothing.
-    """
+    """Wait for a sent transaction; raise ``TxNotConfirmedError`` if it may still land, ``TransactionReverted`` if it reverted."""
     tx_hash = t.cast(str, settler.tx_hash)
     log = current_transfer_log()
     log.add(chain, tx_hash, transfers)
@@ -184,12 +195,18 @@ def confirm(
         raise TxNotConfirmedError(str(e), tx_hash=tx_hash) from e
 
     receipt = settled.tx_receipt
+    if receipt is not None:
+        try:
+            log.pay_fee(chain, settler.crypto.address, fee_of(receipt))
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                f"Could not read the fee of {tx_hash} on {chain.value}, so the "
+                f"native amount due still includes it: {e!r}"
+            )
     if receipt is not None and receipt.get("status") == 0:
         log.drop(chain, tx_hash)
         raise TransactionReverted(
             f"Transaction {tx_hash} reverted on-chain.", tx_hash=tx_hash
         )
     log.confirm(chain, tx_hash)
-    if receipt is not None:
-        log.pay_fee(chain, settler.crypto.address, _fee_of(receipt))
     return settled

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from web3 import Web3
 
 from operate.constants import TRANSFER_EVENT_TOPIC, ZERO_ADDRESS
+from operate.exceptions import InsufficientFundsException
 from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, DUST, OLAS, USDC
 from operate.operate_http.transfer_result import MSG_OUTCOME_UNKNOWN
 from operate.operate_types import Chain, OnChainState
@@ -557,6 +558,21 @@ def test_native_rest_below_its_own_fee_is_left(pearl: Pearl) -> None:
     assert _rows(body) == {ZERO_ADDRESS: "0x1"}
 
 
+@pytest.mark.parametrize(
+    ("above", "outcome", "tx_hash"), [(0, "sent", "0x1"), (1, "unknown", None)]
+)
+def test_only_dust_is_written_off(
+    pearl: Pearl, above: int, outcome: str, tx_hash: t.Optional[str]
+) -> None:
+    """A refused signer part is missing money unless it is dust."""
+    pearl.chain.script = ["mined", "refused"]
+
+    _, body = _withdraw(pearl, native=5 * ETHER + FEE + DUST[Chain.GNOSIS] + above)
+
+    assert body["outcome"] == outcome
+    assert _rows(body) == {ZERO_ADDRESS: tx_hash}
+
+
 def test_other_requests_are_answered_during_a_withdrawal(pearl: Pearl) -> None:
     """The withdrawal waits off the event loop, holding the Master EOA lock."""
     waiting, answered = threading.Event(), threading.Event()
@@ -706,6 +722,33 @@ def test_balance_drops_between_the_check_and_the_send(
     assert chain.sent == ["0x1"]
 
 
+def test_agent_safe_withdrawal_locks_every_chain_in_one_order(
+    two_chains: Pearl,
+) -> None:
+    """Two withdrawals can neither overlap nor wait for each other."""
+    get_lock = two_chains.funding.get_withdrawal_lock
+    orders: t.List[t.List[Chain]] = []
+    held: t.List[bool] = []
+
+    def _get_lock(service_config_id: str, chain: Chain) -> t.Any:
+        orders[-1].append(chain)
+        return get_lock(service_config_id=service_config_id, chain=chain)
+
+    def _check() -> None:
+        held.extend(get_lock("sc-1", c).locked() for c in (Chain.GNOSIS, Chain.BASE))
+
+    with patch.object(two_chains.funding, "get_withdrawal_lock", _get_lock):
+        for chains in (("gnosis", "base"), ("base", "gnosis")):
+            orders.append([])
+            two_chains.chain.script = [_check]
+            amounts = {chain: {ZERO_ADDRESS: 1} for chain in chains}
+            assert two_chains.send("withdraw_safe", amounts=amounts)[0] == HTTPStatus.OK
+
+    assert orders[0] == orders[1]
+    assert set(orders[0]) == {Chain.GNOSIS, Chain.BASE}
+    assert held == [True] * 4
+
+
 def test_safe_owned_by_pearl_is_withdrawn_in_one_transaction(pearl: Pearl) -> None:
     """The Pearl Safe moves both tokens of an agent Safe it owns."""
     pearl.chain.owners = [MASTER_SAFE]
@@ -826,6 +869,39 @@ def test_stake_still_locked(pearl: Pearl) -> None:
     assert body["outcome"] == "not_sent"
     assert "can't be withdrawn yet" in body["error"]
     assert pearl.chain.sent == []
+
+
+def test_stake_locked_on_the_second_chain(two_chains: Pearl) -> None:
+    """Nothing is sent on the first chain either."""
+    with patch.object(
+        two_chains.services,
+        "_is_staking_locked",
+        side_effect=lambda chain, **_: chain == "base",
+    ):
+        status, body = two_chains.send("decommission")
+
+    assert status == HTTPStatus.CONFLICT
+    assert body["outcome"] == "not_sent"
+    assert two_chains.chain.sent == []
+
+
+def test_agent_signer_is_due_if_its_fee_cannot_be_read(pearl: Pearl) -> None:
+    """A failed estimate is no proof that the signer is empty."""
+    pearl.only_the_bond_is_due()
+    pearl.chain.balances[(AGENT_EOA, ZERO_ADDRESS)] = ETHER
+    with (
+        patch(
+            "operate.services.funding_manager.estimate_transfer_tx_fee", return_value=0
+        ),
+        patch(
+            "operate.services.funding_manager.drain_eoa",
+            side_effect=InsufficientFundsException("no estimate", chain="gnosis"),
+        ),
+    ):
+        _, body = pearl.send("decommission")
+
+    assert body["outcome"] == "unknown"
+    assert _rows(body) == {GNOSIS_OLAS: "0x1", ZERO_ADDRESS: None}
 
 
 def test_decommission_again_moves_what_is_left(pearl: Pearl) -> None:

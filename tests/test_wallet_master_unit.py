@@ -46,6 +46,8 @@ from operate.exceptions import (
     BackupOwnerCheckFailedError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
+    DrainIncompleteError,
+    TransactionReverted,
 )
 from operate.funding_run.manager import LOCK_TIMEOUT
 from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
@@ -610,23 +612,36 @@ class TestEthereumDrain:
         assert call_kwargs["from_safe"] is False
         assert list(moved.values()) == [100]
 
-    @pytest.mark.parametrize("from_safe", [True, False])
-    def test_drain_stops_at_an_unconfirmed_transaction(
-        self, tmp_path: Path, from_safe: bool
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_of_the_safe_reports_a_sent_transaction_that_failed(
+        self, tmp_path: Path, error: t.Any
     ) -> None:
-        """It may still land, so nothing else is sent and the caller hears of it."""
+        """The caller hears that the Safe may still hold its funds."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
-        lost = TxNotConfirmedError("no receipt", tx_hash="0x1")
         with (
             patch.object(wallet, "get_balance", return_value=100),
-            patch.object(wallet, "transfer", side_effect=lost) as mock_transfer,
-            patch.object(wallet, "transfer_batch", side_effect=lost) as mock_batch,
-            pytest.raises(TxNotConfirmedError),
+            patch.object(wallet, "transfer_batch", side_effect=error("x", tx_hash="1")),
+            pytest.raises(error),
         ):
-            wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=from_safe)
-        assert mock_transfer.call_count + mock_batch.call_count == 1
+            wallet.drain("0xWithdrawal", Chain.GNOSIS)
+
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_of_the_signer_stops_and_tells_what_moved(
+        self, tmp_path: Path, error: t.Any
+    ) -> None:
+        """Nothing follows a failed transaction, and the one before it counts."""
+        wallet = _make_wallet(tmp_path)
+        results = ["0x1", error("no receipt of 0x2", tx_hash="0x2")]
+        with (
+            patch.object(wallet, "get_balance", return_value=100),
+            patch.object(wallet, "transfer", side_effect=results) as transfer,
+            pytest.raises(DrainIncompleteError, match="0x2") as exc_info,
+        ):
+            wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
+
+        assert exc_info.value.moved == {transfer.call_args_list[0].kwargs["asset"]: 100}
 
 
 # ---------------------------------------------------------------------------
@@ -2276,6 +2291,32 @@ class TestTransferFromEoaDrainModeRetry:
         assert (
             mock_settler_cls.call_count == 3
         ), "Expected 3 TxSettler constructions (one per retry attempt)"
+
+    @pytest.mark.parametrize("error", [TxNotConfirmedError, TransactionReverted])
+    def test_drain_mode_is_not_repeated_after_a_send(
+        self, tmp_path: Path, error: t.Any
+    ) -> None:
+        """An error that looks like a gas spike doesn't send a second drain."""
+        wallet = _make_wallet(tmp_path)
+        wallet._crypto = MagicMock(address=EOA_ADDR)  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "get_balance", return_value=1_000_000),
+            patch.object(wallet, "ledger_api"),
+            patch(
+                "operate.wallet.master.estimate_transfer_tx_fee", return_value=100_000
+            ),
+            patch("operate.wallet.master.TxSettler") as settler,
+        ):
+            settler.return_value.transact.return_value = settler.return_value
+            settler.return_value.settle.side_effect = error(
+                "-32000 insufficient MaxFeePerGas for sender balance", tx_hash="0x1"
+            )
+            with pytest.raises(error):
+                wallet._transfer_from_eoa(  # pylint: disable=protected-access
+                    SAFE_ADDR, 1_000_000, Chain.GNOSIS
+                )
+
+        settler.return_value.transact.assert_called_once()
 
     def test_drain_mode_raises_insufficient_funds_after_all_retries_fail(
         self, tmp_path: Path

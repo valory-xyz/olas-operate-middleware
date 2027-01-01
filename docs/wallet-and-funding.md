@@ -235,7 +235,7 @@ Every bridge or swap transaction is signed, stored in the run file
 (`ExecutionData.signed_txs`) and only then sent. A retry looks up every stored
 version and sends the same bytes again if none was mined, so a part cannot be
 paid twice; it asks for a new quote only once the old transaction can no longer
-land. The stored raw transactions are never logged or returned by a route.
+land, or if only an approval was sent and the payment never signed. The stored raw transactions are never logged or returned by a route.
 
 ### Routing and persistence
 Routing goes through the bridge providers (`BridgeManager.quote_requests` and

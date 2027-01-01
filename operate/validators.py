@@ -84,12 +84,7 @@ def validated_safe_id(value: str) -> str:
 
 
 def check_destination(address: t.Any, pearl_safes: t.Iterable[str]) -> str:
-    """Return ``address`` checksummed if the user's funds can leave Pearl to it.
-
-    Raises ``InvalidDestinationError`` for anything but a ``0x`` address with a
-    valid checksum or none, for the zero address, and for one of ``pearl_safes``
-    in any letter case: a Pearl Safe may not exist on the chain sent to.
-    """
+    """Return ``address`` checksummed, or raise ``InvalidDestinationError`` (rules: docs/api.md#destination-check)."""
     if (
         not isinstance(address, str)
         or not address.startswith("0x")

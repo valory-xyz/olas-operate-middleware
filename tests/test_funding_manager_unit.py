@@ -1104,11 +1104,6 @@ class TestDrainSkipsInvalidToken:
         manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
 
 
-# ---------------------------------------------------------------------------
-# partial_withdraw_service_safe
-# ---------------------------------------------------------------------------
-
-
 class TestWithdrawFromServiceSafe:
     """Tests for FundingManager.withdraw_from_service_safe."""
 
