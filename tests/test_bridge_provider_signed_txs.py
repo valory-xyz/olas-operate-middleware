@@ -38,6 +38,7 @@ from operate.bridge.providers.provider import (
     ProviderRequest,
     ProviderRequestStatus,
     QuoteData,
+    SignedTx,
 )
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import InsufficientFundsException
@@ -355,6 +356,32 @@ def test_second_payment_follows_a_resent_first_one(chain: FakeChain) -> None:
 
     assert chain.sent[:2] == [first, first]
     assert len(chain.sent) == 3
+
+
+def test_second_payment_that_was_never_signed_is_still_owed(chain: FakeChain) -> None:
+    """A new quote would repeat the payment that was mined."""
+    provider = _provider("deposit-0", "deposit-1")
+    request = _request()
+    chain.send_errors = [None, Web3RPCError("insufficient funds for gas")]
+    provider.execute(request)
+
+    _resume(provider, request)
+
+    first, refused, second = chain.sent
+    assert first not in (refused, second)
+    assert request.status == ProviderRequestStatus.EXECUTION_PENDING
+
+
+def test_any_version_with_an_unused_nonce_may_still_land(chain: FakeChain) -> None:
+    """Versions of one transaction can carry different nonces."""
+    provider = _provider()
+    request = _unconfirmed(chain, provider)
+    (first,) = _execution(request).signed_txs
+    later = SignedTx(first.label, "0x" + "2" * 64, first.nonce + 1, "0x00")
+    _execution(request).signed_txs.append(later)
+    chain.nonce += 1
+
+    assert provider.failure_state(request) == FailureState.RESUMABLE
 
 
 @pytest.mark.parametrize(

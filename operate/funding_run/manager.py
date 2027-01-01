@@ -1126,6 +1126,22 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _paying_balance(self, chain: str, token: str) -> int:
         return int(self._wallet().get_balance(Chain(chain), token, from_safe=False))
 
+    def _extra_costs(
+        self,
+        run: FundingRun,
+        requests: t.List[ProviderRequest],
+        prices: t.Dict[str, int],
+    ) -> t.Dict[str, BigInt]:
+        """What each request costs more than when its amount was shown, in source units."""
+        extra = {}
+        for request in requests:
+            price = prices[request.id]
+            rise = price - int(run.start_prices.setdefault(request.id, BigInt(price)))
+            extra[request.id] = BigInt(
+                self._in_source_units(run, request, max(0, rise))
+            )
+        return extra
+
     def _may_send(
         self,
         run: FundingRun,
@@ -1134,15 +1150,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     ) -> bool:
         """Whether the requests fit the amount shown and the wallet; else stop or wait."""
         prices = {r.id: self._price(r) for r in requests}
-        extra = {}
-        for request in requests:
-            price = prices[request.id]
-            rise = price - int(run.start_prices.setdefault(request.id, BigInt(price)))
-            extra[request.id] = BigInt(
-                self._in_source_units(run, request, max(0, rise))
-            )
+        costs = {**run.extra_costs, **self._extra_costs(run, requests, prices)}
         limit = run.buffer_amount if run.shown_buffer is None else run.shown_buffer
-        fits = sum(map(int, {**run.extra_costs, **extra}.values())) <= int(limit or 0)
+        fits = sum(map(int, costs.values())) <= int(limit or 0)
 
         from_ = requests[0].params["from"]
         spendable = self._paying_balance(
@@ -1150,7 +1160,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         ) - self._gas_reserve(run, requests)
         covered = spendable >= sum(prices.values())
         if fits and covered:
-            run.extra_costs.update(extra)
+            run.extra_costs = costs
             return True
         last_done = max(
             (
@@ -1160,7 +1170,6 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             ),
             default=0,
         )
-        costs = {**run.extra_costs, **extra}
         waits = fits and _now() - last_done <= BALANCE_SYNC_SECONDS
         self.logger.info(
             f"[FUNDING RUN] {run.id} {'waits' if waits else 'stops'} before "

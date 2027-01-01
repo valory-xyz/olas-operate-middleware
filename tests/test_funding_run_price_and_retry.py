@@ -146,7 +146,7 @@ class TestPriceLimit:
         assert sum(run.extra_costs.values()) <= buffer
 
     @pytest.mark.parametrize(
-        ("olas", "pusd"), [(0.5, 0.6), (-10, 1.01)], ids=["both-rise", "one-falls"]
+        ("olas", "pusd"), [(0.5, 0.6), (-39, 1)], ids=["both-rise", "one-falls"]
     )
     def test_extra_costs_together_above_the_buffer_stop_the_next_swap(
         self, tmp_path: Path, olas: float, pusd: float
@@ -157,7 +157,7 @@ class TestPriceLimit:
         buffer = int(run.shown_buffer or 0)
         env.bridge.rises = {
             POLYGON_OLAS: int(olas) if olas < 0 else int(buffer * olas),
-            POLYGON_PUSD: int(buffer * pusd),
+            POLYGON_PUSD: buffer + 1 if pusd == 1 else int(buffer * pusd),
         }
 
         stop = _stop(env, run)

@@ -261,7 +261,9 @@ def pearl(tmp_path: Path) -> t.Iterator[Pearl]:
     operate = _make_mock_operate()
     operate.password = "pass"  # nosec B105
     operate.user_account = MagicMock()
-    operate.user_account.is_valid.side_effect = lambda password: password == "pass"
+    operate.user_account.is_valid.side_effect = (
+        lambda password: password == operate.password
+    )
     operate.wallet_manager = wallets
     operate.funding_manager = funding
     operate.service_manager.return_value = services
@@ -603,6 +605,7 @@ def test_other_requests_are_answered_during_a_withdrawal(pearl: Pearl) -> None:
     [
         ZERO_ADDRESS,
         USER[2:],
+        USER[2:].lower(),
         "0x" + USER[2:].swapcase(),
         "my wallet",
         "",
@@ -869,6 +872,22 @@ def test_stake_still_locked(pearl: Pearl) -> None:
     assert body["outcome"] == "not_sent"
     assert "can't be withdrawn yet" in body["error"]
     assert pearl.chain.sent == []
+
+
+def test_bond_includes_the_deposit_until_it_was_returned(pearl: Pearl) -> None:
+    """Terminating returns one half, unbonding the other."""
+    service = pearl.services.load(service_config_id="sc-1")
+    sftxb = pearl.services.get_eth_safe_tx_builder(ledger_config=MagicMock())
+
+    def _bond() -> int:
+        bond = pearl.services._bond_to_return(sftxb, service, "gnosis", MASTER_SAFE)
+        return sum(transfer.amount for transfer in bond)
+
+    assert _bond() == BOND
+    pearl.chain.state = OnChainState.TERMINATED_BONDED
+    assert _bond() == BOND // 2
+    pearl.chain.unbonded()
+    assert _bond() == 0
 
 
 def test_stake_locked_on_the_second_chain(two_chains: Pearl) -> None:
