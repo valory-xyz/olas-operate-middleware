@@ -152,42 +152,32 @@ def test_store_confirmed_replaces_the_file_without_raising(tmp_path: Path) -> No
     assert json.loads(path.read_text(encoding="utf-8")) == key.json
 
 
-def test_store_windows_permission_error_cleanup(tmp_path: Path) -> None:
-    """Test that on Windows PermissionError during replace, tmp file cleanup is attempted."""
-    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
+@pytest.mark.parametrize("refused", [True, False])
+def test_store_leaves_no_temporary_file(tmp_path: Path, refused: bool) -> None:
+    """A refused replace keeps the old content without raising; a failed write raises."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
     key.path = tmp_path / "key.json"
+    key.store()
+    before = key.path.read_bytes()
+    key.private_key = "0xnew"
 
-    ops_called = []
-
-    def mock_safe_file_op(op: object, *args: object, **kwargs: object) -> None:
-        """Mock safe_file_operation that tracks calls and raises PermissionError for os.replace."""
-        ops_called.append(op)
-        if op is os.replace:
-            raise PermissionError("Windows: file locked")
-        # Execute other operations normally
-        try:
-            op(*args, **kwargs)  # type: ignore[operator]
-        except (FileNotFoundError, OSError, PermissionError):
-            pass
-
-    with (
-        patch("operate.resource.platform.system", return_value="Windows"),
-        patch("operate.resource.safe_file_operation", side_effect=mock_safe_file_op),
-    ):
-        try:
+    if refused:
+        with patch("operate.utils.os.replace", side_effect=PermissionError("in use")):
             key.store()
-        except Exception:  # pylint: disable=broad-except  # nosec B110
-            pass  # Expected: self.load() may fail since file wasn't atomically replaced
+    else:
 
-    # os.replace should have been attempted
-    assert os.replace in ops_called, "os.replace should have been called"
+        def _refuse(path: Path, *_: object, **__: object) -> None:
+            path.touch()
+            raise PermissionError("denied")
 
-    # After PermissionError, cleanup (unlink) should be called
-    replace_idx = ops_called.index(os.replace)
-    post_replace_ops = ops_called[replace_idx + 1 :]
-    assert any(
-        "unlink" in getattr(op, "__name__", "") for op in post_replace_ops
-    ), "tmp file unlink should be called after PermissionError on Windows"
+        with (
+            patch.object(Path, "write_text", _refuse),
+            pytest.raises(PermissionError, match="denied"),
+        ):
+            key.store()
+
+    assert key.path.read_bytes() == before
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_annotations_fallback_when_inspect_get_annotations_fails() -> None:

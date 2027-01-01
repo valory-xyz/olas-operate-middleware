@@ -59,7 +59,6 @@ from operate.bridge.bridge_manager import BridgeManager
 from operate.constants import (
     AGENT_CHAT_TIMEOUT_SECONDS,
     AGENT_CHAT_URL,
-    DEPLOYMENT_JSON,
     FEED_PAGE_LIMIT_DEFAULT,
     FEED_PAGE_LIMIT_MAX,
     FUNDING_RUNS_DIR,
@@ -146,6 +145,7 @@ from operate.services.funding_manager import FundingInProgressError, FundingMana
 from operate.services.health_checker import HealthChecker
 from operate.services.prestart_check import run_prestart_check
 from operate.services.service import (
+    Deployment,
     Service,
     changes_package_source,
     resulting_package_source,
@@ -308,7 +308,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._services = self._path / SERVICES_DIR
         self._keys = self._path / KEYS_DIR
         self.setup()
-        StartupFilesCheck(self._path).run()
+        unreadable_agents = StartupFilesCheck(self._path).run()
         self._backup_operate_if_new_version()
 
         # Taken out of the environment so no agent or other child process inherits it.
@@ -344,7 +344,9 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
         self._migration_manager = MigrationManager(self._path, logger)
         self._migration_manager.migrate_user_account()
-        self._migration_manager.migrate_services(self.service_manager())
+        self._migration_manager.migrate_services(
+            self.service_manager(), unreadable_agents
+        )
         self._migration_manager.migrate_wallets(self.wallet_manager)
         self._migration_manager.migrate_qs_configs()
         self._migration_manager.migrate_pearl_store()
@@ -371,21 +373,21 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_keys(self._keys_manager)
 
     def _backup_operate_if_new_version(self) -> None:
-        """Backup .operate directory if this is a new version."""
+        """Copy the files that matter most if this is a new version."""
         current_version = Version(__version__)
-        backup_required = False
         version_file = self._path / VERSION_FILE
-        found_version = self._stored_version(version_file)
+        try:
+            found_version = self._stored_version(version_file)
+        except OSError:
+            # Without it, every start would look like an upgrade and make a copy
+            logger.error(f"Could not read {version_file}; no backup.", exc_info=True)
+            return
         if found_version is None:
-            backup_required = True
             found_version = Version("0.10.21")  # first version with version file
-        elif current_version.major > found_version.major or (
-            current_version.major == found_version.major
-            and current_version.minor > found_version.minor
+        elif (current_version.major, current_version.minor) <= (
+            found_version.major,
+            found_version.minor,
         ):
-            backup_required = True
-
-        if not backup_required:
             return
 
         backup_path = self._path.parent / f"{OPERATE}_v{found_version}_bak"
@@ -412,7 +414,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def _stored_version(version_file: Path) -> t.Optional[Version]:
-        """The version recorded by the last start, if it can be read."""
+        """The version recorded by the last start; None if it is missing or damaged."""
         try:
             text = version_file.read_text()
             if not text.strip():
@@ -420,9 +422,9 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             return Version(text)
         except FileNotFoundError:
             return None
-        except (OSError, ValueError):
+        except ValueError:
             logger.warning(
-                f"Cannot read {version_file}; treating it as missing.", exc_info=True
+                f"Damaged {version_file}; treating it as missing.", exc_info=True
             )
             return None
 
@@ -675,7 +677,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     except OSError as e:
         if not is_disk_full(e):
             raise
-        # The next start can still stop this one through the shutdown route or its port.
+        # The next start can still stop this one through its port.
         logger.warning("Could not write the kill file: the disk is full.")
     thread_pool_executor = ThreadPoolExecutor(max_workers=12)
     # Only the event loop touches this, so asyncio.Lock needs no thread guard.
@@ -753,7 +755,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         for service in service_manager.get_all_services()[0]:
             service_config_id = service.service_config_id
             # Reading the deployment would write one, which a full disk refuses
-            if not (service.path / DEPLOYMENT_JSON).exists():
+            if not Deployment.exists_at(service.path):
                 continue
             try:
                 deployment = service.deployment
@@ -1617,7 +1619,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             return JSONResponse(
                 content={
                     service.service_config_id: deployment_payload(service)
-                    for service in service_manager.get_all_services()[0]
+                    for service in service_manager.get_usable_services()
                 }
             )
 

@@ -1567,7 +1567,7 @@ class TestServiceRoutes:
         svc.service_config_id = "svc1"
         svc.deployment.json = {"status": "DEPLOYED"}
         svc.get_latest_healthcheck.return_value = {}
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        m.service_manager.return_value.get_usable_services.return_value = [svc]
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
@@ -1665,7 +1665,7 @@ class TestServiceRoutes:
             "rounds": ["round_1"],
             "age_seconds": 4.1,
         }
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        m.service_manager.return_value.get_usable_services.return_value = [svc]
         stack, app, _, _ = _open_app(m)
         with stack:
             cli.HealthChecker.return_value.get_liveness.return_value = {  # type: ignore[attr-defined]

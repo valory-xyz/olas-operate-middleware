@@ -23,7 +23,7 @@ PEARL_START_FAILURE {"code": "FILE_UNREADABLE", "file": "wallets/ethereum.json"}
 | `code` | `file` | When |
 |---|---|---|
 | `DISK_FULL` | — | a write the start needs fails because the disk is full |
-| `FILE_UNREADABLE` | relative to the operate home, with `/` | `user.json`, `wallets/ethereum.json` or `pearl_store.json` is damaged and no allowed backup works, a finished wallet's file is missing, or one of these or `settings.json` may not be read |
+| `FILE_UNREADABLE` | relative to the operate home, with `/` | `user.json`, `wallets/ethereum.json` or `pearl_store.json` is damaged and no allowed backup works, a finished wallet's file is missing, a good backup of one of these or of `settings.json` cannot be put in place, one of them may not be read, or a damaged `settings.json` cannot be removed |
 | `NEWER_VERSION` | — | `settings.json` or `pearl_store.json` was written by a newer version |
 
 Any other failure writes no such line. How files are checked and restored: `docs/architecture-overview.md#files-at-start`.
@@ -154,7 +154,7 @@ Get account setup status.
 |---|---|
 | `ready` | `user.json` is there |
 | `missing` | `user.json` is not there, but a file in `wallets/`, `keys/` or `services/` is |
-| `none` | there is no account data |
+| `none` | there is no account data; the system's own files, such as `.DS_Store`, do not count |
 
 `is_setup` is `true` only for `ready`.
 

@@ -21,15 +21,13 @@
 
 import inspect
 import json
-import os
-import platform
 import shutil
 import types
 import typing as t
 from pathlib import Path
 
 from operate.serialization import deserialize, serialize
-from operate.utils import safe_file_operation
+from operate.utils import replacing, safe_file_operation
 
 # pylint: disable=too-many-return-statements,no-member
 
@@ -134,27 +132,15 @@ class LocalResource:
         if path.exists() and not bak0.exists():
             safe_file_operation(shutil.copy2, path, bak0)
 
-        tmp_path = path.parent / f".{path.name}.tmp"
-
-        # Clean up any existing tmp file
-        if tmp_path.exists():
-            safe_file_operation(tmp_path.unlink)
-
-        tmp_path.write_text(
-            json.dumps(
-                self.json,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-        # Atomic replace to avoid corruption
+        is_written = False
         try:
-            safe_file_operation(os.replace, tmp_path, path)
+            with replacing(path) as tmp_path:
+                tmp_path.write_text(json.dumps(self.json, indent=2), encoding="utf-8")
+                is_written = True
         except (PermissionError, FileNotFoundError):
-            # On Windows, if the replace fails, clean up and skip
-            if platform.system() == "Windows":
-                safe_file_operation(tmp_path.unlink)
+            # Windows may refuse the replace; the old content then stays
+            if not is_written:
+                raise
 
         self.load(self.path)  # Validate before making backup
 

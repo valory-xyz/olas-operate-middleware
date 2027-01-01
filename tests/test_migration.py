@@ -645,6 +645,19 @@ class TestMigrateQsConfigs:
         # rpc should be unchanged
         assert "optimism" in updated["rpc"]
 
+    @pytest.mark.parametrize("content", ["", "[]", '{"rpc": null}'])
+    def test_migrate_qs_configs_skips_a_damaged_one(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        """Pearl does not use quickstart configs, so a damaged one stays as it is."""
+        config = tmp_path / "a-quickstart-config.json"
+        config.write_text(content, encoding="utf-8")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        manager.migrate_qs_configs()
+        assert config.read_text(encoding="utf-8") == content
+        message = manager.logger.warning.call_args.args[0]  # type: ignore[attr-defined]
+        assert "Skipped the quickstart config" in message
+
 
 class TestMigrateKeys:
     """Tests for MigrationManager.migrate_keys."""
@@ -820,6 +833,41 @@ class TestMigrateServiceBafybei:
         # The backup should NOT contain the deployment subdir (it was removed)
         backup_deployment = backups[0] / "deployment"
         assert not backup_deployment.exists()
+
+    @pytest.mark.parametrize("content", ["", '{"version": 99}'])
+    def test_migrate_service_bafybei_unusable_config_is_not_copied(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        """A folder that cannot be upgraded would be copied again at every start."""
+        service_dir = tmp_path / "bafybeitest"
+        service_dir.mkdir()
+        (service_dir / "config.json").write_text(content, encoding="utf-8")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        with pytest.raises((ValueError, RuntimeError)):
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        assert list(tmp_path.iterdir()) == [service_dir]
+
+    def test_migrate_service_bafybei_deletes_a_partial_copy(
+        self, tmp_path: Path
+    ) -> None:
+        """A full disk must not fill up further at each start."""
+        service_dir = tmp_path / "bafybeitest"
+        service_dir.mkdir()
+        (service_dir / "config.json").write_text(
+            json.dumps({"name": "a", "version": 0}), encoding="utf-8"
+        )
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _copytree(_: Path, target: Path) -> None:
+            target.mkdir()
+            raise OSError(errno.ENOSPC, "No space left")
+
+        with (
+            patch("operate.migration.shutil.copytree", side_effect=_copytree),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        assert list(tmp_path.iterdir()) == [service_dir]
 
 
 class TestMigrateServiceV9UnsupportedPackagePath:

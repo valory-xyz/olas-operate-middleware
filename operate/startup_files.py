@@ -44,25 +44,33 @@ from operate.constants import (
     WALLETS_DIR,
     WALLET_RECOVERY_DIR,
 )
-from operate.operate_types import LedgerType, PEARL_STORE_VERSION, is_newer_format
+from operate.operate_types import (
+    LedgerType,
+    PEARL_STORE_VERSION,
+    is_newer_file,
+    is_newer_format,
+)
 from operate.resource import backup_paths
 from operate.services.service import (
     Deployment,
-    LEGACY_SERVICE_PREFIX,
-    SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
+    SERVICE_DIR_PREFIXES,
     Service,
 )
 from operate.settings import SETTINGS_JSON_VERSION, Settings
-from operate.utils import is_disk_full, replacing
+from operate.utils import (
+    is_disk_full,
+    is_link_status,
+    replacing,
+    safe_file_operation,
+)
 
 logger = logging.getLogger(__name__)
 
 _Json = t.Dict[str, t.Any]
 
-WALLET_FILE = Path(WALLETS_DIR) / LedgerType.ETHEREUM.config_file
-INCOMPLETE_WALLET_PREFIX = "incomplete_"
-SERVICE_DIR_PREFIXES = (SERVICE_CONFIG_PREFIX, LEGACY_SERVICE_PREFIX)
+_WALLET_FILE = Path(WALLETS_DIR) / LedgerType.ETHEREUM.config_file
+_INCOMPLETE_WALLET_PREFIX = "incomplete_"
 # Left in any folder by the system's file browser.
 _SYSTEM_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 
@@ -81,7 +89,11 @@ class StartFailure(Exception):
     def __init__(
         self, code: StartFailureCode, file: t.Optional[t.Union[str, Path]] = None
     ) -> None:
-        """Initialize; ``file`` is relative to the operate home."""
+        """Initialize; ``file``, relative to the operate home, goes with ``FILE_UNREADABLE`` only."""
+        if (file is not None) != (code is StartFailureCode.FILE_UNREADABLE):
+            raise ValueError(f"{code.value} with file {file}.")
+        if file is not None and Path(file).is_absolute():
+            raise ValueError(f"{file} is not relative to the operate home.")
         super().__init__(code, file)
         self.code = code
         self.file = None if file is None else Path(file)
@@ -111,7 +123,7 @@ def start_failure_of(error: Exception) -> t.Optional[StartFailure]:
 
 
 def _has_files(folder: Path) -> bool:
-    """Whether ``folder`` holds a file at any depth; one that cannot be listed counts as holding some."""
+    """Whether ``folder`` holds a file at any depth, the system's own aside; one that cannot be listed counts as holding some."""
     errors: t.List[OSError] = []
     for _, _, names in os.walk(folder, onerror=errors.append):
         if not _SYSTEM_FILES.issuperset(names):
@@ -136,6 +148,7 @@ class _FileState(Enum):
     MISSING = "missing"
     DAMAGED = "damaged"
     FORBIDDEN = "forbidden"
+    NOT_RESTORED = "not restored"
     NEWER = "newer"
 
 
@@ -143,10 +156,12 @@ class _FileState(Enum):
 class _FileRule:
     """How one kind of file is judged and restored."""
 
-    # Whether the fields are there; raising counts as no.
+    # Whether the needed fields are there and usable; raising counts as no.
     is_complete: t.Callable[[_Json], bool]
     version: t.Optional[int] = None
     any_backup: bool = False
+    # A damaged file without a usable backup is deleted.
+    has_defaults: bool = False
 
 
 def _is_user_account(data: _Json) -> bool:
@@ -198,13 +213,15 @@ def _is_deployment(data: _Json) -> bool:
 _USER_ACCOUNT = _FileRule(_is_user_account)
 _WALLET = _FileRule(_is_wallet)
 _PEARL_STORE = _FileRule(_is_pearl_store, PEARL_STORE_VERSION, any_backup=True)
-_SETTINGS = _FileRule(_is_settings, SETTINGS_JSON_VERSION, any_backup=True)
+_SETTINGS = _FileRule(
+    _is_settings, SETTINGS_JSON_VERSION, any_backup=True, has_defaults=True
+)
 _SERVICE_CONFIG = _FileRule(_is_service_config, SERVICE_CONFIG_VERSION)
-_DEPLOYMENT = _FileRule(_is_deployment)
+_DEPLOYMENT = _FileRule(_is_deployment, has_defaults=True)
 
 
 def _state_of(path: Path, rule: _FileRule) -> _FileState:
-    """Judge the file at ``path``."""
+    """Judge the file at ``path``, and log why it is damaged, without its content."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -215,13 +232,21 @@ def _state_of(path: Path, rule: _FileRule) -> _FileState:
     try:
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
+            logger.error(f"{path} is damaged: not a JSON object.")
             return _FileState.DAMAGED
         if rule.version is not None and is_newer_format(data, rule.version):
             return _FileState.NEWER
-        complete = rule.is_complete(data)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return _FileState.DAMAGED
-    return _FileState.READABLE if complete else _FileState.DAMAGED
+        if rule.is_complete(data):
+            return _FileState.READABLE
+        logger.error(f"{path} is damaged: fields are missing or not usable.")
+    except json.JSONDecodeError as e:
+        logger.error(
+            f"{path} is damaged: not valid JSON at line {e.lineno} column {e.colno}."
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        # Only the type: the message can hold what the file says.
+        logger.error(f"{path} is damaged: {type(e).__name__}.")
+    return _FileState.DAMAGED
 
 
 def _backups_of(path: Path) -> t.List[Path]:
@@ -230,47 +255,50 @@ def _backups_of(path: Path) -> t.List[Path]:
 
 
 class StartupFilesCheck:
-    """Checks the stored files and restores damaged ones, before anything else reads them."""
+    """Checks the stored files and restores damaged or missing ones, before anything else reads them."""
 
     def __init__(self, home: Path) -> None:
         """Initialize; ``home`` is the operate home."""
         self._home = home
 
-    def run(self) -> None:
-        """Check every file; raises ``StartFailure`` when Pearl cannot start with what is there."""
+    def run(self) -> t.Set[str]:
+        """Check every file and return the folder names of the unreadable agents; raises ``StartFailure`` when Pearl cannot start with what is there."""
         # First, so nothing is restored beside files this version cannot read.
-        for name, rule in (
-            (SETTINGS_JSON, _SETTINGS),
-            (PEARL_STORE_JSON, _PEARL_STORE),
+        for name, version in (
+            (SETTINGS_JSON, SETTINGS_JSON_VERSION),
+            (PEARL_STORE_JSON, PEARL_STORE_VERSION),
         ):
-            if _state_of(self._home / name, rule) is _FileState.NEWER:
+            if is_newer_file(self._home / name, version):
                 raise self._newer_version(name)
 
         has_account = self._check_shared(USER_JSON, _USER_ACCOUNT)
-        has_wallet = self._check_shared(WALLET_FILE, _WALLET)
+        has_wallet = self._check_shared(_WALLET_FILE, _WALLET)
         if has_account and not has_wallet:
             self._check_missing_wallet()
         self._check_shared(PEARL_STORE_JSON, _PEARL_STORE)
-        self._check_shared(SETTINGS_JSON, _SETTINGS, has_defaults=True)
-        self._check_services()
+        self._check_shared(SETTINGS_JSON, _SETTINGS)
+        return self._check_services()
 
     def _newer_version(self, file: t.Union[str, Path]) -> StartFailure:
         """The failure for a file from a newer version; only the log names the file."""
         logger.error(f"{self._home / file} is from a newer version.")
         return StartFailure(StartFailureCode.NEWER_VERSION)
 
-    def _check_shared(
-        self, file: t.Union[str, Path], rule: _FileRule, has_defaults: bool = False
-    ) -> bool:
+    def _check_shared(self, file: t.Union[str, Path], rule: _FileRule) -> bool:
         """Check a file that every agent shares; returns whether it is there."""
-        state = self._restored_state(self._home / file, rule)
+        state = self._usable_state(self._home / file, rule)
         if state is _FileState.NEWER:
             raise self._newer_version(file)
-        if state is _FileState.DAMAGED and has_defaults:
-            state = self._use_defaults(self._home / file)
-        if state in (_FileState.DAMAGED, _FileState.FORBIDDEN):
+        if state not in (_FileState.READABLE, _FileState.MISSING):
             raise StartFailure(StartFailureCode.FILE_UNREADABLE, file)
         return state is _FileState.READABLE
+
+    def _usable_state(self, path: Path, rule: _FileRule) -> _FileState:
+        """The state of ``path``, after restoring it or making way for its defaults if it needs that."""
+        state = self._restored_state(path, rule)
+        if state is _FileState.DAMAGED and rule.has_defaults:
+            return self._use_defaults(path)
+        return state
 
     def _restored_state(self, path: Path, rule: _FileRule) -> _FileState:
         """The state of ``path``, after restoring it from a backup if it needs and has one."""
@@ -290,7 +318,7 @@ class StartupFilesCheck:
                 if is_disk_full(e):
                     raise
                 logger.error(f"Could not restore {path}.", exc_info=True)
-                return state
+                return _FileState.NOT_RESTORED
             logger.warning(f"Restored the {state.value} {path} from {backup.name}.")
             return backup_state
 
@@ -301,7 +329,7 @@ class StartupFilesCheck:
     def _use_defaults(self, path: Path) -> _FileState:
         """Remove a damaged file, so that its defaults are used."""
         try:
-            path.unlink()
+            safe_file_operation(path.unlink)
         except OSError:
             logger.error(f"Could not remove the damaged {path}.", exc_info=True)
             return _FileState.DAMAGED
@@ -310,12 +338,17 @@ class StartupFilesCheck:
 
     def _check_missing_wallet(self) -> None:
         """Move aside what an interrupted creation of the first wallet left; any other missing wallet stops the start."""
-        if (
-            _backups_of(self._home / WALLET_FILE)
-            or _has_files(self._home / KEYS_DIR)
-            or _has_files(self._home / SERVICES_DIR)
-        ):
-            raise StartFailure(StartFailureCode.FILE_UNREADABLE, WALLET_FILE)
+        signs = {
+            "a backup of it": bool(_backups_of(self._home / _WALLET_FILE)),
+            KEYS_DIR: _has_files(self._home / KEYS_DIR),
+            SERVICES_DIR: _has_files(self._home / SERVICES_DIR),
+        }
+        found = [name for name, is_there in signs.items() if is_there]
+        if found:
+            logger.error(
+                f"{self._home / _WALLET_FILE} is missing, but there is data of a finished wallet: {', '.join(found)}."
+            )
+            raise StartFailure(StartFailureCode.FILE_UNREADABLE, _WALLET_FILE)
 
         wallets = self._home / WALLETS_DIR
         if not wallets.exists():
@@ -323,50 +356,52 @@ class StartupFilesCheck:
         leftovers = [
             path
             for path in wallets.iterdir()
-            if not path.name.startswith(INCOMPLETE_WALLET_PREFIX)
+            if not path.name.startswith(_INCOMPLETE_WALLET_PREFIX)
         ]
         if not leftovers:
             return
         aside = Path(
             tempfile.mkdtemp(
-                prefix=f"{INCOMPLETE_WALLET_PREFIX}{int(time())}_", dir=wallets
+                prefix=f"{_INCOMPLETE_WALLET_PREFIX}{int(time())}_", dir=wallets
             )
         )
         for path in leftovers:
-            path.rename(aside / path.name)
+            safe_file_operation(path.rename, aside / path.name)
         logger.warning(f"Moved the files of an unfinished wallet to {aside}.")
 
-    def _check_services(self) -> None:
-        """Check each agent's files; one that cannot be read never stops the start."""
+    def _check_services(self) -> t.Set[str]:
+        """Check each agent's files and return the folder names of the unreadable ones, which never stop the start."""
+        unreadable = set()
         for path in (self._home / SERVICES_DIR).iterdir():
             if not path.is_dir() or not path.name.startswith(SERVICE_DIR_PREFIXES):
                 continue
             state = self._restored_state(path / CONFIG_JSON, _SERVICE_CONFIG)
             if state is not _FileState.READABLE:
                 logger.error(f"The agent in {path} cannot be used: {state.value}.")
+                unreadable.add(path.name)
                 continue
-            deployment = path / DEPLOYMENT_JSON
-            if self._restored_state(deployment, _DEPLOYMENT) is _FileState.DAMAGED:
-                self._use_defaults(deployment)
+            self._usable_state(path / DEPLOYMENT_JSON, _DEPLOYMENT)
+        return unreadable
 
 
 def _not_regular(folder: str, names: t.List[str]) -> t.Set[str]:
-    """The ``names`` in ``folder`` that are links, sockets, pipes or devices."""
+    """The ``names`` in ``folder`` that are links, sockets, pipes or devices, each logged as left out of the copy."""
     skipped = set()
     for name in names:
-        status = os.lstat(os.path.join(folder, name))
-        # Set on Windows only, where a junction is a directory with this attribute.
-        attributes = getattr(status, "st_file_attributes", 0)
-        if (
-            not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode))
-            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        path = os.path.join(folder, name)
+        status = os.lstat(path)
+        if is_link_status(status) or not (
+            stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)
         ):
+            logger.warning(
+                f"Left {path} out of the copy: it is not a plain file or folder."
+            )
             skipped.add(name)
     return skipped
 
 
 def make_upgrade_copy(home: Path, target: Path) -> None:
-    """Copy the files that hold the account, wallets, keys, settings and agent configs to ``target``, all or nothing."""
+    """Copy the files a user cannot do without to ``target``, all or nothing; only an agent's or quickstart's config that cannot be read is left out."""
     partial = target.with_name(f"{target.name}.tmp")
     try:
         shutil.rmtree(partial, ignore_errors=True)
@@ -378,24 +413,31 @@ def make_upgrade_copy(home: Path, target: Path) -> None:
             for name in (WALLETS_DIR, KEYS_DIR, WALLET_RECOVERY_DIR, FUNDING_RUNS_DIR)
         }
         files = {home / name for name in (USER_JSON, SETTINGS_JSON, PEARL_STORE_JSON)}
-        files.update(home.glob(QUICKSTART_CONFIG_GLOB))
-        files.update((home / SERVICES_DIR).glob(f"*/{CONFIG_JSON}"))
+        configs = {
+            *home.glob(QUICKSTART_CONFIG_GLOB),
+            *(home / SERVICES_DIR).glob(f"*/{CONFIG_JSON}"),
+        }
 
-        for path in sorted(folders | files):
+        for path in sorted(folders | files | configs):
             if not os.path.lexists(path):
                 continue
             if _not_regular(str(path.parent), [path.name]):
-                logger.warning(
-                    f"Left {path} out of the copy: it is not a plain file or folder."
-                )
                 continue
             copied = partial / path.relative_to(home)
             copied.parent.mkdir(parents=True, exist_ok=True)
             if path in folders:
                 shutil.copytree(path, copied, ignore=_not_regular)
-            else:
+                continue
+            try:
                 shutil.copy2(path, copied)
-        partial.rename(target)
+            except OSError as e:
+                if path not in configs or is_disk_full(e):
+                    raise
+                logger.error(f"Left {path} out of the copy.", exc_info=True)
+                copied.unlink(missing_ok=True)
+        safe_file_operation(partial.rename, target)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)
+        if os.path.lexists(partial):
+            logger.error(f"Could not delete {partial}, which may hold key files.")
         raise

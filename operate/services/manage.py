@@ -28,7 +28,6 @@ import threading
 import traceback
 import typing as t
 from collections import Counter
-from contextlib import suppress
 from http import HTTPStatus
 from pathlib import Path
 
@@ -45,7 +44,6 @@ from operate.constants import (
     AGENT_LOG_ENV_VAR,
     AGENT_PERSISTENT_STORAGE_DIR,
     AGENT_PERSISTENT_STORAGE_ENV_VAR,
-    DEPLOYMENT_JSON,
     IPFS_ADDRESS,
     MIN_AGENT_BOND,
     NO_STAKING_PROGRAM_ID,
@@ -231,12 +229,6 @@ def _ledger_rpc_env_vars(ledger_config: LedgerConfig) -> t.Dict[str, str]:
     return env
 
 
-def _check_deployment_readable(service_path: Path) -> None:
-    """Raise if the service has a deployment file that Pearl may not read."""
-    with suppress(FileNotFoundError):
-        (service_path / DEPLOYMENT_JSON).open("rb").close()
-
-
 class ServiceManager:
     """Service manager."""
 
@@ -303,7 +295,6 @@ class ServiceManager:
                     success = False
                     continue
 
-                _check_deployment_readable(path)
                 services.append(service)
             except Exception as e:  # pylint: disable=broad-except
                 self.logger.error(
@@ -313,12 +304,27 @@ class ServiceManager:
 
         return services, success
 
+    def get_usable_services(self) -> t.List[Service]:
+        """The services whose deployment file, if there is one, can be read too."""
+        usable = []
+        for service in self.get_all_services()[0]:
+            try:
+                # Without the file, reading the deployment would write one
+                if Deployment.exists_at(service.path):
+                    service.deployment  # pylint: disable=pointless-statement
+                usable.append(service)
+            except Exception:  # pylint: disable=broad-except
+                self.logger.exception(
+                    f"Cannot read the deployment of {service.service_config_id}."
+                )
+        return usable
+
     def get_services_validity(self) -> t.Dict[str, ServiceValidity]:
         """Whether each service can be read, or that it was written by a newer version."""
-        readable = {service.service_config_id for service in self.get_all_services()[0]}
+        usable = {service.service_config_id for service in self.get_usable_services()}
         validity: t.Dict[str, ServiceValidity] = {}
         for service_id in self.get_all_service_ids():
-            if service_id in readable:
+            if service_id in usable:
                 validity[service_id] = True
             elif Service.is_from_newer_version(self.path / service_id):
                 validity[service_id] = "newer_version"
@@ -338,8 +344,7 @@ class ServiceManager:
     @property
     def json(self) -> t.List[t.Dict]:
         """Returns the list of available services."""
-        services, _ = self.get_all_services()
-        return [service.json for service in services]
+        return [service.json for service in self.get_usable_services()]
 
     def exists(self, service_config_id: str) -> bool:
         """Check if service exists."""
@@ -2776,8 +2781,7 @@ class ServiceManager:
             self.logger.info("[Maintenance] Maintenance already in progress; skipping.")
             return result
         try:  # pylint: disable=too-many-nested-blocks
-            services, _ = self.get_all_services()
-            for service in services:
+            for service in self.get_usable_services():
                 if service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES:
                     # A locally running/transitioning deployment must not race
                     # with maintenance transfers.

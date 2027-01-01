@@ -45,14 +45,15 @@ from operate.operate_types import (
     Chain,
     LedgerType,
     PEARL_STORE_VERSION,
+    is_newer_format,
 )
 from operate.services.agent_assets import AgentRelease
 from operate.services.manage import ServiceManager
 from operate.services.service import (
     LEGACY_SERVICE_PREFIX,
     NON_EXISTENT_MULTISIG,
-    SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
+    SERVICE_DIR_PREFIXES,
     Service,
     download_verified,
 )
@@ -204,6 +205,19 @@ class MigrationManager:
                 f"{retired_host} with the default RPC."
             )
 
+    @staticmethod
+    def _copy_legacy_service(path: Path) -> None:
+        """Copy a legacy service folder, without its deployment, all or nothing."""
+        backup_path = path.parent / f"backup_{int(time())}_{path.name}"
+        try:
+            shutil.copytree(path, backup_path)
+        except BaseException:
+            shutil.rmtree(backup_path, ignore_errors=True)
+            raise
+        deployment_path = backup_path / "deployment"
+        if deployment_path.is_dir():
+            shutil.rmtree(deployment_path)
+
     def _migrate_service(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
         self,
         path: Path,
@@ -214,21 +228,11 @@ class MigrationManager:
             self.logger.warning(f"Service config path {path} is not a directory.")
             return False
 
-        if not path.name.startswith(SERVICE_CONFIG_PREFIX) and not path.name.startswith(
-            LEGACY_SERVICE_PREFIX
-        ):
+        if not path.name.startswith(SERVICE_DIR_PREFIXES):
             self.logger.warning(
                 f"Service config path {path} is not a valid service config."
             )
             return False
-
-        if path.name.startswith(LEGACY_SERVICE_PREFIX):
-            backup_name = f"backup_{int(time())}_{path.name}"
-            backup_path = path.parent / backup_name
-            shutil.copytree(path, backup_path)
-            deployment_path = backup_path / "deployment"
-            if deployment_path.is_dir():
-                shutil.rmtree(deployment_path)
 
         with open(
             path / Service._file,  # pylint: disable=protected-access
@@ -239,10 +243,13 @@ class MigrationManager:
         stored_data = copy.deepcopy(data)
 
         version = data.get("version", 0)
-        if version > SERVICE_CONFIG_VERSION:
+        if is_newer_format(data, SERVICE_CONFIG_VERSION):
             raise RuntimeError(
                 f"Service configuration in {path} has version {version}, which means it was created with a newer version of olas-operate-middleware. Only configuration versions <= {SERVICE_CONFIG_VERSION} are supported by this version of olas-operate-middleware."
             )
+
+        if path.name.startswith(LEGACY_SERVICE_PREFIX):
+            self._copy_legacy_service(path)
 
         # Older configs get this after their version steps, once chains are keyed by name
         if version == SERVICE_CONFIG_VERSION:
@@ -472,8 +479,12 @@ class MigrationManager:
 
         return True
 
-    def migrate_services(self, service_manager: ServiceManager) -> None:
-        """Migrate old service config formats to new ones, if applies."""
+    def migrate_services(
+        self,
+        service_manager: ServiceManager,
+        unreadable: t.AbstractSet[str] = frozenset(),
+    ) -> None:
+        """Migrate old service config formats to new ones, if applies; the folders named in ``unreadable`` stay as they are."""
         self.log_directories(service_manager.path)
         self.logger.info("Migrating service configs...")
 
@@ -489,6 +500,8 @@ class MigrationManager:
 
         paths = list(service_manager.path.iterdir())
         for path in paths:
+            if path.name in unreadable:
+                continue
             try:
                 migrated = self._migrate_service(path)
                 if migrated:
@@ -524,7 +537,7 @@ class MigrationManager:
         version = data["version"]
         if not isinstance(version, int):
             raise RuntimeError("Pearl store version must be an integer.")
-        if version > PEARL_STORE_VERSION:
+        if is_newer_format(data, PEARL_STORE_VERSION):
             raise RuntimeError(
                 f"Pearl store in {path} has version {version}, which means it was created with a newer version of olas-operate-middleware. Only store versions <= {PEARL_STORE_VERSION} are supported by this version of olas-operate-middleware."
             )

@@ -21,7 +21,6 @@
 
 import errno
 import json
-import logging
 import os
 import shutil
 import typing as t
@@ -33,7 +32,7 @@ import pytest
 
 from operate.cli import OperateApp, _daemon, create_app
 from operate.constants import OPERATE, VERSION_FILE
-from operate.migration import MigrationManager
+from operate.migration import DEFAULT_TRADER_ENV_VARS
 from operate.operate_types import DeploymentStatus, LedgerType
 from operate.services.service import SERVICE_CONFIG_VERSION, Service
 from operate.startup_files import (
@@ -43,13 +42,12 @@ from operate.startup_files import (
     make_upgrade_copy,
     start_failure_of,
 )
-from operate.utils import is_disk_full, replace_file_text
+from operate.utils import is_disk_full
 
 from tests.constants import TEST_LAUNCH_CONFIG, launch_client
 
 PASSWORD = "correct-password"  # nosec B105
 SERVICE_ID = "sc-1"
-LOGGER = logging.getLogger("test_startup_files")
 
 USER = {"password_hash": "some-hash"}  # nosec B105
 WALLET: t.Dict[str, t.Any] = {
@@ -211,6 +209,15 @@ class TestRestore:
 
         assert (home / file).read_bytes() == backup.read_bytes()
 
+    def test_agent_never_uses_an_older_backup(self, home: Path) -> None:
+        """The agent is unusable, and every file stays as it was."""
+        _write(home, SERVICE_FILE, "")
+        _write(home, f"{SERVICE_FILE}.0.bak", "{")
+        _write(home, f"{SERVICE_FILE}.1.bak", SERVICE)
+        before = _snapshot(home)
+        assert StartupFilesCheck(home).run() == {SERVICE_ID}
+        assert _snapshot(home) == before
+
     @pytest.mark.parametrize("file", ["user.json", WALLET_FILE])
     def test_account_files_never_use_an_older_backup(
         self, home: Path, file: str
@@ -268,12 +275,78 @@ class TestRestore:
         with patch.object(Path, "unlink", side_effect=PermissionError):
             assert _failure(home).file == Path("settings.json")
 
-    def test_failed_restore_counts_as_no_backup(self, home: Path) -> None:
-        """A backup that cannot be put in place does not work."""
-        _write(home, "user.json", "")
-        _write(home, "user.json.0.bak", USER)
-        with patch("operate.startup_files.shutil.copy2", side_effect=PermissionError):
-            assert _failure(home).file == Path("user.json")
+    @pytest.mark.parametrize("is_missing", [True, False])
+    @pytest.mark.parametrize(
+        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
+    )
+    def test_failed_restore_stops(
+        self, home: Path, file: str, is_missing: bool
+    ) -> None:
+        """Defaults or an empty store would take the place of a good backup."""
+        _write(home, f"{file}.0.bak", GOOD[file])
+        _write(home, file, "")
+        if is_missing:
+            (home / file).unlink()
+        before = _snapshot(home)
+        with patch("operate.utils.os.replace", side_effect=PermissionError):
+            assert _failure(home).file == Path(file)
+        assert _snapshot(home) == before
+
+    def test_failed_restore_of_an_agent(self, home: Path) -> None:
+        """The start goes on without the agent, and its files stay."""
+        for file in (SERVICE_FILE, DEPLOYMENT_FILE):
+            _write(home, file, "")
+            _write(home, f"{file}.0.bak", GOOD[file])
+            before = _snapshot(home)
+            with patch("operate.utils.os.replace", side_effect=PermissionError):
+                unreadable = StartupFilesCheck(home).run()
+            assert unreadable == ({SERVICE_ID} if file == SERVICE_FILE else set())
+            assert _snapshot(home) == before
+            _check(home)
+
+    @pytest.mark.parametrize(
+        ("file", "field"),
+        [
+            *(
+                (WALLET_FILE, name)
+                for name in ("address", "safe_chains", "ledger_type")
+            ),
+            (WALLET_FILE, "safes"),
+            *((SERVICE_FILE, name) for name in SERVICE if name != "version"),
+            ("user.json", "password_hash"),
+            ("settings.json", "eoa_topups"),
+            ("pearl_store.json", "data"),
+            *((DEPLOYMENT_FILE, name) for name in DEPLOYMENT),
+        ],
+    )
+    def test_each_field_is_needed(
+        self, home: Path, file: str, field: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A file without one of its fields is damaged, and the log says why."""
+        _write(home, file, {k: v for k, v in GOOD[file].items() if k != field})
+        backup = _write(home, f"{file}.0.bak", GOOD[file])
+        _check(home)
+        assert (home / file).read_bytes() == backup.read_bytes()
+        assert f"{home / file} is damaged: " in caplog.text
+        assert f"Restored the damaged {home / file} from {backup.name}" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            ('{"password_hash": "private"', "not valid JSON at line 1 column"),
+            ('["private"]', "not a JSON object"),
+            ('{"password_hash": ""}', "fields are missing or not usable"),
+            ("\x00private", "not valid JSON"),
+        ],
+    )
+    def test_reason_is_logged_without_content(
+        self, home: Path, content: str, reason: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Support sees what was wrong, never what the file says."""
+        _write(home, "user.json", content)
+        assert _failure(home).file == Path("user.json")
+        assert f"user.json is damaged: {reason}" in caplog.text
+        assert "private" not in caplog.text
 
     @pytest.mark.parametrize("file", ["user.json", SERVICE_FILE])
     def test_disk_full_while_restoring(self, home: Path, file: str) -> None:
@@ -437,13 +510,16 @@ class TestMissingWallet:
         assert not (unfinished / "wallets").exists()
 
     @pytest.mark.parametrize("file", ["keys/0x1", SERVICE_FILE, f"{WALLET_FILE}.0.bak"])
-    def test_lost_wallet_stops(self, unfinished: Path, file: str) -> None:
+    def test_lost_wallet_stops(
+        self, unfinished: Path, file: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Keys, agents or a backup say that the wallet was finished; nothing moves."""
         _write(unfinished, "wallets/ethereum.txt", "key")
         _write(unfinished, file, "")
         before = _snapshot(unfinished)
         assert _failure(unfinished).file == Path(WALLET_FILE)
         assert _snapshot(unfinished) == before
+        assert "ethereum.json is missing, but there is data of" in caplog.text
 
 
 class TestAgents:
@@ -504,6 +580,8 @@ class TestAgents:
         _write(home, DEPLOYMENT_FILE, content)
         _write(home, f"{DEPLOYMENT_FILE}.0.bak", "")
         _write(home, f"{DEPLOYMENT_FILE}.1.bak", DEPLOYMENT)
+        _check(home)
+        assert not (home / DEPLOYMENT_FILE).exists()
         assert self._validity(home) == ({SERVICE_ID: True}, [SERVICE_ID])
         deployment = Service.load(home / f"services/{SERVICE_ID}").deployment
         assert deployment.status != DeploymentStatus.DEPLOYED
@@ -529,7 +607,47 @@ class TestAgents:
         with patch(
             "operate.services.service.Deployment.load", side_effect=KeyError("status")
         ):
-            assert self._validity(home)[0] == {SERVICE_ID: True}
+            assert self._validity(home) == ({SERVICE_ID: False}, [])
+
+    def test_one_forbidden_deployment_hides_no_other(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other agents' deployments are still answered."""
+        _write(
+            home, "services/sc-2/config.json", {**SERVICE, "service_config_id": "sc-2"}
+        )
+        _write(home, "services/sc-2/package/keep", "")
+        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
+        with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
+            answer = client.get("/api/v2/services/deployment")
+        assert list(answer.json()) == ["sc-2"]
+
+    def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its keys are discarded too, so it needs new ones."""
+        _write(home, SERVICE_FILE, {**SERVICE, "agent_addresses": ["0xold"]})
+        app = OperateApp(home=home)
+        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
+        with (
+            patch.object(
+                type(app.wallet_manager), "is_mnemonic_valid", return_value=True
+            ),
+            patch.object(type(app.wallet_manager), "update_password_with_mnemonic"),
+        ):
+            app.update_password_with_mnemonic("a phrase", "new-password")
+        (address,) = json.loads((home / SERVICE_FILE).read_text())["agent_addresses"]
+        assert (home / "keys" / address).exists()
+
+    @pytest.mark.parametrize("folder", [SERVICE_ID, "bafybeiold"])
+    def test_unreadable_agent_is_not_upgraded(self, home: Path, folder: str) -> None:
+        """A trader's missing variables are not added to it, and it is not copied."""
+        config = {**SERVICE, "name": "trader"}
+        del config["agent_addresses"]
+        _write(home, f"services/{folder}/config.json", config)
+        before = _snapshot(home)
+        OperateApp(home=home)
+        assert _snapshot(home) == before
 
 
 class TestAccountStatus:
@@ -595,8 +713,8 @@ class TestUpgradeCopy:
     def _copies(self, home: Path) -> t.List[str]:
         return sorted(path.name for path in home.parent.iterdir() if path != home)
 
-    def test_contents(self, home: Path) -> None:
-        """Only the small files are copied, without links, sockets and pipes."""
+    def test_contents(self, home: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """Only the listed files are copied; links, sockets and pipes are left out and logged."""
         kept = [
             "x-quickstart-config.json",
             "keys/0x1",
@@ -622,6 +740,8 @@ class TestUpgradeCopy:
 
         make_upgrade_copy(home, home.parent / "copy")
 
+        for left_out in ("keys/link", "wallets/linked"):
+            assert f"Left {home / left_out} out of the copy" in caplog.text
         copied = _snapshot(home.parent / "copy")
         assert sorted(copied) == sorted(expected)
         assert all(copied[file] == (home / file).read_bytes() for file in expected)
@@ -642,6 +762,77 @@ class TestUpgradeCopy:
         home.chmod(0o700)
         make_upgrade_copy(home, home.parent / "copy")
         assert (home.parent / "copy").stat().st_mode & 0o777 == 0o700
+
+    @pytest.mark.parametrize("file", [SERVICE_FILE, "a-quickstart-config.json"])
+    def test_config_that_cannot_be_copied_is_left_out(
+        self, home: Path, file: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The wallets and keys are worth a copy without it."""
+        _write(home, file, "{}")
+        copy2 = shutil.copy2
+
+        def _copy2(src: t.Any, dst: t.Any, **kwargs: t.Any) -> t.Any:
+            if Path(src) == home / file:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return copy2(src, dst, **kwargs)
+
+        with patch("operate.startup_files.shutil.copy2", side_effect=_copy2):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert not (home.parent / "copy" / file).exists()
+        assert (home.parent / "copy" / WALLET_FILE).exists()
+        assert f"Left {home / file} out of the copy" in caplog.text
+
+    @pytest.mark.parametrize("file", ["user.json", WALLET_FILE])
+    def test_account_file_that_cannot_be_copied_fails_the_copy(
+        self, home: Path, file: str
+    ) -> None:
+        """A copy without it would look complete."""
+        with (
+            patch("operate.startup_files.shutil.copy2", side_effect=PermissionError),
+            pytest.raises((PermissionError, shutil.Error)),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == []
+
+    def test_stopped_copy_is_deleted(self, home: Path) -> None:
+        """Also when it was no file error that stopped it."""
+        with (
+            patch("operate.startup_files.shutil.copy2", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == []
+
+    def test_partial_copy_that_stays_is_logged(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """It can hold key files, and no later start removes it."""
+        with (
+            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
+            patch("operate.startup_files.shutil.rmtree"),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert f"Could not delete {home.parent / 'copy.tmp'}" in caplog.text
+
+    def test_short_windows_lock_does_not_lose_the_copy(self, home: Path) -> None:
+        """The rename is tried again."""
+        rename = Path.rename
+        tries = []
+
+        def _rename(self: Path, target: Path) -> Path:
+            tries.append(target)
+            if len(tries) == 1:
+                raise PermissionError("in use")
+            return rename(self, target)
+
+        with (
+            patch("operate.utils.platform.system", return_value="Windows"),
+            patch("operate.utils.time.sleep"),
+            patch.object(Path, "rename", _rename),
+        ):
+            make_upgrade_copy(home, home.parent / "copy")
+        assert self._copies(home) == ["copy"]
 
     def test_interrupted_copy_is_replaced(self, home: Path) -> None:
         """A killed process leaves its unfinished copy behind."""
@@ -704,6 +895,20 @@ class TestUpgradeCopy:
         assert "treating it as missing" in caplog.text
         assert (home / VERSION_FILE).read_text() == "1.0.0"
 
+    def test_forbidden_version_file(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """It is not replaced, and no start makes a copy."""
+        with monkeypatch.context() as context:
+            _forbid(context, home / VERSION_FILE)
+            self._upgrade(home)
+        assert self._copies(home) == []
+        assert "Could not read" in caplog.text
+        assert (home / VERSION_FILE).read_text() == "0.0.0"
+
 
 class TestUpgradeWrites:
     """Writes of upgraded files when the disk is full."""
@@ -716,6 +921,7 @@ class TestUpgradeWrites:
             (WALLET_FILE, {**WALLET, "safe_chains": [2]}),
             (SERVICE_FILE, {**SERVICE, "name": "trader"}),
             (SERVICE_FILE, {**SERVICE, "version": 8, "package_path": "optimus"}),
+            ("a-quickstart-config.json", {"principal_chain": "optimistic"}),
         ],
     )
     def test_disk_full_while_upgrading(self, home: Path, file: str, old: t.Any) -> None:
@@ -739,6 +945,8 @@ class TestUpgradeWrites:
         """Pearl starts, without a kill file; an agent never built has no status to reset."""
         if not has_deployment:
             (home / DEPLOYMENT_FILE).unlink()
+        trader = {"name": "trader", "env_variables": DEFAULT_TRADER_ENV_VARS}
+        _write(home, SERVICE_FILE, {**SERVICE, **trader})
         write_text = Path.write_text
 
         def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -762,53 +970,28 @@ class TestUpgradeWrites:
         """A status that must be reset is a write the start needs."""
         _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": 2})
         with (
-            patch("operate.resource.os.replace", side_effect=_full_disk),
+            patch("operate.utils.os.replace", side_effect=_full_disk),
             pytest.raises(OSError, match="No space left") as raised,
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
         assert is_disk_full(raised.value)
 
-    @pytest.mark.parametrize("content", ["", "[]", '{"rpc": null}'])
-    def test_damaged_quickstart_config_is_skipped(
-        self, home: Path, content: str, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Pearl does not use it."""
-        config = _write(home, "a-quickstart-config.json", content)
-        MigrationManager(home, LOGGER).migrate_qs_configs()
-        assert config.read_text() == content
-        assert "Skipped the quickstart config" in caplog.text
 
+class TestStartFailure:
+    """Only what the stderr contract allows can be built."""
 
-class TestHelpers:
-    """The file helpers in ``operate.utils``."""
-
-    def test_replace_keeps_permissions(self, tmp_path: Path) -> None:
-        """A replaced file keeps its mode, and no temporary file stays."""
-        path = _write(tmp_path, "file", "old")
-        path.chmod(0o640)
-        replace_file_text(path, "new")
-        assert path.read_text() == "new"
-        if os.name != "nt":
-            assert path.stat().st_mode & 0o777 == 0o640
-        assert list(tmp_path.iterdir()) == [path]
-
-    def test_is_disk_full(self) -> None:
-        """Also for a wrapped error and for the errors copytree collects."""
-        cause = OSError(errno.EDQUOT, "Quota exceeded")
-        wrapped = RuntimeError("failed")
-        wrapped.__cause__ = cause
-        assert is_disk_full(wrapped)
-        assert is_disk_full(
-            shutil.Error([("a", "b", str(OSError(errno.ENOSPC, "No space left")))])
-        )
-        assert is_disk_full(
-            shutil.Error([("a", "b", "[WinError 112] There is not enough space")])
-        )
-        while_handling = RuntimeError("failed")
-        while_handling.__context__ = cause
-        assert is_disk_full(while_handling)
-        assert not is_disk_full(shutil.Error([("a", "b", "[Errno 13] Denied")]))
-        assert not is_disk_full(PermissionError(errno.EACCES, "Denied"))
+    @pytest.mark.parametrize(
+        ("code", "file"),
+        [
+            (StartFailureCode.FILE_UNREADABLE, None),
+            (StartFailureCode.FILE_UNREADABLE, Path("user.json").absolute()),
+            (StartFailureCode.NEWER_VERSION, "settings.json"),
+        ],
+    )
+    def test_invalid(self, code: StartFailureCode, file: t.Any) -> None:
+        """A file goes with ``FILE_UNREADABLE``, relative to the home."""
+        with pytest.raises(ValueError, match="with file|not relative"):
+            StartFailure(code, file)
 
 
 class TestDaemon:

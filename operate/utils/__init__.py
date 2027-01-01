@@ -26,6 +26,7 @@ import logging
 import os
 import platform
 import shutil
+import stat
 import sys
 import time
 import typing as t
@@ -149,6 +150,14 @@ def safe_file_operation(operation: t.Callable, *args: t.Any, **kwargs: t.Any) ->
                 time.sleep(0.1)
 
 
+def is_link_status(status: os.stat_result) -> bool:
+    """Whether an ``lstat`` result is a symlink's or, on Windows, any reparse point's, such as an NTFS directory junction's."""
+    attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
+    return stat.S_ISLNK(status.st_mode) or bool(
+        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def write_private_file(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` with owner-only permissions (0o600) from the moment the file exists."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -166,6 +175,7 @@ def write_private_file(path: Path, text: str) -> None:
 def replacing(path: Path) -> t.Generator[Path, None, None]:
     """Yield a temporary path to write; it replaces ``path`` once written, and a failed write leaves ``path`` as it was."""
     tmp_path = path.with_name(f".{path.name}.tmp")
+    safe_file_operation(tmp_path.unlink, missing_ok=True)
     try:
         yield tmp_path
         safe_file_operation(os.replace, tmp_path, path)
