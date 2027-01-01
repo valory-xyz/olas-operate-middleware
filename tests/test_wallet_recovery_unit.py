@@ -1048,6 +1048,8 @@ class TestCompleteRecovery:
                 return_value=[NEW_EOA_ADDR, BACKUP_ADDR],
             ),
             patch("shutil.move") as move,
+            patch("shutil.copytree"),
+            patch.object(manager.data, "store"),
         ):
             with pytest.raises(OSError, match="not written"):
                 manager.complete_recovery()
