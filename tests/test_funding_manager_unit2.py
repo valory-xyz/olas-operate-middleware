@@ -1629,6 +1629,7 @@ class TestFundChainAmountsTransferPath:
         mock_wallet.transfer_batch.assert_called_once_with(
             chain=Chain.GNOSIS,
             transfers=[Transfer(to=AGENT_ADDR, asset=ZERO_ADDRESS, amount=100)],
+            require_all=False,
         )
 
     def test_zero_amount_skips_wallet_transfer(self) -> None:
@@ -2563,4 +2564,5 @@ class TestFundChainAmountsCallArgs:
         mock_wallet.transfer_batch.assert_called_once_with(
             chain=Chain.GNOSIS,
             transfers=[Transfer(to=AGENT_ADDR, asset=ZERO_ADDRESS, amount=500)],
+            require_all=False,
         )

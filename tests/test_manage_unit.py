@@ -25,7 +25,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from autonomy.chain.config import ChainType
-from autonomy.chain.exceptions import ChainInteractionError
+from autonomy.chain.exceptions import ChainInteractionError, TxNotConfirmedError
 from hexbytes import HexBytes
 from web3 import Web3
 from web3.exceptions import Web3RPCError
@@ -934,6 +934,20 @@ class TestEnableRecoveryModule:
         assert isinstance(error, AgentCouldNotEnableRecoveryModuleError)
         assert error.__cause__ is cause
         assert f"Make sure the Agent EOA {_AGENT} holds enough gas" in str(error)
+
+    @pytest.mark.parametrize("owner", [_AGENT, _MASTER_SAFE])
+    def test_unconfirmed_enable_transaction_is_not_kept_as_an_enable_error(
+        self, tmp_path: Path, owner: str
+    ) -> None:
+        """It may still land, so the caller must not go on to the next transaction."""
+        lost = TxNotConfirmedError("no receipt", tx_hash="0x1")
+        result = self._run(
+            tmp_path,
+            owners=[owner],
+            agent_settle_error=lost,
+            master_settle_error=lost,
+        )
+        assert result["error"] is lost
 
     def test_agent_key_that_cannot_be_loaded_is_not_left_to_the_owner_swap(
         self, tmp_path: Path

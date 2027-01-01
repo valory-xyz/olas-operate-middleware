@@ -292,7 +292,9 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - **Service deployment states:** BUILT=1, DEPLOYING=2, DEPLOYED=3, STOPPING=4, STOPPED=5
 - **Service env variables:** `fixed`, `computed`, `user`
 - **Funding flow:** Master EOA funds Master Safe, which funds Agent Safe/EOA; agents can request funds via `healthcheck.json`
-- **Transaction batching:** Safe-signed multi-transfer flows (funding loop, drains, withdrawals) execute as one Gnosis MultiSend transaction per chain. The primitives live in `operate/utils/gnosis.py` (`Transfer`, `BatchResult`, `transfer_batch_from_safe`, `send_safe_multisend_txs`); wallet-level APIs are `MasterWallet.transfer_batch` and `transfer_batch_from_safe_then_eoa`. Infeasible entries are pre-filtered (simulated via `eth_call`) and logged instead of reverting the whole batch; EOA-signed transfers cannot join a batch
+- **Transaction batching:** Safe-signed multi-transfer flows (funding loop, drains, withdrawals) execute as one Gnosis MultiSend transaction per chain. The primitives live in `operate/utils/gnosis.py` (`Transfer`, `BatchResult`, `transfer_batch_from_safe`, `send_safe_multisend_txs`); wallet-level APIs are `MasterWallet.transfer_batch` and `transfer_batch_from_safe_then_eoa`. Infeasible entries are pre-filtered (`prepare_batch_from_safe`, simulated via `eth_call`) and logged instead of reverting the whole batch, or raise before anything is sent with `require_all`; EOA-signed transfers cannot join a batch
+- **Sending a transaction:** every `TxSettler` goes through `confirm` in `operate/utils/transactions.py`, with the transfers it makes. A route that moves the user's funds is a `TransferRoute` in `operate/cli.py`, runs through `move_funds` and lists what is due on `current_transfer_log()` before the first send; its reply is built in `operate/operate_http/transfer_result.py` (see `docs/api.md#transfer-result`). On such a route's path, a broad `except` around a send must let `TxNotConfirmedError` through
+- **Destinations the user enters:** `check_destination` in `operate/validators.py`
 
 ## Important Conventions
 

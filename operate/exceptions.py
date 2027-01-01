@@ -71,6 +71,10 @@ class InvalidDestinationError(ValueError):
     error_code: t.ClassVar[str] = "INVALID_DESTINATION"
 
 
+class StakingLockedError(RuntimeError):
+    """The service can't be decommissioned because its stake can't be withdrawn yet."""
+
+
 class ServicePackageDownloadError(Exception):
     """The service package, or the agent release that vouches for it, could not be fetched, verified or read."""
 

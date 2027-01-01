@@ -66,6 +66,12 @@ class TransferLog:
         if key in self._due:
             self._due[key] = max(0, self._due[key] - amount)
 
+    def raise_due(self, chain: Chain, token: str, amount: int) -> None:
+        """Raise the amount due of a listed token by what arrived to be moved with it."""
+        key = (chain.value, to_checksum_if_address(token))
+        if key in self._due:
+            self._due[key] += amount
+
     def add(self, chain: Chain, tx_hash: str, transfers: t.Iterable[Transfer]) -> None:
         """Record a transaction that may be out there."""
         amounts: t.Dict[str, int] = {}

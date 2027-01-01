@@ -226,3 +226,17 @@ def test_sent_transaction_is_never_called_insufficient_funds(error: Exception) -
         _raise_wrapped(ledger_api, error)
     with pytest.raises(InsufficientFundsException):
         _raise_wrapped(ledger_api, ChainInteractionError("insufficient funds for gas"))
+
+
+def test_raised_due_needs_more_to_be_sent() -> None:
+    """What arrived to be moved along counts, for listed tokens only."""
+    log = TransferLog()
+    log.expect(CHAIN, _olas(5))
+    log.raise_due(CHAIN, OLAS.lower(), 2)
+    log.raise_due(CHAIN, ZERO_ADDRESS, 9)
+    log.add(CHAIN, "0x1", [_olas(6)])
+
+    assert _rows(log) == [None]
+
+    log.add(CHAIN, "0x2", [_olas(1)])
+    assert _rows(log) == ["0x1"]

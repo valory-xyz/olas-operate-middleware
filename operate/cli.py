@@ -89,6 +89,7 @@ from operate.exceptions import (
     SafeTransactionWouldRevertError,
     ServicePackageDownloadError,
     ServicePackageNotAllowedError,
+    StakingLockedError,
 )
 from operate.funding_run.manager import (
     FundingRunConflictError,
@@ -100,6 +101,7 @@ from operate.keys import KeysManager
 from operate.ledger import get_default_rpc
 from operate.ledger.profiles import DEFAULT_NEW_SAFE_FUNDS
 from operate.migration import MigrationManager
+from operate.operate_http.exceptions import RouteCheckFailed
 from operate.operate_http.launch import (
     JsonWritesMiddleware,
     LaunchConfig,
@@ -118,6 +120,7 @@ from operate.operate_http.route_checks import (
     add_too_many_attempts_handler,
     declares,
 )
+from operate.operate_http.transfer_result import as_not_sent, transfer_result
 from operate.operate_types import (
     Chain,
     ChainAmounts,
@@ -157,9 +160,15 @@ from operate.utils import kill_file, kill_route, operate_home
 from operate.utils.gnosis import Transfer
 from operate.utils.locks import KeyedLocks
 from operate.utils.single_instance import AppSingleInstance, ParentWatchdog
+from operate.utils.transactions import (
+    TransferLog,
+    current_transfer_log,
+    record_transfers,
+)
 from operate.validators import (
     SAFE_ID_PATTERN,
     SAFE_ID_RE,
+    check_destination,
     validated_safe_id,
 )
 from operate.wallet.master import InsufficientFundsException, MasterWalletManager
@@ -282,6 +291,23 @@ class ValidatedServiceRoute(APIRoute):
                 if value is not None and not pattern.fullmatch(value):
                     return self._invalid_response(name)
             return await original_handler(request)
+
+        return custom_handler
+
+
+class TransferRoute(ValidatedServiceRoute):
+    """A route that moves funds: what is refused before its action starts says ``not_sent``."""
+
+    def get_route_handler(self) -> t.Callable:  # type: ignore[type-arg]
+        """Wrap the handler so that every early refusal carries the outcome."""
+        original_handler = super().get_route_handler()
+
+        async def custom_handler(request: Request) -> JSONResponse:
+            try:
+                response = await original_handler(request)
+            except (RouteCheckFailed, TooManyAttempts) as e:
+                response = await request.app.exception_handlers[type(e)](request, e)
+            return as_not_sent(response)
 
         return custom_handler
 
@@ -652,6 +678,49 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             raise exception  # pragma: no cover
         return res
 
+    async def move_funds(
+        action: t.Callable[[], None],
+        failure: str,
+        value_error_status: HTTPStatus = HTTPStatus.BAD_REQUEST,
+    ) -> JSONResponse:
+        """Run an action that moves funds off the event loop, and say what it sent.
+
+        :param action: sends the transactions.
+        :param failure: what to say if nothing was sent, without a full stop.
+        :param value_error_status: the status if the action refuses its input.
+        :return: the ``TransferResult`` reply.
+        """
+        log = TransferLog()
+
+        def _fn() -> None:
+            with record_transfers(log):
+                action()
+
+        try:
+            await run_in_executor(_fn)
+        except Exception as e:  # pylint: disable=broad-except
+            logger.error(f"{failure}: {e}\n{traceback.format_exc()}")
+            if isinstance(e, InvalidDestinationError):
+                return transfer_result(
+                    log, str(e), HTTPStatus.BAD_REQUEST, {"error_code": e.error_code}
+                )
+            if isinstance(e, InsufficientFundsException):
+                return transfer_result(
+                    log,
+                    f"{failure} due to insufficient funds.",
+                    HTTPStatus.BAD_REQUEST,
+                    e.to_error_fields(),
+                )
+            if isinstance(e, (FundingInProgressError, StakingLockedError)):
+                return transfer_result(log, str(e), HTTPStatus.CONFLICT)
+            if (
+                isinstance(e, ValueError)
+                and value_error_status == HTTPStatus.BAD_REQUEST
+            ):
+                return transfer_result(log, str(e), HTTPStatus.BAD_REQUEST)
+            return transfer_result(log, f"{failure}. Please check the logs.")
+        return transfer_result(log)
+
     def schedule_healthcheck_job(
         service_config_id: str,
     ) -> None:
@@ -815,6 +884,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     # before the handler runs, so individual handlers do not need to repeat
     # the check.
     service_router = APIRouter(route_class=ValidatedServiceRoute)
+    transfer_router = APIRouter(route_class=TransferRoute)
 
     # Starlette runs the last-added middleware first; the request summary is added last so it sees the final status.
     app.add_middleware(JsonWritesMiddleware)
@@ -1459,7 +1529,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return await run_in_executor(_fn)
 
-    @app.post(
+    @transfer_router.post(
         "/api/wallet/withdraw",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED, RouteCheck.PASSWORD_IN_BODY),
     )
@@ -1467,60 +1537,40 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Withdraw from Master Safe / master eoa"""
 
         data = await request.json()
-        try:
-            withdraw_assets = data.get("withdraw_assets", {})
-            to = data["to"]
+
+        def _fn() -> None:
             wallet_manager = operate.wallet_manager
-            transfer_txs: t.Dict[str, t.Dict[str, t.List[str]]] = {}
-
-            # TODO: Ensure master wallet has enough funding.
-            for chain_str, tokens in withdraw_assets.items():
+            to = check_destination(
+                data.get("to"),
+                [safe for wallet in wallet_manager for safe in wallet.safes.values()],
+            )
+            log = current_transfer_log()
+            transfers_by_chain: t.Dict[Chain, t.List[Transfer]] = {}
+            for chain_str, tokens in data.get("withdraw_assets", {}).items():
                 chain = Chain(chain_str)
-                wallet = wallet_manager.load(chain.ledger_type)
-                transfer_txs[chain_str] = {}
-
-                transfers = [
+                payer = wallet_manager.load(chain.ledger_type).address
+                transfers_by_chain[chain] = [
                     Transfer(to=to, asset=asset, amount=int(amount))
                     for asset, amount in tokens.items()
+                    if int(amount) > 0
                 ]
-                if not transfers:
-                    continue
+                for transfer in transfers_by_chain[chain]:
+                    log.expect(chain, transfer, payer=payer)
 
-                txs = wallet.transfer_batch_from_safe_then_eoa(
-                    chain=chain,
-                    transfers=transfers,
-                )
-                # Backward compatibility: each asset reports the
-                # transaction list of the (shared) batched withdrawal.
-                for asset in tokens:
-                    transfer_txs[chain_str][asset] = txs
+            # A funding run can hold this lock for a whole source leg.
+            with operate.funding_manager.master_eoa_lock:
+                for chain, transfers in transfers_by_chain.items():
+                    if transfers:
+                        wallet_manager.load(
+                            chain.ledger_type
+                        ).transfer_batch_from_safe_then_eoa(
+                            chain=chain, transfers=transfers
+                        )
 
-        except InsufficientFundsException as e:
-            logger.error(f"Insufficient funds: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                content={
-                    "error": "Failed to withdraw funds due to insufficient funds.",
-                    "transfer_txs": transfer_txs,
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"Failed to withdraw funds: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                content={
-                    "error": "Failed to withdraw funds. Please check the logs.",
-                    "transfer_txs": transfer_txs,
-                },
-            )
-
-        return JSONResponse(
-            content={
-                "error": None,
-                "message": "Funds withdrawn successfully.",
-                "transfer_txs": transfer_txs,
-            }
+        return await move_funds(
+            _fn,
+            failure="Failed to withdraw funds",
+            value_error_status=HTTPStatus.INTERNAL_SERVER_ERROR,
         )
 
     @app.get("/api/v2/services")
@@ -2141,7 +2191,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         logger.info(f"Cancelling funding job for {service_config_id}")
         return JSONResponse(content=deployment.json)
 
-    @service_router.post(
+    @transfer_router.post(
         "/api/v2/service/{service_config_id}/terminate_and_withdraw",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
@@ -2151,7 +2201,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         """Terminate the service and withdraw all the funds to Master Safe"""
 
         service_manager = operate.service_manager()
-        wallet_manager = operate.wallet_manager
 
         if not service_manager.exists(service_config_id=service_config_id):
             return service_not_found_error(service_config_id=service_config_id)
@@ -2160,49 +2209,12 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         def _fn() -> None:
             pause_all_services()
-            service = service_manager.load(service_config_id=safe_id)
-            for chain in service.chain_configs:
-                wallet = wallet_manager.load(Chain(chain).ledger_type)
-                master_safe = wallet.safes[Chain(chain)]
-                service_manager.terminate_service_on_chain_from_safe(
-                    service_config_id=safe_id,
-                    chain=chain,
-                )
-                service_manager.drain(
-                    service_config_id=safe_id,
-                    chain_str=chain,
-                    withdrawal_address=master_safe,
-                )
+            service_manager.terminate_and_withdraw(service_config_id=safe_id)
 
-        try:
-            await run_in_executor(_fn)
-        except InsufficientFundsException as e:
-            logger.error(
-                f"Failed to terminate service and withdraw funds. Insufficient funds: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to terminate service and withdraw funds due to insufficient funds.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(
-                f"Terminate service and withdraw funds failed: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                content={
-                    "error": "Failed to terminate service and withdraw funds. Please check the logs."
-                },
-            )
-
-        return JSONResponse(
-            content={
-                "error": None,
-                "message": "Terminate service and withdraw funds successful",
-            }
+        return await move_funds(
+            _fn,
+            failure="Failed to terminate service and withdraw funds",
+            value_error_status=HTTPStatus.INTERNAL_SERVER_ERROR,
         )
 
     @service_router.get("/api/v2/service/{service_config_id}/safe_withdrawable_balance")
@@ -2250,11 +2262,11 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         return JSONResponse(content=result)
 
-    @service_router.post(
+    @transfer_router.post(
         "/api/v2/service/{service_config_id}/withdraw_safe",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
-    async def _withdraw_safe(  # pylint: disable=too-many-return-statements
+    async def _withdraw_safe(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
@@ -2288,75 +2300,19 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         safe_id = validated_safe_id(service_config_id)
 
-        try:
-            service = service_manager.load(service_config_id=safe_id)
-
-            succeeded_chains: t.List[str] = []
-
-            for chain_str, token_amounts in amounts_by_chain.items():
-                if not isinstance(token_amounts, dict):
-                    raise ValueError(
-                        f"Token amounts for chain '{chain_str}' must be a JSON object."
-                    )
-                chain = Chain(chain_str)
-
-                await run_in_executor(
-                    lambda _svc=service, _amounts=token_amounts, _chain=chain: (
-                        operate.funding_manager.partial_withdraw_service_safe(
-                            service=_svc, amounts=_amounts, chain=_chain
-                        )
-                    )
-                )
-                succeeded_chains.append(chain_str)
-
-        except ValueError as e:
-            error_msg = "Invalid withdrawal request."
-            logger.error(
-                f"Partial withdrawal failed (validation): {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": error_msg,
-                    "detail": str(e),
-                    "succeeded_chains": succeeded_chains,
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except InsufficientFundsException as e:
-            logger.error(
-                f"Partial withdrawal failed (insufficient gas): {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Partial withdrawal failed due to insufficient signer gas.",
-                    "succeeded_chains": succeeded_chains,
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"Partial withdrawal failed: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                content={
-                    "error": "Failed to withdraw funds. Please check the logs.",
-                    "succeeded_chains": succeeded_chains,
-                },
-            )
-
-        return JSONResponse(
-            content={
-                "error": None,
-                "message": "Funds withdrawn successfully.",
-                "succeeded_chains": succeeded_chains,
-            }
+        return await move_funds(
+            lambda: operate.funding_manager.withdraw_from_service_safe(
+                service=service_manager.load(service_config_id=safe_id),
+                amounts=amounts_by_chain,
+            ),
+            failure="Failed to withdraw funds",
         )
 
-    @service_router.post(
+    @transfer_router.post(
         "/api/v2/service/{service_config_id}/fund",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
-    async def fund_service(  # pylint: disable=too-many-return-statements
+    async def fund_service(
         service_config_id: Annotated[str, FastApiPath(pattern=SAFE_ID_PATTERN)],
         request: Request,
     ) -> JSONResponse:
@@ -2371,64 +2327,28 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
 
         try:
             data = await request.json()
-            amounts = ChainAmounts(
-                {
-                    chain_str: {
-                        address: {
-                            asset: int(amount) for asset, amount in assets.items()
-                        }
-                        for address, assets in addresses.items()
-                    }
-                    for chain_str, addresses in data.items()
-                }
-            )
-            # Off the event loop: funding waits on the Master EOA lock, which a
-            # funding run can hold for a whole source leg.
-            await run_in_executor(
-                lambda: service_manager.fund_service(
-                    service_config_id=safe_id, amounts=amounts
-                )
-            )
-        except ValueError as e:
-            logger.error(
-                f"Failed to fund from Master Safe: {e}\n{traceback.format_exc()}"
-            )
+        except ValueError:
             return JSONResponse(
-                content={"error": str(e)},
+                content={"error": "Invalid JSON body."},
                 status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except InsufficientFundsException as e:
-            logger.error(
-                f"Failed to fund from Master Safe. Insufficient funds: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to fund from Master Safe. Insufficient funds.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except FundingInProgressError as e:
-            logger.error(
-                f"Failed to fund from Master Safe: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={"error": str(e)},
-                status_code=HTTPStatus.CONFLICT,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(
-                f"Failed to fund from Master Safe: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                content={
-                    "error": "Failed to fund from Master Safe. Please check the logs."
-                },
             )
 
-        return JSONResponse(
-            content={"error": None, "message": "Funded from Master Safe successfully"}
+        return await move_funds(
+            lambda: service_manager.fund_service(
+                service_config_id=safe_id,
+                amounts=ChainAmounts(
+                    {
+                        chain_str: {
+                            address: {
+                                asset: int(amount) for asset, amount in assets.items()
+                            }
+                            for address, assets in addresses.items()
+                        }
+                        for chain_str, addresses in data.items()
+                    }
+                ),
+            ),
+            failure="Failed to fund from Master Safe",
         )
 
     def _funding_run_error(e: Exception) -> JSONResponse:
@@ -2958,6 +2878,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
             del mnemonic
 
     app.include_router(service_router)
+    app.include_router(transfer_router)
     return app
 
 

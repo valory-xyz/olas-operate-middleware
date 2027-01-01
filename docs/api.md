@@ -81,6 +81,55 @@ The API uses appropriate HTTP status codes:
 - `429 Too Many Requests`: A password try refused by the [password attempt limit](#password-attempt-limit)
 - `500 Internal Server Error`: Server-side errors. An error no route handles returns `{"error": "Internal server error. Please check the logs."}`; the detail is only logged
 
+### Transfer result
+
+`POST /api/wallet/withdraw` and, under `/api/v2/service/{service_config_id}`, `POST …/terminate_and_withdraw`, `…/withdraw_safe` and `…/fund` answer with the same body, whether they succeed or not:
+
+```json
+{
+  "outcome": "sent",
+  "error": null,
+  "transfers": [
+    { "chain": "gnosis", "token": "0x0000000000000000000000000000000000000000", "tx_hash": "0x..." }
+  ]
+}
+```
+
+| `outcome` | Meaning | Status |
+|---|---|---|
+| `sent` | Every transfer is mined and succeeded. `error` is `null` | 200 |
+| `not_sent` | Nothing moved, so the request can be repeated | 400, 401, 404, 409, 429 or 500 |
+| `unknown` | Something was sent, but it isn't known that everything arrived. Repeating the request could pay twice | 500 |
+
+- `transfers` has one entry per chain and token that was due, listed before the first transaction is sent. It is empty if the request was refused before that. `token` is a checksummed address, the zero address for the native token
+- `tx_hash` is set if the token's full amount was sent in transactions that didn't revert, also if they aren't confirmed yet. If a token moved in two parts, it is the hash of the larger one. Otherwise it is `null`, as it is for a native rest that later fees left too small to pay for its own transfer
+- Fees paid from the account that is being emptied don't count as missing
+- The first transaction that reverts or can't be confirmed ends the action. Each one is waited for up to 10 minutes
+- With `not_sent` only, a signer without enough gas adds `"error_code": "INSUFFICIENT_SIGNER_GAS"`, `chain` and `prefill_amount_wei`, and a refused destination adds `"error_code": "INVALID_DESTINATION"`
+
+```json
+{
+  "outcome": "not_sent",
+  "error": "Failed to withdraw funds due to insufficient funds.",
+  "transfers": [
+    { "chain": "gnosis", "token": "0x0000000000000000000000000000000000000000", "tx_hash": null }
+  ],
+  "error_code": "INSUFFICIENT_SIGNER_GAS",
+  "chain": "gnosis",
+  "prefill_amount_wei": "750000000000000000"
+}
+```
+
+### Destination check
+
+`POST /api/wallet/withdraw` and `POST /api/fund_recovery/execute` refuse a destination with 400 and `"error_code": "INVALID_DESTINATION"`, before anything is sent, if it
+
+- isn't an address starting with `0x`, or its mixed-case spelling isn't the valid checksum
+- is the zero address
+- is one of the user's Pearl Safes on any chain, in any letter case: a Safe may not exist on the chain that is sent to
+
+Agent Safes are accepted.
+
 ## General API Information
 
 ### `GET /api`
@@ -416,8 +465,10 @@ Withdraw funds to the target account, using Master Safe first and
 falling back to Master EOA if needed. All Master Safe transfers of a
 chain are batched into a single MultiSend transaction; only the Master
 EOA legs (if any) settle as additional individual transactions. The
-per-asset `transfer_txs` lists are preserved for compatibility — assets
-withdrawn in the same batch share the same transaction hashes.
+request waits while a funding run spends from the Master EOA.
+
+A native amount may exceed the balance by a little dust: what fees used
+up isn't reported as missing.
 
 **Request Body:**
 
@@ -434,65 +485,12 @@ withdrawn in the same batch share the same transaction hashes.
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "message": "Funds withdrawn successfully.",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Missing or invalid password - 401):**
-
-```json
-{
-  "error": "Password is not valid."
-}
-```
-
-**Response (Too many attempts - 429):** see [Password attempt limit](#password-attempt-limit).
-
-**Response (Insufficient funds - 400):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Insufficient funds: (...)",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }  
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs.",
-  "transfer_txs": {
-    "gnosis": {
-      "0x0000000000000000000000000000000000000000": ["0x...", "0x..."],  // Txs of the chain's batched withdrawal (shared across its assets): one batched Master Safe tx and/or Master EOA txs
-      "0x...": ["0x...", "0x..."]
-    }
-  }  
-}
-```
+- 400: the [destination](#destination-check) is refused, or the signer or the wallet lacks funds
+- 401: not logged in, or the password is missing or wrong
+- 429: see [Password attempt limit](#password-attempt-limit); the result also carries its `state` and `retry_after`
+- 500: failed
 
 ### `POST /api/wallet/private_key`
 
@@ -1025,6 +1023,69 @@ Only if `require_consistent_owners = true`.
 ```json
 {
   "error": "Failed to complete recovery. Please check the logs."
+}
+```
+
+## Fund Recovery
+
+Recovers funds from a seed phrase alone, without an account on this device. The seed phrase is never logged or stored.
+
+### `POST /api/fund_recovery/scan`
+
+Find what the seed phrase's Master EOA controls, on every recovery chain.
+
+**Request Body:**
+
+```json
+{
+  "mnemonic": "word1 word2 ..."
+}
+```
+
+**Response (Success - 200):**
+
+```json
+{
+  "master_eoa_address": "0x...",
+  "balances": { "100": { "0x...": { "0x0000000000000000000000000000000000000000": "1000000000000000000" } } },
+  "services": [ { "chain_id": 100, "service_id": 42, "state": 4, "can_unstake": true } ],
+  "gas_warning": { "100": { "insufficient": false } },
+  "master_safes": { "100": ["0x..."] }
+}
+```
+
+`master_safes` lists every Pearl Safe that was found per chain id, also empty ones. None of them is accepted as the destination of `execute`.
+
+### `POST /api/fund_recovery/execute`
+
+Move everything that was found to `destination_address`. The Pearl Safes of all chains are looked up before the first transaction. Nothing is sent on a chain whose Pearl Safes can't be read, and the error is listed in `errors`.
+
+**Request Body:**
+
+```json
+{
+  "mnemonic": "word1 word2 ...",
+  "destination_address": "0x..."
+}
+```
+
+**Response (Finished, also if some steps failed - 200):**
+
+```json
+{
+  "success": true,
+  "partial_failure": false,
+  "total_funds_moved": { "100": { "0x...": { "0x0000000000000000000000000000000000000000": "1000000000000000000" } } },
+  "errors": []
+}
+```
+
+**Response (Refused destination - 400):** see [Destination check](#destination-check).
+
+```json
+{
+  "error": "The destination is one of your Pearl Safes.",
+  "error_code": "INVALID_DESTINATION"
 }
 ```
 
@@ -2732,40 +2793,15 @@ Stop a running service deployment locally.
 
 ### `POST /api/v2/service/{service_config_id}/terminate_and_withdraw`
 
-Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe.
+Terminates and unbonds a service on-chain, and withdraws all the funds from the agent safe and agent signer to the Master Safe. Repeating it after a partial run moves what is left.
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result). The tokens due are what the agent safe and the agent signer hold, and the bond and security deposit that unbonding returns. What the agent signer holds isn't listed if it can't pay for its own transfer. Claiming staking rewards is optional: if the claim is refused or reverts, the rest goes on, but if it can't be confirmed, the action stops.
 
-```json
-{
-  "error": null,
-  "message": "Terminate and withdraw successful"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Terminate and withdraw failed - 500):**
-
-```json
-{
-  "error": "Failed to terminate and withdraw funds. Please check the logs."
-}
-```
+- 400: a signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 409: the service can't be unstaked yet. Checked before the first transaction
+- 500: failed
 
 ### `GET /api/v2/service/{service_config_id}/safe_withdrawable_balance`
 
@@ -2810,7 +2846,7 @@ Get per-chain, per-token withdrawable balances for the Agent Safe. Native token 
 
 ### `POST /api/v2/service/{service_config_id}/withdraw_safe`
 
-Withdraw user-specified amounts from the Agent Safe to the Master Safe without stopping the agent. ERC20 tokens are transferred before native to avoid depleting gas. Empty or zero-amount requests are treated as a no-op (200). The operation is non-atomic across chains — if a multi-chain withdrawal fails partway, `succeeded_chains` reflects which chains completed.
+Withdraw user-specified amounts from the Agent Safe to the Master Safe without stopping the agent. Zero amounts are skipped, and a request without any other amount is a no-op (200). Whether every transfer on every chain is covered and would succeed is checked before the first one is sent; if one isn't, nothing is sent.
 
 **Request Body:**
 
@@ -2825,66 +2861,16 @@ Withdraw user-specified amounts from the Agent Safe to the Master Safe without s
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "error": null,
-  "message": "Funds withdrawn successfully.",
-  "succeeded_chains": ["gnosis"]
-}
-```
-
-**Response (Invalid request - 400):**
-
-```json
-{
-  "error": "Invalid withdrawal request.",
-  "detail": "Requested amount for 0x... on gnosis exceeds withdrawable balance.",
-  "succeeded_chains": []
-}
-```
-
-**Response (Insufficient signer gas - 400):**
-
-```json
-{
-  "error": "Partial withdrawal failed due to insufficient signer gas.",
-  "succeeded_chains": [],
-  "error_code": "INSUFFICIENT_SIGNER_GAS",
-  "chain": "gnosis",
-  "prefill_amount_wei": "750000000000000000"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to withdraw funds. Please check the logs.",
-  "succeeded_chains": []
-}
-```
+- 400: invalid body, an amount above the balance, or the signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 500: failed
 
 ### `POST /api/v2/service/{service_config_id}/fund`
 
-Funds the agent or service Safe from Master Safe. Fails (409 - Request conflict) if a funding operation is already in progress.
+Funds the agent or service Safe from Master Safe. Whether every transfer on every chain is covered and would succeed is checked before the first one is sent; if one isn't, nothing is sent.
 
 **Request Body:**
 
@@ -2899,62 +2885,13 @@ Funds the agent or service Safe from Master Safe. Fails (409 - Request conflict)
 }
 ```
 
-**Response (Success - 200):**
+**Response:** a [transfer result](#transfer-result).
 
-```json
-{
-  "error": null,
-  "message": "Funded from Master Safe successfully"
-}
-```
-
-**Response (Service not found - 404):**
-
-```json
-{
-  "error": "Service service_123 not found"
-}
-```
-
-**Response (Not logged in - 401):**
-
-```json
-{
-  "error": "User not logged in."
-}
-```
-
-**Response (Invalid address - 400):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Address 0x... is not an agent EOA or service Safe for service service_123."
-}
-```
-
-**Response (Insufficient funds - 400):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Insufficient funds: (...)"
-}
-```
-
-**Response (Funding already in progress - 409):**
-
-```json
-{
-  "error": "Funding already in progress for service service_123."
-}
-```
-
-**Response (Failed - 500):**
-
-```json
-{
-  "error": "Failed to fund from Master Safe. Please check the logs."
-}
-```
+- 400: invalid body, an address that is neither an agent EOA nor the service Safe, an amount above the balance, or the signer lacks gas
+- 401: not logged in
+- 404: service not found
+- 409: a funding operation is already in progress for this service
+- 500: failed
 
 ## Service achievements
 

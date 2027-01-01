@@ -115,13 +115,33 @@ Two durable properties follow from this model:
 - Entries that cannot succeed (insufficient balance for the requested
   amount, a transfer that would revert) are filtered out and logged
   before the batch is sent, so one infeasible asset does not block the
-  rest of the operation. Flows that promise exact amounts (such as
-  partial withdrawals) instead fail loudly when any requested transfer
-  cannot be included.
+  rest of the operation. Flows that promise exact amounts (funding an
+  agent or withdrawing from its Safe on request) instead check every
+  transfer on every chain first, and send nothing if one cannot succeed.
 - Only Safe-signed transfers can join a batch. Transfers signed by an
   EOA (the root wallet, or an agent key acting alone) always settle as
   individual transactions, so mixed operations consist of one batched
   Safe transaction plus individual EOA transactions for any remainder.
+
+### What is known about a transfer
+Every transaction goes through one confirm step
+(`operate/utils/transactions.py`), which waits for the receipt and raises
+if the transaction reverted or can't be confirmed. Either one ends a
+withdrawal, a decommission or the funding of an agent: nothing more is sent
+after it. The one exception is claiming rewards before a decommission, which
+may revert. Fund recovery reports the error and goes on with its next step.
+
+These operations also record what they have to move and every
+transaction they sent. The reply says whether everything arrived, nothing was
+sent, or it isn't known, with the hashes (see
+[api.md](api.md#transfer-result)). An unconfirmed transaction may still
+land, so it is never reported as failed.
+
+### Where funds may leave to
+A withdrawal and a fund recovery never send to one of the user's own Pearl
+Safes, whatever chain it is on: a Safe exists only on the chains it was
+created on, and funds sent to its address elsewhere can be lost. See
+[api.md](api.md#destination-check).
 
 ## Funding run
 
