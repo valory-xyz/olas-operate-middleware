@@ -18,7 +18,6 @@
 # ------------------------------------------------------------------------------
 """Tests for LocalResource and key file integrity."""
 
-import errno
 import json
 import os
 import platform
@@ -37,7 +36,8 @@ import pytest
 from operate.constants import ZERO_ADDRESS
 from operate.keys import Key
 from operate.operate_types import LedgerType
-from operate.resource import LocalResource, N_BACKUPS, backup_paths
+from operate.resource import N_BACKUPS, backup_paths
+from operate.wallet.wallet_recovery_manager import WalletRecoveryManagerData
 
 from tests.stored_files import forbid_reads, full_disk
 
@@ -211,9 +211,8 @@ def test_store_raises_when_the_disk_is_full_at_the_replace(tmp_path: Path) -> No
     """Only a refused or vanished file is skipped."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
     key.path = tmp_path / "key.json"
-    error = OSError(errno.ENOSPC, "No space left on device")
     with (
-        patch("operate.utils.os.replace", _refuse_replace_of(key.path, error)),
+        patch("operate.utils.os.replace", full_disk),
         pytest.raises(OSError, match="No space left"),
     ):
         key.store()
@@ -229,30 +228,19 @@ def test_first_store_logs_nothing(
     assert not caplog.records
 
 
-class _FolderResource(LocalResource):
-    """A resource saved in a file of its folder."""
-
-    _file = "data.json"
-    path: Path
-    name: str
-
-    def __init__(self, path: Path, name: str) -> None:
-        super().__init__(path=path)
-        self.name = name
-
-
 def test_store_confirmed_names_the_file_in_the_folder(tmp_path: Path) -> None:
     """The error says which file was not written, not only its folder."""
-    resource = _FolderResource(path=tmp_path, name="old")
+    resource = WalletRecoveryManagerData(path=tmp_path, last_prepared_bundle_id="old")
     resource.store_confirmed()
-    resource.name = "new"
-    file = tmp_path / "data.json"
+    resource.last_prepared_bundle_id = "new"
+    file = tmp_path / "wallet_recovery.json"
     with (
         patch("operate.utils.os.replace", _refuse_replace_of(file)),
         pytest.raises(OSError, match=re.escape(f"{file} was not written.")),
     ):
         resource.store_confirmed()
-    assert json.loads(file.read_text(encoding="utf-8"))["name"] == "old"
+    saved = json.loads(file.read_text(encoding="utf-8"))
+    assert saved["last_prepared_bundle_id"] == "old"
 
 
 def test_store_confirmed_raises_when_the_replace_is_refused(tmp_path: Path) -> None:
@@ -310,10 +298,8 @@ def test_failed_backup_copy_leaves_no_partial_backup(
     assert backups == ({"key.json.0.bak": "0xold"} if has_newest_backup else {})
 
 
-def _save(key: Key, private_key: str) -> t.List[t.Optional[str]]:
-    """Save ``private_key``, and return what each backup holds, newest first."""
-    key.private_key = private_key
-    key.store_confirmed()
+def _backups(key: Key) -> t.List[t.Optional[str]]:
+    """What each backup holds, newest first."""
     return [
         (
             json.loads(path.read_text(encoding="utf-8"))["private_key"]
@@ -322,6 +308,13 @@ def _save(key: Key, private_key: str) -> t.List[t.Optional[str]]:
         )
         for path in backup_paths(t.cast(Path, key.path))
     ]
+
+
+def _save(key: Key, private_key: str) -> t.List[t.Optional[str]]:
+    """Save ``private_key``, and return what each backup holds, newest first."""
+    key.private_key = private_key
+    key.store_confirmed()
+    return _backups(key)
 
 
 def _key_with_all_backups(tmp_path: Path) -> Key:
@@ -351,10 +344,7 @@ def test_file_that_does_not_load_costs_no_backup(tmp_path: Path) -> None:
         pytest.raises(ValueError, match="not usable"),
     ):
         key.store()
-    assert [
-        json.loads(path.read_text(encoding="utf-8"))["private_key"]
-        for path in backup_paths(tmp_path / "key.json")
-    ] == ["0x4", "0x3", "0x2", "0x1", "0x0"]
+    assert _backups(key) == ["0x4", "0x3", "0x2", "0x1", "0x0"]
 
 
 def test_short_windows_locks_cost_no_backup(tmp_path: Path) -> None:
