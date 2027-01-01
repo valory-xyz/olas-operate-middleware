@@ -2485,160 +2485,30 @@ class TestFundServiceRoute:
 
 
 class TestBridgeRoutes:
-    """Cover bridge route handlers (1546-1641)."""
+    """The former bridge routes are gone."""
 
-    def test_bridge_refill_not_logged_in(self) -> None:
-        """Bridge refill not logged in."""
-        m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/bridge_refill_requirements", json={})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_bridge_refill_success(self) -> None:
-        """Bridge refill success."""
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("POST", "bridge_refill_requirements"),
+            ("POST", "execute"),
+            ("GET", "last_executed_bundle_id"),
+            ("GET", "status/bundle1"),
+        ],
+    )
+    def test_bridge_routes_are_gone(self, method: str, path: str) -> None:
+        """Every former bridge route answers 404."""
         m = _make_mock_operate()
         m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.return_value = {}
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
+                resp = c.request(
+                    method,
+                    f"/api/bridge/{path}",
+                    json={} if method == "POST" else None,
                 )
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_refill_value_error(self) -> None:
-        """Bridge refill value error."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.side_effect = ValueError("bad")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
-                )
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_refill_generic_exception(self) -> None:
-        """Bridge refill generic exception."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.bridge_refill_requirements.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post(
-                    "/api/bridge/bridge_refill_requirements",
-                    json={"bridge_requests": []},
-                )
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_bridge_execute_not_logged_in(self) -> None:
-        """Bridge execute not logged in."""
-        m = _make_mock_operate()
-        m.password = None
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.UNAUTHORIZED
-
-    def test_bridge_execute_success(self) -> None:
-        """Bridge execute success."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.return_value = {"status": "ok"}
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_execute_value_error(self) -> None:
-        """Bridge execute value error."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = ValueError("bad id")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bad"})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_execute_insufficient_funds(self) -> None:
-        """Bridge execute returns structured 400 on InsufficientFundsException."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = InsufficientFundsException(
-            "Insufficient gas for bridge transaction", "gnosis"
-        )
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-            body = resp.json()
-            assert body["error_code"] == "INSUFFICIENT_SIGNER_GAS"
-            assert body["chain"] == "gnosis"
-            assert "prefill_amount_wei" in body
-
-    def test_bridge_execute_generic_exception(self) -> None:
-        """Bridge execute generic exception."""
-        m = _make_mock_operate()
-        m.password = "pass"  # nosec B105
-        m.bridge_manager.execute_bundle.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.post("/api/bridge/execute", json={"id": "bundle1"})
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-
-    def test_bridge_last_executed_bundle_id(self) -> None:
-        """Cover lines 1612-1613: GET /api/bridge/last_executed_bundle_id."""
-        m = _make_mock_operate()
-        m.bridge_manager.last_executed_bundle_id.return_value = "bundle42"
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/last_executed_bundle_id")
-            assert resp.status_code == HTTPStatus.OK
-            assert resp.json()["id"] == "bundle42"
-
-    def test_bridge_status_success(self) -> None:
-        """Cover lines 1622-1627: GET /api/bridge/status/{id}."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.return_value = {"status": "pending"}
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bundle1")
-            assert resp.status_code == HTTPStatus.OK
-
-    def test_bridge_status_value_error(self) -> None:
-        """Bridge status value error."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.side_effect = ValueError("bad id")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bad_id")
-            assert resp.status_code == HTTPStatus.BAD_REQUEST
-
-    def test_bridge_status_generic_exception(self) -> None:
-        """Bridge status generic exception."""
-        m = _make_mock_operate()
-        m.bridge_manager.get_status_json.side_effect = RuntimeError("fail")
-        stack, app, _, _ = _open_app(m)
-        with stack:
-            with launch_client(app) as c:
-                resp = c.get("/api/bridge/status/bundle1")
-            assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert resp.status_code == HTTPStatus.NOT_FOUND
 
 
 class TestWalletRecoveryRoutes:

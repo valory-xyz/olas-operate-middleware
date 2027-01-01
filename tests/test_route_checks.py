@@ -66,8 +66,6 @@ CHECKED_ROUTES: t.List[t.Tuple[str, str, t.Tuple[RouteCheck, ...]]] = [
     ("POST", "/api/funding_run/r1/refresh_quote", (LOGIN,)),
     ("POST", "/api/funding_run/r1/retry", (LOGIN,)),
     ("DELETE", "/api/funding_run/r1", (LOGIN,)),
-    ("POST", "/api/bridge/bridge_refill_requirements", (LOGIN,)),
-    ("POST", "/api/bridge/execute", (LOGIN,)),
     ("POST", "/api/wallet/recovery/prepare", (ACCOUNT, LOGOUT)),
     ("POST", "/api/wallet/recovery/complete", (ACCOUNT, LOGOUT)),
 ]

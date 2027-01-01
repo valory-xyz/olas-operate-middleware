@@ -372,8 +372,7 @@ class Provider(ABC):
             # A stored quote can become un-buildable between quote() and
             # requirements() — e.g., persisted provider_data missing fields,
             # an API contract change, or an SDK version skew. Surface this
-            # as a per-request quote failure rather than crashing the whole
-            # bridge_refill_requirements call.
+            # as a per-request quote failure.
             self.logger.error(
                 f"[PROVIDER] Failed to build txs for request "
                 f"{provider_request.id}: {e}",

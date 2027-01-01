@@ -29,7 +29,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-from deepdiff import DeepDiff
 
 from operate.bridge.bridge_manager import (
     BridgeManager,
@@ -56,7 +55,7 @@ from operate.bridge.providers.relay_provider import RelayProvider
 from operate.cli import OperateApp
 from operate.constants import ZERO_ADDRESS
 from operate.ledger.profiles import OLAS, USDC
-from operate.operate_types import Chain, ChainAmounts, LedgerType
+from operate.operate_types import Chain, LedgerType
 
 from tests.conftest import CASSETTE_WALLET_MNEMONIC, skip_if_relay_rate_limited
 from tests.constants import (
@@ -236,64 +235,18 @@ class TestBridgeManager:
             },
         ]
 
-        timestamp1 = time.time()
-        brr = bridge_manager.bridge_refill_requirements(
-            requests_params=params, force_update=False
-        )
-        timestamp2 = time.time()
-        expected_brr = {
-            "id": brr["id"],
-            "balances": {
-                "gnosis": {wallet_address: {ZERO_ADDRESS: "0", OLAS[Chain.GNOSIS]: "0"}}
-            },
-            "bridge_refill_requirements": brr["bridge_refill_requirements"],
-            "bridge_request_status": [
-                {
-                    "eta": 0,
-                    "message": MESSAGE_QUOTE_ZERO,
-                    "status": ProviderRequestStatus.QUOTE_DONE.value,
-                },
-                {
-                    "eta": 0,
-                    "message": MESSAGE_QUOTE_ZERO,
-                    "status": ProviderRequestStatus.QUOTE_DONE.value,
-                },
-            ],
-            "bridge_total_requirements": brr["bridge_total_requirements"],
-            "expiration_timestamp": brr["expiration_timestamp"],
-            "is_refill_required": False,
-        }
+        requests_ = bridge_manager.quote_requests(params).provider_requests
 
-        assert (
-            brr["balances"]["gnosis"][wallet_address][ZERO_ADDRESS] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["balances"]["gnosis"][wallet_address][OLAS[Chain.GNOSIS]] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["bridge_refill_requirements"]["gnosis"][wallet_address][ZERO_ADDRESS]
-            == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["bridge_refill_requirements"]["gnosis"][wallet_address][
-                OLAS[Chain.GNOSIS]
-            ]
-            == "0"
-        ), "Wrong refill requirements."
-        assert not DeepDiff(
-            brr["bridge_refill_requirements"], brr["bridge_total_requirements"]
-        ), "Wrong refill requirements."
-        assert brr["expiration_timestamp"] >= timestamp1, "Wrong refill requirements."
-        assert (
-            brr["expiration_timestamp"]
-            <= timestamp2 + bridge_manager.bundle_validity_period
-        ), "Wrong refill requirements."
-
-        diff = DeepDiff(brr, expected_brr)
-        if diff:
-            print(diff)
-
-        assert not diff, "Wrong refill requirements."
+        for request in requests_:
+            assert request.status == ProviderRequestStatus.QUOTE_DONE
+            assert request.quote_data is not None
+            assert request.quote_data.eta == 0
+            assert request.quote_data.message == MESSAGE_QUOTE_ZERO
+            requirements = bridge_manager.provider_for(request).requirements(request)
+            assert requirements["gnosis"][wallet_address] == {
+                ZERO_ADDRESS: 0,
+                request.params["from"]["token"]: 0,
+            }
 
     @pytest.mark.flaky(reruns=3, reruns_delay=30)
     @pytest.mark.skipif(
@@ -346,74 +299,16 @@ class TestBridgeManager:
             },
         ]
 
-        timestamp1 = time.time()
         with _skip_if_relay_rate_limited_during(bridge_manager):
-            brr = bridge_manager.bridge_refill_requirements(
-                requests_params=params, force_update=False
-            )
-        timestamp2 = time.time()
-        expected_brr = {
-            "id": brr["id"],
-            "balances": {
-                "ethereum": {
-                    wallet_address: {ZERO_ADDRESS: "0", USDC[Chain.ETHEREUM]: "0"}
-                },
-                "gnosis": {
-                    wallet_address: {ZERO_ADDRESS: "0", OLAS[Chain.GNOSIS]: "0"}
-                },
-            },
-            "bridge_refill_requirements": {
-                "gnosis": {
-                    wallet_address: {ZERO_ADDRESS: "0", OLAS[Chain.GNOSIS]: "0"}
-                },
-            },
-            "bridge_request_status": [
-                {
-                    "eta": None,
-                    "message": brr["bridge_request_status"][0]["message"],
-                    "status": ProviderRequestStatus.QUOTE_FAILED.value,
-                },
-                {
-                    "eta": 0,
-                    "message": MESSAGE_QUOTE_ZERO,
-                    "status": ProviderRequestStatus.QUOTE_DONE.value,
-                },
-            ],
-            "bridge_total_requirements": brr["bridge_total_requirements"],
-            "expiration_timestamp": brr["expiration_timestamp"],
-            "is_refill_required": False,
-        }
+            failed, zero = bridge_manager.quote_requests(params).provider_requests
 
-        assert (
-            brr["balances"]["gnosis"][wallet_address][ZERO_ADDRESS] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["balances"]["gnosis"][wallet_address][OLAS[Chain.GNOSIS]] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["bridge_refill_requirements"]["gnosis"][wallet_address][ZERO_ADDRESS]
-            == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["bridge_refill_requirements"]["gnosis"][wallet_address][
-                OLAS[Chain.GNOSIS]
-            ]
-            == "0"
-        ), "Wrong refill requirements."
-        assert not DeepDiff(
-            brr["bridge_refill_requirements"], brr["bridge_total_requirements"]
-        ), "Wrong refill requirements."
-        assert brr["expiration_timestamp"] >= timestamp1, "Wrong refill requirements."
-        assert (
-            brr["expiration_timestamp"]
-            <= timestamp2 + bridge_manager.bundle_validity_period
-        ), "Wrong refill requirements."
-
-        diff = DeepDiff(brr, expected_brr)
-        if diff:
-            print(diff)
-
-        assert not diff, "Wrong refill requirements."
+        assert failed.status == ProviderRequestStatus.QUOTE_FAILED
+        assert failed.quote_data is not None
+        assert failed.quote_data.eta is None
+        assert failed.quote_data.message
+        assert zero.status == ProviderRequestStatus.QUOTE_DONE
+        assert zero.quote_data is not None
+        assert zero.quote_data.message == MESSAGE_QUOTE_ZERO
 
     @pytest.mark.flaky(reruns=3, reruns_delay=30)
     @pytest.mark.skipif(
@@ -466,87 +361,16 @@ class TestBridgeManager:
             },
         ]
 
-        bundle = bridge_manager.data.last_requested_bundle
-        assert bundle is None, "Unexpected bundle."
-        timestamp1 = time.time()
         with _skip_if_relay_rate_limited_during(bridge_manager):
-            brr = bridge_manager.bridge_refill_requirements(
-                requests_params=params, force_update=False
-            )
-        timestamp2 = time.time()
+            native, olas = bridge_manager.quote_requests(params).provider_requests
 
-        bundle = bridge_manager.data.last_requested_bundle
-        assert bundle is not None, "Unexpected bundle."
-
-        request = bundle.provider_requests[0]
-        bridge = bridge_manager._providers[request.provider_id]
-        assert len(bridge._get_txs(request)) == 1, "Wrong number of transactions."
-
-        request = bundle.provider_requests[1]
-        bridge = bridge_manager._providers[request.provider_id]
-        assert len(bridge._get_txs(request)) == 2, "Wrong number of transactions."
-
-        expected_brr = {
-            "id": brr["id"],
-            "balances": {
-                "ethereum": {
-                    wallet_address: {ZERO_ADDRESS: "0", OLAS[Chain.ETHEREUM]: "0"}
-                }
-            },
-            "bridge_refill_requirements": brr["bridge_refill_requirements"],
-            "bridge_request_status": [
-                {
-                    "eta": brr["bridge_request_status"][0]["eta"],
-                    "message": None,
-                    "status": ProviderRequestStatus.QUOTE_DONE.value,
-                },
-                {
-                    "eta": brr["bridge_request_status"][1]["eta"],
-                    "message": None,
-                    "status": ProviderRequestStatus.QUOTE_DONE.value,
-                },
-            ],
-            "bridge_total_requirements": brr["bridge_total_requirements"],
-            "expiration_timestamp": brr["expiration_timestamp"],
-            "is_refill_required": True,
-        }
-
-        assert (
-            brr["balances"]["ethereum"][wallet_address][ZERO_ADDRESS] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            brr["balances"]["ethereum"][wallet_address][OLAS[Chain.ETHEREUM]] == "0"
-        ), "Wrong refill requirements."
-        assert (
-            int(
-                brr["bridge_refill_requirements"]["ethereum"][wallet_address][
-                    ZERO_ADDRESS
-                ]
-            )
-            > 0
-        ), "Wrong refill requirements."
-        assert (
-            int(
-                brr["bridge_refill_requirements"]["ethereum"][wallet_address][
-                    OLAS[Chain.ETHEREUM]
-                ]
-            )
-            > 0
-        ), "Wrong refill requirements."
-        assert not DeepDiff(
-            brr["bridge_refill_requirements"], brr["bridge_total_requirements"]
-        ), "Wrong refill requirements."
-        assert brr["expiration_timestamp"] >= timestamp1, "Wrong refill requirements."
-        assert (
-            brr["expiration_timestamp"]
-            <= timestamp2 + bridge_manager.bundle_validity_period
-        ), "Wrong refill requirements."
-
-        diff = DeepDiff(brr, expected_brr)
-        if diff:
-            print(diff)
-
-        assert not diff, "Wrong refill requirements."
+        for request, n_txs in ((native, 1), (olas, 2)):
+            assert request.status == ProviderRequestStatus.QUOTE_DONE
+            provider = bridge_manager.provider_for(request)
+            assert len(provider.get_txs(request)) == n_txs
+            requirements = provider.requirements(request)["ethereum"][wallet_address]
+            assert requirements[ZERO_ADDRESS] > 0
+            assert requirements[request.params["from"]["token"]] > 0
 
     @pytest.mark.flaky(reruns=3, reruns_delay=30)
     @pytest.mark.skipif(
@@ -782,40 +606,27 @@ class TestBridgeManager:
             },
         ]
 
-        bundle = bridge_manager.data.last_requested_bundle
-        assert bundle is None, "Wrong bundle."
         with _skip_if_relay_rate_limited_during(bridge_manager):
-            refill_requirements = bridge_manager.bridge_refill_requirements(
-                requests_params=params, force_update=False
-            )
+            (request,) = bridge_manager.quote_requests(params).provider_requests
 
-        for request_status in refill_requirements["bridge_request_status"]:
-            if request_status["message"] == "no routes found":
-                pytest.skip("Provider has no route for this pair.")
-            message = (request_status.get("message") or "").lower()
-            if "liquidity" in message:
-                pytest.skip(
-                    f"External provider liquidity insufficient: {request_status['message']}"
-                )
-            if "swap impact is too high" in message:
-                # Relay rejects the quote when current market depth on the
-                # target chain produces an unworkable price impact (the
-                # SWAP_IMPACT_TOO_HIGH error). It's a real liquidity
-                # condition, not a code regression — skip until depth
-                # recovers, the same way we skip "liquidity" above.
-                pytest.skip(
-                    f"External provider swap impact too high: {request_status['message']}"
-                )
+        quote_message = request.quote_data.message if request.quote_data else None
+        if quote_message == "no routes found":
+            pytest.skip("Provider has no route for this pair.")
+        message = (quote_message or "").lower()
+        if "liquidity" in message:
+            pytest.skip(f"External provider liquidity insufficient: {quote_message}")
+        if "swap impact is too high" in message:
+            # Relay rejects the quote when current market depth on the
+            # target chain produces an unworkable price impact (the
+            # SWAP_IMPACT_TOO_HIGH error). It's a real liquidity
+            # condition, not a code regression — skip until depth
+            # recovers, the same way we skip "liquidity" above.
+            pytest.skip(f"External provider swap impact too high: {quote_message}")
 
-            assert (
-                request_status["status"] == ProviderRequestStatus.QUOTE_DONE
-            ), f"Wrong bundle for params\n{params}"
-
-        bundle = bridge_manager.data.last_requested_bundle
-        assert bundle is not None, "Wrong bundle."
-        assert len(bundle.provider_requests) == 1, "Wrong bundle."
-        request = bundle.provider_requests[0]
-        bridge = bridge_manager._providers[request.provider_id]
+        assert (
+            request.status == ProviderRequestStatus.QUOTE_DONE
+        ), f"Wrong quote for params\n{params}"
+        bridge = bridge_manager.provider_for(request)
 
         if expected_provider_cls is RelayProvider and isinstance(bridge, MayanProvider):
             pytest.skip("Relay had no route, so the Mayan fallback answered.")
@@ -840,9 +651,9 @@ class TestBridgeManager:
                 pytest.skip("Token price could not be retrieved; skipping price check.")
                 return
 
-            refill_amount = refill_requirements["bridge_total_requirements"][
-                from_chain
-            ][wallet_address][from_token]
+            refill_amount = bridge.requirements(request)[from_chain][wallet_address][
+                from_token
+            ]
 
             print(f"{refill_amount=}")
 
@@ -1353,47 +1164,8 @@ class TestQuoteBundleFallbackMultiRequest:
         assert bundle.provider_requests[0].status == ProviderRequestStatus.QUOTE_DONE
 
 
-class TestBridgeTotalRequirementsQuoteFailedSkip:
-    """Unit test for bridge_total_requirements skipping QUOTE_FAILED requests."""
-
-    def test_quote_failed_not_included_in_requirements(self) -> None:
-        """QUOTE_FAILED request's token does NOT appear in total requirements."""
-        mgr = _make_bare_manager()
-
-        # Mock requirements: relay provider returns some requirements
-        relay_mock = mgr._providers[RELAY_PROVIDER_ID]
-
-        relay_mock.requirements.return_value = ChainAmounts(
-            {"ethereum": {_ADDR: {ZERO_ADDRESS: 1000}}}
-        )
-
-        # One failed request, one successful request
-        failed_req = _make_provider_request(
-            provider_id=RELAY_PROVIDER_ID,
-            status=ProviderRequestStatus.QUOTE_FAILED,
-        )
-        success_req = _make_provider_request(
-            provider_id=RELAY_PROVIDER_ID,
-            status=ProviderRequestStatus.QUOTE_DONE,
-        )
-
-        bundle = ProviderRequestBundle(
-            id="rb-totals-test",
-            requests_params=[_route_params(), _route_params()],
-            provider_requests=[failed_req, success_req],
-            timestamp=int(time.time()),
-        )
-
-        result = mgr.bridge_total_requirements(bundle)
-
-        # Only one call to requirements (the success_req) — failed is skipped
-        relay_mock.requirements.assert_called_once_with(success_req)
-        # The result should contain the successful request's amounts
-        assert result == {"ethereum": {_ADDR: {ZERO_ADDRESS: 1000}}}
-
-
 class TestProviderRequestBackCompat:
-    """Ensure old bundles without fallback_provider_ids deserialise safely."""
+    """Ensure old requests without fallback_provider_ids deserialise safely."""
 
     def test_provider_request_without_fallback_field(self) -> None:
         """Old JSON without fallback_provider_ids deserialises correctly."""

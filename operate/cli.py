@@ -593,7 +593,6 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
     def bridge_manager(self) -> BridgeManager:
         """Load bridge manager."""
         manager = BridgeManager(
-            path=self._path / "bridge",
             wallet_manager=self.wallet_manager,
             logger=logger,
         )
@@ -2510,117 +2509,6 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         return await _funding_run_action(
             run_id, lambda manager, rid: manager.cancel(rid)
         )
-
-    @app.post(
-        "/api/bridge/bridge_refill_requirements",
-        dependencies=declares(RouteCheck.LOGIN_REQUIRED),
-    )
-    async def _bridge_refill_requirements(request: Request) -> JSONResponse:
-        """Get the bridge refill requirements."""
-        try:
-            data = await request.json()
-            output = operate.bridge_manager.bridge_refill_requirements(
-                requests_params=data["bridge_requests"],
-                force_update=data.get("force_update", False),
-            )
-
-            return JSONResponse(
-                content=output,
-                status_code=HTTPStatus.OK,
-            )
-        except ValueError as e:
-            logger.error(f"Bridge refill requirements error: {e}")
-            return JSONResponse(
-                content={"error": "Invalid bridge request parameters."},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(
-                f"Bridge refill requirements error: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to get bridge requirements. Please check the logs."
-                },
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
-
-    @app.post("/api/bridge/execute", dependencies=declares(RouteCheck.LOGIN_REQUIRED))
-    async def _bridge_execute(request: Request) -> JSONResponse:
-        """Execute bridge transaction."""
-        try:
-            data = await request.json()
-            output = operate.bridge_manager.execute_bundle(bundle_id=data["id"])
-
-            return JSONResponse(
-                content=output,
-                status_code=HTTPStatus.OK,
-            )
-        except InsufficientFundsException as e:
-            logger.error(
-                f"Bridge execute failed. Insufficient funds: {e}\n{traceback.format_exc()}"
-            )
-            return JSONResponse(
-                content={
-                    "error": "Failed to execute bridge transaction due to insufficient funds.",
-                    **e.to_error_fields(),
-                },
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except ValueError as e:
-            logger.error(f"Bridge execute error: {e}")
-            return JSONResponse(
-                content={"error": "Invalid bundle ID or transaction failed."},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"Bridge execute error: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                content={
-                    "error": "Failed to execute bridge transaction. Please check the logs."
-                },
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
-
-    @app.get("/api/bridge/last_executed_bundle_id")
-    async def _bridge_last_executed_bundle_id(request: Request) -> JSONResponse:
-        """Get last executed bundle id."""
-
-        def _fn() -> JSONResponse:
-            content = {"id": operate.bridge_manager.last_executed_bundle_id()}
-            return JSONResponse(content=content, status_code=HTTPStatus.OK)
-
-        return await run_in_executor(_fn)
-
-    @app.get("/api/bridge/status/{id}")
-    async def _bridge_status(request: Request) -> JSONResponse:
-        """Get bridge transaction status."""
-
-        quote_bundle_id = request.path_params["id"]
-
-        def _fn() -> JSONResponse:
-            output = operate.bridge_manager.get_status_json(bundle_id=quote_bundle_id)
-            return JSONResponse(
-                content=output,
-                status_code=HTTPStatus.OK,
-            )
-
-        try:
-            return await run_in_executor(_fn)
-        except ValueError as e:
-            logger.error(f"Bridge status error: {e}")
-            return JSONResponse(
-                content={"error": "Invalid bundle ID."},
-                status_code=HTTPStatus.BAD_REQUEST,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"Bridge status error: {e}\n{traceback.format_exc()}")
-            return JSONResponse(
-                content={
-                    "error": "Failed to get bridge status. Please check the logs."
-                },
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
 
     @app.post(
         "/api/wallet/recovery/prepare",

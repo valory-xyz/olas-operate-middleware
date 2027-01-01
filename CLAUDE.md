@@ -242,7 +242,7 @@ Every request then needs `Authorization: Bearer dev-token`, and every write a JS
   - Service CRUD and deployment operations
   - Wallet and Safe management
   - Recovery workflows
-  - Bridge operations for cross-chain transfers
+  - Funding runs (one deposit, bridged and swapped into what Pearl needs)
 - `launch.py`: reads the launch config from stdin, `detach_stdin` (stdin to the null device, and on Windows the standard input handle too), and the middleware that requires its token on every request and a JSON `Content-Type` on every write
 - `route_checks.py`: `declares()`, the account, login, logout and password checks a route declares, run in order before the handler
 - `request_log.py`: `RequestSummaryMiddleware`, one `<METHOD> <route template> <status> <ms>ms` line per write or failed request (uvicorn's access log is off; no body is logged)
@@ -269,7 +269,7 @@ The rules' one full description; Pearl's export redactor (`electron/utils/saniti
 - Cases: `operate/data/redaction_vectors.json` (fake values only, allowlisted by path in `.gitleaks.toml`). Pearl tests its redactor against the pinned middleware's copy of this file and against its fixture copy (`middlewareVectors` in `frontend/tests/electron/fixtures/redaction_fakes.json`), which must equal it; change the rules, this file and that copy together
 
 **Bridge Management (`operate/bridge/`)**
-- `bridge_manager.py`: Orchestrates cross-chain token transfers; `quote_requests` quotes without touching the cached Transak/bridge bundle
+- `bridge_manager.py`: Picks the providers of a route, quotes it (`quote_requests`) and executes single requests (`execute_request`). Only the funding run uses it; it has no routes and stores nothing
 - `providers/`: Relay, Mayan, native bridge and Balancer implementations. Balancer (`balancer_provider.py`) does same-chain swaps through pools listed in `BALANCER_POOLS`, e.g. xDAI -> OLAS on Gnosis, which Relay cannot route. Relay status is tracked by the quote's `requestId` via `GET /intents/status/v3`
 
 **Funding Run (`operate/funding_run/`)**

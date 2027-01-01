@@ -219,9 +219,8 @@ end up; quoting, monitoring and execution are shared:
    checks it again before creating the Safe (see
    [`POST /api/funding_run`](api.md#post-apifunding_run)).
 
-Routing reuses the bridge providers through `BridgeManager.quote_requests`,
-which never touches the Transak/bridge flow's cached bundle. One run exists at
-a time. The run is persisted in `funding_runs/<id>.json` (with
+Routing goes through the bridge providers (`BridgeManager.quote_requests` and
+`execute_request`). One run exists at a time. The run is persisted in `funding_runs/<id>.json` (with
 `funding_runs/active.json` pointing at the live one and indexing each
 service's latest completed `onboard` run), and every transition is
 stored before its side effect: after a restart a step with a recorded UserOp
