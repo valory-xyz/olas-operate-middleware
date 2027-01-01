@@ -234,7 +234,7 @@ def _full_disk_halfway(_: Path, target: Path) -> None:
 def test_failed_backup_copy_leaves_no_partial_backup(
     tmp_path: Path, has_newest_backup: bool
 ) -> None:
-    """The newest backup is always a whole one, as only that one may be used."""
+    """A failed copy leaves no newest backup, rather than a partial one."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
     key.path = tmp_path / "key.json"
     key.store()

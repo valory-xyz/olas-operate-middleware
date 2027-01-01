@@ -34,7 +34,6 @@ from aea_ledger_ethereum import LedgerApi
 from halo import Halo  # type: ignore[import]
 from web3.exceptions import Web3Exception
 
-from operate.account.user import UserAccount
 from operate.constants import (
     DEFAULT_TIMEOUT,
     IPFS_ADDRESS,
@@ -507,19 +506,15 @@ def configure_local_config(  # pragma: no cover
 def ask_password_if_needed(operate: "OperateApp") -> None:
     """Ask password if needed."""
     if operate.user_account is None:
-        # A new account next to this data would stop every later start.
-        if operate.account_status == "missing":
-            print(
-                f"\nNo account created: {operate._path / USER_JSON} is missing, but other account data exists.\n"
-            )
+        # Before the password is asked for, which would be for nothing.
+        refusal = operate.account_refusal
+        if refusal is not None:
+            print(f"\n{refusal} ({operate._path / USER_JSON})\n")
             sys.exit(1)
         print_section("Set up local user account")
         print("Creating a new local user account...")
         password = ask_confirm_password()
-        UserAccount.new(
-            password=password,
-            path=operate._path / USER_JSON,
-        )
+        operate.create_user_account(password=password)
     else:
         _password = None
         while _password is None:

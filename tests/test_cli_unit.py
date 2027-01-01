@@ -132,6 +132,7 @@ def _make_mock_operate() -> MagicMock:
     type(m).account_status = PropertyMock(
         side_effect=lambda: "none" if m.user_account is None else "ready"
     )
+    type(m).account_refusal = OperateApp.account_refusal
     m.password_limiter = PasswordLimiter(load_account=lambda: m.user_account)
     # The real method, so the route's password change goes through the limiter.
     m.update_password = functools.partial(OperateApp.update_password, m)

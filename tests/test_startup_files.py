@@ -850,6 +850,24 @@ class TestAccountStatus:
             assert app.account_status == "missing"
         assert "Could not list all of" in caplog.text
 
+    @pytest.mark.parametrize(
+        ("file", "reason"),
+        [
+            ("user.json", "Account already exists"),
+            ("keys/0x1", "The account file is missing"),
+        ],
+    )
+    def test_no_account_is_created_next_to_account_data(
+        self, empty_home: Path, file: str, reason: str
+    ) -> None:
+        """Whoever asks for it, and nothing is written."""
+        app = OperateApp(home=empty_home)
+        write_file(empty_home, file, USER)
+        before = _snapshot(empty_home)
+        with pytest.raises(FileExistsError, match=reason):
+            app.create_user_account(password=PASSWORD)
+        assert _snapshot(empty_home) == before
+
     def test_none(self, empty_home: Path) -> None:
         """Empty folders, preferences and the system's own files are no account data."""
         write_file(empty_home, "pearl_store.json", STORE)

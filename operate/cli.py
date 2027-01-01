@@ -436,7 +436,10 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             return None
 
     def create_user_account(self, password: str) -> UserAccount:
-        """Create a user account."""
+        """Create a user account; raises if ``account_refusal`` gives a reason."""
+        refusal = self.account_refusal
+        if refusal is not None:
+            raise FileExistsError(refusal)
         self.password = password
         return UserAccount.new(
             password=password,
@@ -594,6 +597,16 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         if self.user_account is not None:
             return "ready"
         return "missing" if holds_account_data(self._path) else "none"
+
+    @property
+    def account_refusal(self) -> t.Optional[str]:
+        """Why no account may be created here, if so."""
+        refusals: t.Dict[AccountStatus, t.Optional[str]] = {
+            "ready": "Account already exists.",
+            "missing": "The account file is missing, but other account data exists.",
+            "none": None,
+        }
+        return refusals[self.account_status]
 
     @property
     def keys_manager(self) -> KeysManager:
@@ -1031,17 +1044,10 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
     )
     async def _setup_account(request: Request) -> t.Dict:
         """Setup account."""
-        status = operate.account_status
-        if status != "none":
+        refusal = operate.account_refusal
+        if refusal is not None:
             return JSONResponse(
-                content={
-                    "error": (
-                        "Account already exists."
-                        if status == "ready"
-                        else "The account file is missing, but other account data exists."
-                    )
-                },
-                status_code=HTTPStatus.CONFLICT,
+                content={"error": refusal}, status_code=HTTPStatus.CONFLICT
             )
 
         password = (await request.json()).get("password")

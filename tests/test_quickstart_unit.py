@@ -580,25 +580,19 @@ class TestLoadLocalConfig:
 class TestAskPasswordIfNeeded:
     """Tests for ask_password_if_needed."""
 
-    @patch("operate.quickstart.run_service.UserAccount")
     @patch(
         "operate.quickstart.run_service.ask_confirm_password", return_value="newpass"
     )
-    @patch("operate.quickstart.run_service.print_section")
     def test_no_user_account_creates_new(
-        self,
-        mock_section: MagicMock,
-        mock_confirm: MagicMock,
-        mock_ua: MagicMock,
+        self, mock_confirm: MagicMock, tmp_path: Path
     ) -> None:
-        """When user_account is None, creates new account."""
-        operate = MagicMock()
-        operate.user_account = None
-        operate._path = Path("/fake/path")
+        """A first-time user gets an account with the password they chose."""
+        operate = OperateApp(home=tmp_path)
 
         ask_password_if_needed(operate)
 
-        mock_ua.new.assert_called_once()
+        assert operate.user_account is not None
+        assert operate.user_account.is_valid("newpass")
         assert operate.password == "newpass"  # nosec B105
 
     @patch(
@@ -633,14 +627,14 @@ class TestAskPasswordIfNeeded:
     def test_stops_when_only_the_account_file_is_missing(
         self, tmp_path: Path, file: str, capsys: pytest.CaptureFixture
     ) -> None:
-        """A new account would stop every later start, so nothing is written."""
+        """It exits with an error and writes nothing."""
         write_file(tmp_path, file, "data")
         operate = OperateApp(home=tmp_path)
         before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
         with pytest.raises(SystemExit) as raised:
             ask_password_if_needed(operate)
         assert raised.value.code == 1
-        assert "user.json is missing, but other account data exists" in (
+        assert "The account file is missing, but other account data exists." in (
             capsys.readouterr().out
         )
         assert {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == before
