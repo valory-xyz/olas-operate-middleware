@@ -495,6 +495,25 @@ class TestMigrateServices:
         with pytest.raises(RuntimeError, match="bafybei"):
             manager.migrate_services(mock_service_manager)
 
+    def test_one_failed_service_does_not_stop_the_others(self, tmp_path: Path) -> None:
+        """The failure is logged with its folder, and the next one is migrated."""
+        folders = [tmp_path / "sc-1", tmp_path / "sc-2"]
+        for folder in folders:
+            folder.mkdir()
+        logger = MagicMock()
+        manager = MigrationManager(home=tmp_path, logger=logger)
+        with patch.object(
+            manager, "_migrate_service", side_effect=[ValueError("bad config"), True]
+        ) as migrate:
+            manager.migrate_services(MagicMock(path=tmp_path))
+
+        failed, migrated = (call.args[0] for call in migrate.call_args_list)
+        assert {failed, migrated} == set(folders)
+        (error,) = (call.args[0] for call in logger.error.call_args_list)
+        assert f"Failed to migrate service: {failed.name}." in error
+        assert "bad config" in error
+        logger.info.assert_any_call(f"Folder {migrated} has been migrated.")
+
 
 class TestMigratePearlStore:
     """Tests for MigrationManager.migrate_pearl_store."""

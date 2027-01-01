@@ -364,10 +364,10 @@ class TestRestore:
     @pytest.mark.parametrize(
         ("content", "reason"),
         [
-            ('{"password_hash": "private"', "not valid JSON at line 1 column"),
-            ('["private"]', "not a JSON object"),
+            ('{"password_hash": "file-content"', "not valid JSON at line 1 column"),
+            ('["file-content"]', "not a JSON object"),
             ('{"password_hash": ""}', "fields are missing or not usable"),
-            ("\x00private", "not valid JSON"),
+            ("\x00file-content", "not valid JSON"),
         ],
     )
     def test_reason_is_logged_without_content(
@@ -377,16 +377,16 @@ class TestRestore:
         _write(home, "user.json", content)
         assert _failure(home).file == Path("user.json")
         assert f"user.json is damaged: {reason}" in caplog.text
-        assert "private" not in caplog.text
+        assert "file-content" not in caplog.text
 
     def test_unusable_value_is_logged_without_content(
         self, home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An error's message can hold the value, so only its type is logged."""
-        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": "private"})
+        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": "file-content"})
         _check(home)
         assert "deployment.json is damaged: ValueError." in caplog.text
-        assert "private" not in caplog.text
+        assert "file-content" not in caplog.text
 
     def test_short_windows_lock_does_not_keep_damaged_settings(
         self, home: Path
