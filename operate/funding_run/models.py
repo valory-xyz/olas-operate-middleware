@@ -140,8 +140,17 @@ class FundingRun(LocalResource):  # pylint: disable=too-many-instance-attributes
     required_amount: t.Optional[BigInt] = None
     # Part of required_amount that is buffer; see FUNDING_RUN_BUFFER_BPS.
     buffer_amount: t.Optional[BigInt] = None
+    # Part of required_amount that stays on the source chain, bought by no request.
+    direct_amount: t.Optional[BigInt] = None
     # See FundingRunManager._exact_token.
     exact: t.Optional[bool] = None
+    # Buffer of the amount shown when the deposit arrived, in source-token units.
+    shown_buffer: t.Optional[BigInt] = None
+    # Request id -> the price later ones are held against, in the token it pays.
+    start_prices: t.Dict[str, BigInt] = field(default_factory=dict)
+    # Request id -> what it used of shown_buffer, in source-token units.
+    extra_costs: t.Dict[str, BigInt] = field(default_factory=dict)
+    price_stop: t.Optional[t.Dict[str, str]] = None
     received_amount: BigInt = field(default_factory=lambda: BigInt(0))
     # Same-chain runs: deposit-wallet balance at creation; only growth above it counts.
     receive_baseline: t.Optional[BigInt] = None
@@ -160,8 +169,8 @@ class FundingRun(LocalResource):  # pylint: disable=too-many-instance-attributes
     # Block the UserOp was built at: its EntryPoint event cannot be earlier.
     user_op_block: t.Optional[int] = None
     source_tx_hash: t.Optional[str] = None
-    # Stored before a native-source request is sent: if the process stops
-    # mid-send, the request is reported as interrupted instead of resent.
+    # Stored before requests are sent. If the process stops mid-send, a request
+    # is reported as interrupted; a UserOp is recorded only for the ones in it.
     sending_request_ids: t.List[str] = field(default_factory=list)
     # EIP-7702 bookkeeping, both authorizations are bound to source_chain.
     delegation_auth_nonce: t.Optional[int] = None
@@ -169,6 +178,14 @@ class FundingRun(LocalResource):  # pylint: disable=too-many-instance-attributes
     delegation_cleared: t.Optional[bool] = None
     finished_at: t.Optional[int] = None
     version: int = 1
+
+    @classmethod
+    def from_json(cls, obj: t.Dict) -> "FundingRun":
+        """Load, defaulting the prices an older run does not carry."""
+        return t.cast(
+            FundingRun,
+            super().from_json({"start_prices": {}, "extra_costs": {}, **obj}),
+        )
 
     def step(self, step_id: str) -> FundingRunStep:
         """Get a step by id."""

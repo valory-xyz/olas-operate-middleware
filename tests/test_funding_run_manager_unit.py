@@ -122,7 +122,10 @@ class _Crash(BaseException):
 
 
 class FakeProvider:
-    """Deterministic provider: 1 from-unit per to-unit, GAS native per request."""
+    """Deterministic provider: 1 from-unit per to-unit, GAS native per request.
+
+    A price set in the bridge's `rises` is added by the next quote.
+    """
 
     def __init__(self, bridge: "FakeBridge") -> None:
         """Bind to the owning bridge."""
@@ -132,7 +135,7 @@ class FakeProvider:
         """Source amounts: 1:1 in the from token, plus GAS native."""
         chain = request.params["from"]["chain"]
         token = request.params["from"]["token"]
-        amount = request.params["from"].get("amount", request.params["to"]["amount"])
+        amount = _paid(request)
         result = {NATIVE: GAS}
         result[token] = result.get(token, 0) + amount
         return {chain: {EOA: result}}
@@ -155,7 +158,7 @@ class FakeProvider:
             elapsed_time=0,
             message=None,
             timestamp=int(time.time()),
-            provider_data={},
+            provider_data=self.bridge.price_of(request.params),
         )
 
     def execute(self, request: ProviderRequest) -> None:
@@ -197,6 +200,8 @@ class FakeProvider:
             ProviderRequestStatus.EXECUTION_UNKNOWN,
         ):
             request.status = outcome
+            if outcome == ProviderRequestStatus.EXECUTION_DONE:
+                self.bridge.settle(request)
         return {"tx_hash": "0x" + "e" * 64, "explorer_link": "https://relay.link/x"}
 
     def failure_state(self, request: ProviderRequest) -> FailureState:
@@ -206,11 +211,19 @@ class FakeProvider:
         return FailureState.FINAL
 
 
+def _paid(request: ProviderRequest) -> int:
+    """What a quoted request takes, without gas."""
+    assert request.quote_data is not None
+    rise = (request.quote_data.provider_data or {}).get("rise", 0)
+    from_, to = request.params["from"], request.params["to"]
+    return int(from_.get("amount", to["amount"] + rise))
+
+
 def _deposit_tx(request: ProviderRequest) -> t.Dict:
     to = request.params["to"]
     return {
         "to": "0x" + "c" * 40,
-        "value": int(to["amount"]),
+        "value": _paid(request),
         "data": "0x" + to["chain"].encode().hex() + to["token"][2:].lower(),
     }
 
@@ -236,10 +249,30 @@ class FakeBridge:
         self.fail_execute = False
         self.output_shortfall = 0
         self.quote_count = 0
+        self.balances: t.Dict[t.Tuple[Chain, str], int] = {}
+
+        self.rises: t.Dict[str, int] = {}
+        self.no_quote_for: t.Set[str] = set()
+
+    def price_of(self, params: t.Dict) -> t.Dict:
+        """Provider data of a quote: what it costs beyond 1:1."""
+        return {"rise": self.rises.get(params["to"]["token"], 0)}
+
+    def settle(self, request: ProviderRequest) -> None:
+        """Move what a request paid and delivered, for swaps and arriving funds."""
+        from_, to = request.params["from"], request.params["to"]
+        if from_["chain"] == to["chain"] == "polygon":
+            self._add(from_, -_paid(request))
+        self._add(to, int(from_.get("amount", to["amount"])))
+
+    def _add(self, side: t.Dict, amount: int) -> None:
+        key = (Chain(side["chain"]), side["token"])
+        self.balances[key] = self.balances.get(key, 0) + amount
 
     def quote_requests(self, requests_params: t.List[t.Dict]) -> FakeBundle:
         """Quote each request."""
         self.quoted.extend(requests_params)
+        refused = self.no_quote_for
         return FakeBundle(
             [
                 ProviderRequest(
@@ -248,7 +281,7 @@ class FakeBridge:
                     id=f"r-{uuid.uuid4()}",
                     status=(
                         ProviderRequestStatus.QUOTE_FAILED
-                        if self.fail_quote
+                        if self.fail_quote or params["to"]["token"] in refused
                         else ProviderRequestStatus.QUOTE_DONE
                     ),
                     quote_data=QuoteData(
@@ -256,7 +289,7 @@ class FakeBridge:
                         elapsed_time=0,
                         message="no route" if self.fail_quote else None,
                         timestamp=int(time.time()),
-                        provider_data={},
+                        provider_data=self.price_of(params),
                     ),
                     execution_data=None,
                 )
@@ -270,7 +303,9 @@ class FakeBridge:
 
     swap_source_token = staticmethod(BridgeManager.swap_source_token)
 
-    def execute_request(self, request: ProviderRequest) -> None:
+    def execute_request(
+        self, request: ProviderRequest, on_signed: t.Callable[[], None]
+    ) -> None:
         """Execute through the provider."""
         self.provider.execute(request)
 
@@ -280,7 +315,6 @@ class Env:
 
     def __init__(self, tmp_path: Path, safes: t.Optional[t.Dict] = None) -> None:
         """Wire a manager to fakes under `tmp_path`."""
-        self.balances: t.Dict[t.Tuple[Chain, str], int] = {}
         self.safe_balances: t.Dict[t.Tuple[Chain, str], int] = {}
         self.wallet = MagicMock()
         self.wallet.address = EOA
@@ -304,6 +338,7 @@ class Env:
         wallet_manager = MagicMock()
         wallet_manager.load.return_value = self.wallet
         self.bridge = FakeBridge()
+        self.balances: t.Dict[t.Tuple[Chain, str], int] = self.bridge.balances
         self.funding_manager = MagicMock()
         self.funding_manager.master_eoa_lock = threading.Lock()
         self.service = MagicMock()
@@ -973,8 +1008,9 @@ class TestQuote:
 
         run = _deposit_run(env)
 
-        # Two swaps USDC->OLAS/pUSD on Polygon: carrier 40+10, native 2*GAS.
-        native = 2 * GAS + _overhead(n_assets=3)
+        # Two swaps USDC->OLAS/pUSD on Polygon: carrier 40+10, native 2*GAS. The
+        # Safe step moves both, what is left of the USDC and the native coin.
+        native = 2 * GAS + _overhead(n_assets=4)
         clear = CLEAR_DELEGATION_GAS_RESERVE[Chain.BASE]
         # Source leg: carrier, native and (b2) clearing reserve, each GAS extra.
         assert run.required_amount == (
@@ -1061,6 +1097,7 @@ class TestQuote:
         assert env.reload(run).status == FundingRunStatus.PROCESSING
 
         restarted = Env(tmp_path)
+        restarted.balances.update(env.balances)
         restarted.manager.tick()
 
         assert restarted.sender.prepare_batch.call_args.args[2] == 2_500_000
@@ -1324,7 +1361,7 @@ class TestQuote:
         # One swap (GAS native) plus the transfer gas of the other modes, with
         # no reserve or Safe-creation term.
         assert run.step(STEP_NATIVE).amount == GAS + _overhead(
-            n_assets=2, with_safe=True, eoa_native=POLYGON_RESERVE
+            n_assets=3, with_safe=True, eoa_native=POLYGON_RESERVE
         )
 
     def test_run_json_names_the_onboarded_service(self, tmp_path: Path) -> None:
@@ -1431,7 +1468,7 @@ class TestQuote:
         assert sources == {OLAS[Chain.GNOSIS]: NATIVE, GNOSIS_USDC_E: GNOSIS_USDC}
         assert _gnosis_legs(run) == {
             GNOSIS_USDC: 5,
-            NATIVE: 10 + 2 * GAS + _gnosis_overhead(n_assets=3),
+            NATIVE: 10 + 2 * GAS + _gnosis_overhead(n_assets=4),
         }
 
     def test_gnosis_native_source_needs_no_source_leg(self, tmp_path: Path) -> None:
@@ -2773,9 +2810,9 @@ class TestExecution:
         seen: t.List[bool] = []
         original = env.bridge.execute_request
 
-        def _execute(request: ProviderRequest) -> None:
+        def _execute(request: ProviderRequest, on_signed: t.Callable[[], None]) -> None:
             seen.append(env.funding_manager.master_eoa_lock.locked())
-            original(request)
+            original(request, on_signed)
 
         env.bridge.execute_request = _execute  # type: ignore[method-assign]
         _all_succeed(env)
@@ -2789,12 +2826,14 @@ class TestExecution:
 # ---------------------------------------------------------------------------
 
 
-def _native_leg(run: FundingRun) -> ProviderRequest:
+def _sweep_leg(run: FundingRun) -> ProviderRequest:
+    """The source request that takes the leftover along."""
+    usdc_swap = any(r.params["from"]["token"] != NATIVE for r in run.swap_requests)
     (leg,) = [
         r
         for r in run.source_requests
         if r.params["to"]["chain"] == run.destination_chain
-        and r.params["to"]["token"] == NATIVE
+        and r.params["to"]["token"] == (POLYGON_USDC if usdc_swap else NATIVE)
     ]
     return leg
 
@@ -2809,33 +2848,42 @@ def _overfunded(env: Env, extra: int, **kwargs: t.Any) -> FundingRun:
 
 
 class TestSweep:
-    """Everything received beyond the raw quote reaches the destination as native."""
+    """Everything received beyond the raw quote reaches the destination in one coin."""
 
     @pytest.mark.usefixtures("_buffered")
-    def test_surplus_resizes_native_leg_to_exact_input(self, tmp_path: Path) -> None:
-        """Unused buffer + overpayment ride the native leg; the gas cap does not."""
+    @pytest.mark.parametrize(
+        ("amounts", "step_id", "symbol"),
+        [
+            ({POLYGON_OLAS: 40, POLYGON_PUSD: 10}, STEP_BRIDGE, "USDC"),
+            ({POLYGON_USDC: 50}, STEP_NATIVE, "POL"),
+        ],
+        ids=["usdc-swap", "no-swap"],
+    )
+    def test_surplus_resizes_one_leg_to_exact_input(
+        self, tmp_path: Path, amounts: t.Dict[str, int], step_id: str, symbol: str
+    ) -> None:
+        """Unused buffer + overpayment ride one leg in the coin a later swap pays with."""
         env = Env(tmp_path)
-        run = _overfunded(env, extra=1_000)
+        run = _overfunded(env, extra=1_000, amounts=amounts)
+        assert env.manager.run_json(run)["quote"]["leftover_symbol"] == symbol
         buffer = int(run.buffer_amount or 0)
-        leg = _native_leg(run)
-        carrier_id = next(
-            r.id for r in run.source_requests if r.params["to"]["token"] == POLYGON_USDC
-        )
+        leg = _sweep_leg(run)
+        other_ids = {r.id for r in run.source_requests} - {leg.id}
         _all_succeed(env)
 
         run = env.tick_until(run, FundingRunStatus.COMPLETED)
 
-        swept = _native_leg(run)
+        swept = _sweep_leg(run)
         assert swept.id != leg.id
         assert swept.params["from"]["amount"] == (
             leg.params["to"]["amount"] + buffer + 1_000
         )
         assert swept.params["to"]["amount"] == leg.params["to"]["amount"]
-        assert carrier_id in [r.id for r in run.source_requests]
+        assert other_ids < {r.id for r in run.source_requests}
         (_, calls, cap), _ = env.sender.prepare_batch.call_args
         assert cap == GAS_ABSTRACTION_USDC_CAP[Chain.BASE]
         assert len(calls) == len(run.source_requests)
-        assert run.step(STEP_NATIVE).request_ids == [swept.id]
+        assert run.step(step_id).request_ids == [swept.id]
         env.wallet.create_safe_and_transfer_excess.assert_called_once()
 
     def test_no_surplus_no_requote(self, tmp_path: Path) -> None:
@@ -2868,7 +2916,7 @@ class TestSweep:
         _all_succeed(env)
         run = env.tick_until(run, FundingRunStatus.COMPLETED)
 
-        leg = _native_leg(run)
+        leg = _sweep_leg(run)
         assert leg.params["from"].get("amount", leg.params["to"]["amount"]) == (
             leg.params["to"]["amount"] + swept
         )
@@ -2902,7 +2950,7 @@ class TestSweep:
         env.sender.prepare_batch.side_effect = _Crash()
         with pytest.raises(_Crash):
             env.manager.tick()  # the process dies after the sweep re-quote
-        swept = _native_leg(env.reload(run))
+        swept = _sweep_leg(env.reload(run))
         assert swept.params["from"]["amount"] == swept.params["to"]["amount"] + 1_000
 
         restarted = Env(tmp_path)
@@ -2910,7 +2958,7 @@ class TestSweep:
         restarted.manager.tick()
 
         run = restarted.reload(run)
-        assert _native_leg(run).id == swept.id
+        assert _sweep_leg(run).id == swept.id
         assert restarted.bridge.quoted == []
         (_, calls, _), _ = restarted.sender.prepare_batch.call_args
         assert len(calls) == len(run.source_requests)
@@ -2921,10 +2969,12 @@ class TestSweep:
         """Only an unsent source leg is resized: what was sent already spent its share."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
-        carrier = next(
-            r for r in run.source_requests if r.params["to"]["token"] == POLYGON_USDC
+        native = next(
+            r
+            for r in run.source_requests
+            if r.params["to"] == {**r.params["to"], "chain": "polygon", "token": NATIVE}
         )
-        env.bridge.provider.execute(carrier)
+        env.bridge.provider.execute(native)
         run.store()
         quoted = len(env.bridge.quoted)
 
@@ -2932,7 +2982,7 @@ class TestSweep:
 
         run = env.reload(run)
         assert len(env.bridge.quoted) == quoted
-        assert "amount" not in _native_leg(run).params["from"]
+        assert "amount" not in _sweep_leg(run).params["from"]
 
     def test_native_source_sweeps_tx_value_only(self, tmp_path: Path) -> None:
         """A native leg spends its tx value plus the surplus; its gas stays apart."""
@@ -2940,13 +2990,13 @@ class TestSweep:
         run = _overfunded(
             env, extra=100, source_token=NATIVE, amounts={POLYGON_OLAS: 40}
         )
-        leg = _native_leg(run)
+        leg = _sweep_leg(run)
         env.bridge.outcomes[NATIVE] = ProviderRequestStatus.EXECUTION_DONE
         env.bridge.outcomes[POLYGON_OLAS] = ProviderRequestStatus.EXECUTION_DONE
 
         run = env.tick_until(run, FundingRunStatus.COMPLETED)
 
-        swept = _native_leg(run)
+        swept = _sweep_leg(run)
         value = _deposit_tx(leg)["value"]
         margin = GAS * len(run.source_requests)  # the quoted gas, held back again
         assert swept.params["from"]["amount"] == value + 100 - margin
@@ -2972,26 +3022,26 @@ class TestSweep:
         """The requested tokens still arrive if the exact-input quote fails."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
-        leg = _native_leg(run)
+        leg = _sweep_leg(run)
         env.bridge.fail_quote = True
 
         env.manager.tick()
 
         run = env.reload(run)
-        assert _native_leg(run).id == leg.id
-        assert _native_leg(run).execution_data is not None
+        assert _sweep_leg(run).id == leg.id
+        assert _sweep_leg(run).execution_data is not None
         assert _logged(env, "not swept")
 
     def test_retry_sweeps_what_is_left(self, tmp_path: Path) -> None:
         """A failed attempt that cost funds shrinks the sweep instead of failing again."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
-        unswept = _native_leg(run).params["to"]["amount"]
+        unswept = _sweep_leg(run).params["to"]["amount"]
         env.sender.prepare_batch.side_effect = GasAbstractionError("bundler down")
         env.manager.tick()
         run = env.reload(run)
         assert run.status == FundingRunStatus.FAILED
-        assert _native_leg(run).params["from"]["amount"] == unswept + 1_000
+        assert _sweep_leg(run).params["from"]["amount"] == unswept + 1_000
 
         env.balances[(Chain.BASE, BASE_USDC)] -= 400  # e.g. paymaster fees
         env.sender.prepare_batch.side_effect = None
@@ -3001,20 +3051,20 @@ class TestSweep:
         assert unswept in [p["to"]["amount"] for p in retried]
         env.manager.tick()
 
-        assert _native_leg(env.reload(run)).params["from"]["amount"] == unswept + 600
+        assert _sweep_leg(env.reload(run)).params["from"]["amount"] == unswept + 600
 
     def test_sweep_that_would_deliver_less_is_not_used(self, tmp_path: Path) -> None:
         """The exact-input quote must deliver at least what the quoted leg promised."""
         env = Env(tmp_path)
         run = _overfunded(env, extra=1_000)
-        leg = _native_leg(run)
+        leg = _sweep_leg(run)
         env.bridge.output_shortfall = 1_001
 
         env.manager.tick()
 
         run = env.reload(run)
-        assert _native_leg(run).id == leg.id
-        assert _native_leg(run).execution_data is not None
+        assert _sweep_leg(run).id == leg.id
+        assert _sweep_leg(run).execution_data is not None
         assert run.unswept_to_amount is None
         assert _logged(env, "would deliver less")
 
@@ -3029,13 +3079,13 @@ class TestSweep:
             destination_chain="polygon",
         )
         assert STEP_SAFE in [s.id for s in run.steps]
-        leg = _native_leg(run)
+        leg = _sweep_leg(run)
         balance = _required(run) + 100
         env.balances[(Chain.BASE, NATIVE)] = balance
         env.bridge.outcomes[NATIVE] = ProviderRequestStatus.EXECUTION_DONE
         run = env.tick_until(run, FundingRunStatus.COMPLETED)
 
-        swept = _native_leg(run)
+        swept = _sweep_leg(run)
         gas = GAS * len(run.source_requests)
         assert swept.params["from"]["amount"] == _deposit_tx(leg)["value"] + 100 - gas
         sent = sum(_deposit_tx(r)["value"] for r in run.source_requests)

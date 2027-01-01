@@ -2486,7 +2486,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
     async def _refresh_funding_run_quote(run_id: str) -> JSONResponse:
-        """Re-quote a run awaiting its deposit."""
+        """Re-quote a run awaiting its deposit, or stopped by its price."""
         return await _funding_run_action(
             run_id, lambda manager, rid: manager.refresh_quote(rid)
         )
@@ -2495,10 +2495,18 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         "/api/funding_run/{run_id}/retry",
         dependencies=declares(RouteCheck.LOGIN_REQUIRED),
     )
-    async def _retry_funding_run(run_id: str) -> JSONResponse:
-        """Resume a failed run at its failed step."""
+    async def _retry_funding_run(run_id: str, request: Request) -> JSONResponse:
+        """Resume a failed run, after a price stop up to the accepted amount."""
+        try:
+            data = await request.json() if await request.body() else {}
+            accepted_amount = data.get("accepted_amount")
+        except (ValueError, AttributeError):
+            return JSONResponse(
+                content={"error": MSG_INVALID_FUNDING_RUN},
+                status_code=HTTPStatus.BAD_REQUEST,
+            )
         return await _funding_run_action(
-            run_id, lambda manager, rid: manager.retry(rid)
+            run_id, lambda manager, rid: manager.retry(rid, accepted_amount)
         )
 
     @app.delete(

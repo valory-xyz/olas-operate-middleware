@@ -1219,15 +1219,20 @@ class TestFundingRunRoutes:
         assert response.status_code == HTTPStatus.NOT_FOUND
 
     @pytest.mark.parametrize(
-        ("method", "suffix", "action"),
+        ("method", "suffix", "action", "args"),
         [
-            ("post", "/refresh_quote", "refresh_quote"),
-            ("post", "/retry", "retry"),
-            ("delete", "", "cancel"),
+            ("post", "/refresh_quote", "refresh_quote", ()),
+            ("post", "/retry", "retry", (None,)),
+            ("delete", "", "cancel", ()),
         ],
     )
     def test_run_actions_delegate_and_map_409(
-        self, client: TestClient, method: str, suffix: str, action: str
+        self,
+        client: TestClient,
+        method: str,
+        suffix: str,
+        action: str,
+        args: t.Tuple[None, ...],
     ) -> None:
         """Each action calls the manager; a wrong state is a 409."""
         from operate.funding_run.manager import (  # pylint: disable=import-outside-toplevel
@@ -1246,9 +1251,36 @@ class TestFundingRunRoutes:
             response = getattr(client, method)(url)
             assert response.status_code == HTTPStatus.OK
             assert response.json() == self.RUN_JSON
-            call.assert_called_once_with("fr-x")
+            call.assert_called_once_with("fr-x", *args)
             call.side_effect = FundingRunConflictError("wrong state")
             assert getattr(client, method)(url).status_code == HTTPStatus.CONFLICT
+
+    def test_retry_passes_the_accepted_amount_on(self, client: TestClient) -> None:
+        """The amount reaches the manager as sent."""
+        with (
+            mock.patch("operate.cli.FundingRunManager.retry") as retry,
+            mock.patch(
+                "operate.cli.FundingRunManager.run_json", return_value=self.RUN_JSON
+            ),
+        ):
+            response = client.post(
+                "/api/funding_run/fr-x/retry", json={"accepted_amount": "15"}
+            )
+        assert response.status_code == HTTPStatus.OK
+        retry.assert_called_once_with("fr-x", "15")
+
+    @pytest.mark.parametrize(
+        "body", [b"not json", b"[]", b"null", b'{"accepted_amount": "1.5"}']
+    )
+    def test_retry_rejects_a_bad_body(self, client: TestClient, body: bytes) -> None:
+        """A body that is no object, or an amount that is no whole number, is a 400."""
+        response = client.post(
+            "/api/funding_run/fr-x/retry",
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert response.json() == {"error": "Invalid funding run request."}
 
     def test_create_rejects_non_json_body(self, client: TestClient) -> None:
         """A body that is not JSON at all is a 400, not a 500."""

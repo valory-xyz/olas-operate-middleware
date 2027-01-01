@@ -28,6 +28,10 @@ into the tokens Pearl needs on the destination chain:
 It is a persisted state machine advanced by one background loop. Every
 transition is stored before its side effect, and a step with a recorded
 UserOp hash, tx hash or Relay requestId is reconciled, never blindly resent.
+
+Every price after the deposit arrived is held against the amount shown then. A
+rise that its buffer cannot pay stops the run before anything is sent (a "price
+stop"), until the user accepts the new amount.
 """
 
 import asyncio
@@ -39,6 +43,7 @@ import typing as t
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from logging import Logger
 from pathlib import Path
 
@@ -142,6 +147,14 @@ MESSAGE_AWAITING_CONFIRMATION = (
 # the user can act. Retry re-checks it before replacing it.
 USER_OP_RESOLUTION_TIMEOUT = 6 * RECEIPT_TIMEOUT
 
+MESSAGE_PRICE_ABOVE_SHOWN = (
+    "The price went up, so Pearl stopped before swapping. Your funds are safe."
+)
+ERROR_PRICE_ABOVE_SHOWN = "PRICE_ABOVE_SHOWN"
+ACCEPTED_AMOUNT_RE = re.compile(r"[0-9]{1,78}")
+# A node may show what a step delivered later than the provider reports it.
+BALANCE_SYNC_SECONDS = 120
+
 STEP_RECEIVE = "receive"
 STEP_BRIDGE = "bridge"
 STEP_NATIVE = "native"
@@ -175,6 +188,30 @@ class _QuoteError(RuntimeError):
         super().__init__(detail, message)
         self.detail = detail
         self.message = message
+
+
+Route = t.Tuple[str, str, str, str]
+
+
+@dataclass
+class _Shown:
+    """What the amount shown to the user was made of."""
+
+    buffer: int
+    prices: t.Dict[Route, int]
+
+
+def _route(request: ProviderRequest) -> Route:
+    from_, to = request.params["from"], request.params["to"]
+    return from_["chain"], from_["token"], to["chain"], to["token"]
+
+
+def _is_unsent(request: ProviderRequest) -> bool:
+    """Whether a request is still to be sent, in full or from a stored transaction on."""
+    return (
+        request.execution_data is None
+        or request.status == ProviderRequestStatus.QUOTE_DONE
+    )
 
 
 def _now() -> int:
@@ -296,6 +333,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _finish(self, run: FundingRun, status: FundingRunStatus) -> None:
         run.status = status
+        run.price_stop = None
         run.finished_at = _now()
         self._store(run)
         pointer = self._pointer()
@@ -715,22 +753,32 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 return True
         steps = [s for s in run.steps if s.kind != FundingStepKind.CLEAR_DELEGATION]
         for step in steps:
-            self._recheck(run, step)
-        requests = [r for s in steps for r in run.requests_of(s)]
-        return self._unconfirmed(requests) or any(
-            r.execution_data is not None
-            and r.status
-            not in (
-                ProviderRequestStatus.EXECUTION_DONE,
-                ProviderRequestStatus.EXECUTION_FAILED,
-            )
-            for r in requests
-        )
+            requests = run.requests_of(step)
+            states = [self._retry_state(run, step, r) for r in requests]
+            if FailureState.UNDELIVERED in states or FailureState.UNREADABLE in states:
+                return True
+            if not any(states):
+                self._track(run, step)
+            if any(
+                r.execution_data is not None
+                and r.status
+                not in (
+                    ProviderRequestStatus.EXECUTION_DONE,
+                    ProviderRequestStatus.EXECUTION_FAILED,
+                )
+                for r in requests
+            ):
+                return True
+        return False
 
     def refresh_quote(self, run_id: str) -> FundingRun:
-        """Re-quote a run that is still waiting for its deposit."""
+        """Re-quote a run waiting for its deposit, or one stopped by its price."""
         with self._locked():
             run = self.load(run_id)
+            if run.price_stop is not None:
+                self._refresh_price_stop(run)
+                self._store(run)
+                return run
             self._require(
                 run, FundingRunStatus.AWAITING_DEPOSIT, FundingRunStatus.QUOTE_FAILED
             )
@@ -740,62 +788,52 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             self._store(run)
             return run
 
-    def retry(self, run_id: str) -> FundingRun:
+    def retry(self, run_id: str, accepted_amount: t.Optional[str] = None) -> FundingRun:
         """Resume a FAILED run at its failed step.
 
         A step whose on-chain effect has landed meanwhile (e.g. Relay later
-        reports success) is reconciled instead of resent.
+        reports success) is reconciled instead of resent, and a transaction
+        that may still land is sent again unchanged. After a price stop nothing
+        is sent without `accepted_amount`, in the units of its `new_amount`.
         """
+        accepted = self._parse_accepted_amount(accepted_amount)
         with self._locked():
             run = self.load(run_id)
             self._require(run, FundingRunStatus.FAILED)
-            source_steps = self._source_steps(run)
-            if any(s.status == FundingStepStatus.FAILED for s in source_steps):
-                if run.user_op_hash and not run.source_tx_hash:
-                    try:
-                        state = self._user_op_state(run, check_dropped=True)
-                    except UserOperationReverted:
-                        state = USER_OP_DROPPED  # included, but delivered nothing
-                    if state in (USER_OP_PENDING, USER_OP_UNKNOWN):
-                        # It may still land on the requests already quoted.
-                        return self._resume_user_op(run)
-                for step in source_steps:
-                    self._recheck(run, step)
-                failed = [
-                    r
-                    for s in source_steps
-                    if s.status == FundingStepStatus.FAILED
-                    for r in run.requests_of(s)
-                ]
-                if self._unconfirmed(failed):
-                    return self._keep_failed_unconfirmed(run)
-                if failed:
-                    # A source leg that never landed also takes the hidden
-                    # clearing-reserve request with it.
-                    failed += [
-                        r
-                        for r in run.source_requests
-                        if r not in failed
-                        and (
-                            r.execution_data is None
-                            or r.status == ProviderRequestStatus.EXECUTION_FAILED
-                        )
-                    ]
-                    self._reset_requests(run, failed)
-                    run.user_op_hash = None
-                    run.user_op_nonce = None
-                    run.user_op_block = None
-                    run.source_tx_hash = None
+            if run.price_stop is not None:
+                return self._retry_price_stop(run, accepted)
+            if (
+                any(
+                    s.status == FundingStepStatus.FAILED
+                    for s in self._source_steps(run)
+                )
+                and run.user_op_hash
+                and not run.source_tx_hash
+            ):
+                try:
+                    state = self._user_op_state(run, check_dropped=True)
+                except UserOperationReverted:
+                    state = USER_OP_DROPPED  # included, but delivered nothing
+                if state in (USER_OP_PENDING, USER_OP_UNKNOWN):
+                    # It may still land on the requests already quoted.
+                    return self._resume_user_op(run)
+            plan = self._plan_retry(run)
+            if plan is None:
+                return self._keep_failed(run, MESSAGE_AWAITING_CONFIRMATION)
+            resumed, outdated = plan
+            fresh = self._requote(run, outdated)
+            if fresh is None:
+                return self._keep_failed(run, MESSAGE_QUOTE_FAILED)
+            source_requoted = any(r in run.source_requests for r in outdated)
+            self._replace_requests(run, fresh)
+            for request in resumed:
+                request.status = ProviderRequestStatus.QUOTE_DONE
+            if source_requoted:
+                run.user_op_hash = None
+                run.user_op_nonce = None
+                run.user_op_block = None
+                run.source_tx_hash = None
             for step in run.steps:
-                if (
-                    step.kind == FundingStepKind.SWAP
-                    and step.status == FundingStepStatus.FAILED
-                ):
-                    self._recheck(run, step)
-                    if step.status == FundingStepStatus.FAILED:
-                        if self._unconfirmed(run.requests_of(step)):
-                            return self._keep_failed_unconfirmed(run)
-                        self._reset_requests(run, run.requests_of(step))
                 if step.status == FundingStepStatus.FAILED:
                     self._reset_step(step)
             linked = self._wallet().canonical_backup_owner
@@ -810,11 +848,83 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 and linked
             ):
                 run.backup_owner = linked
-            run.sending_request_ids = []
-            run.error = None
-            run.status = FundingRunStatus.PROCESSING
-            self._store(run)
-            return run
+            return self._resume(run)
+
+    def _resume(self, run: FundingRun) -> FundingRun:
+        run.sending_request_ids = []
+        run.error = None
+        run.price_stop = None
+        run.status = FundingRunStatus.PROCESSING
+        self._store(run)
+        return run
+
+    def _plan_retry(
+        self, run: FundingRun
+    ) -> t.Optional[t.Tuple[t.List[ProviderRequest], t.List[ProviderRequest]]]:
+        """The failed requests to go on with, and the ones that need a new quote.
+
+        None if one of them may still deliver, so nothing may be sent.
+        """
+        resumed: t.List[ProviderRequest] = []
+        outdated: t.List[ProviderRequest] = []
+        for step in run.steps:
+            if step.status != FundingStepStatus.FAILED or step.kind not in (
+                *SOURCE_LEG_KINDS,
+                FundingStepKind.SWAP,
+            ):
+                continue
+            requests = run.requests_of(step)
+            states = [self._retry_state(run, step, r) for r in requests]
+            if not any(states):
+                self._track(run, step)
+            for request, state in zip(requests, states):
+                if state == FailureState.RESUMABLE:
+                    resumed.append(request)
+                elif state == FailureState.FINAL:
+                    outdated.append(request)
+                elif state is not None:
+                    return None
+        if any(r in run.source_requests for r in outdated):
+            # A source leg that never landed also takes the hidden
+            # clearing-reserve request with it.
+            visible = {i for s in self._source_steps(run) for i in s.request_ids}
+            outdated += [
+                r
+                for r in run.source_requests
+                if r.id not in visible
+                and (
+                    r.execution_data is None
+                    or (
+                        r.status == ProviderRequestStatus.EXECUTION_FAILED
+                        and self._failure_state(r) == FailureState.FINAL
+                    )
+                )
+            ]
+        return resumed, outdated
+
+    def _failure_state(self, request: ProviderRequest) -> FailureState:
+        return self.bridge_manager.provider_for(request).failure_state(request)
+
+    def _retry_state(
+        self, run: FundingRun, step: FundingRunStep, request: ProviderRequest
+    ) -> t.Optional[FailureState]:
+        """What is known about a failed request, or None if it did not fail after all."""
+        execution_data = request.execution_data
+        if execution_data is None:
+            return FailureState.FINAL
+        if request.status == ProviderRequestStatus.QUOTE_DONE:
+            # Its sending was cut short.
+            request.status = ProviderRequestStatus.EXECUTION_FAILED
+        if request.status != ProviderRequestStatus.EXECUTION_FAILED:
+            return None
+        state = self._failure_state(request)
+        if execution_data.signed_txs and state != FailureState.UNDELIVERED:
+            # The provider cannot know about a deposit that is not on the chain.
+            return state
+        self._recheck(run, step)
+        if request.status != ProviderRequestStatus.EXECUTION_FAILED:
+            return None
+        return self._failure_state(request)
 
     def _resume_user_op(self, run: FundingRun) -> FundingRun:
         """Go back to waiting for the stored UserOp instead of replacing it."""
@@ -843,19 +953,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 request.status = ProviderRequestStatus.EXECUTION_UNKNOWN
         self._track(run, step)
 
-    def _unconfirmed(self, requests: t.List[ProviderRequest]) -> bool:
-        """Whether a failed request may still deliver, so resending could pay twice."""
-        return any(
-            request.status == ProviderRequestStatus.EXECUTION_FAILED
-            and self.bridge_manager.provider_for(request).failure_state(request)
-            != FailureState.FINAL
-            for request in requests
-        )
-
-    def _keep_failed_unconfirmed(self, run: FundingRun) -> FundingRun:
+    def _keep_failed(self, run: FundingRun, message: str) -> FundingRun:
         run.error = {
             "step_id": t.cast(t.Dict[str, str], run.error)["step_id"],
-            "message": MESSAGE_AWAITING_CONFIRMATION,
+            "message": message,
         }
         self._store(run)
         return run
@@ -868,14 +969,26 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         step.started_at = None
         step.finished_at = None
 
-    def _reset_requests(self, run: FundingRun, old: t.List[ProviderRequest]) -> None:
-        """Replace `old` requests with freshly quoted ones; others are untouched."""
+    def _requote(
+        self, run: FundingRun, old: t.List[ProviderRequest]
+    ) -> t.Optional[t.Dict[str, ProviderRequest]]:
+        """Fresh requests by the id they replace, or None unless all got a quote."""
+        if not old:
+            return {}
+        swap_ids = {r.id for r in run.swap_requests}
+        for request in old:
+            if request.id in swap_ids:
+                self._remember_price(run, request)
         fresh = self.bridge_manager.quote_requests(
             [self._unswept_params(run, r) for r in old]
-        )
-        self._replace_requests(
-            run, {o.id: n for o, n in zip(old, fresh.provider_requests)}
-        )
+        ).provider_requests
+        failed = [r for r in fresh if r.status != ProviderRequestStatus.QUOTE_DONE]
+        for request in failed:
+            self.logger.warning(
+                f"[FUNDING RUN] {run.id} got no new quote: "
+                f"{request.quote_data.message if request.quote_data else None}"
+            )
+        return None if failed else {o.id: n for o, n in zip(old, fresh)}
 
     @staticmethod
     def _unswept_params(run: FundingRun, request: ProviderRequest) -> t.Dict:
@@ -891,6 +1004,10 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     ) -> None:
         run.source_requests = [mapping.get(r.id, r) for r in run.source_requests]
         run.swap_requests = [mapping.get(r.id, r) for r in run.swap_requests]
+        for amounts in (run.start_prices, run.extra_costs):
+            for old_id, request in mapping.items():
+                if old_id in amounts:
+                    amounts[request.id] = amounts.pop(old_id)
         for step in run.steps:
             if not any(i in mapping for i in step.request_ids):
                 continue
@@ -918,6 +1035,230 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             yield
         finally:
             self._lock.release()
+
+    # --- price limit --------------------------------------------------------
+
+    def _price(self, request: ProviderRequest) -> int:
+        """What a request pays for its quote, in its from token and without gas."""
+        # requirements() marks a request it cannot build as failed.
+        request = copy.deepcopy(request)
+        price = self._leg_input(request, request.params["from"]["token"])
+        if request.status == ProviderRequestStatus.QUOTE_FAILED:
+            raise _QuoteError(f"Cannot build the transactions of {request.id}.")
+        return price
+
+    def _remember_price(self, run: FundingRun, request: ProviderRequest) -> None:
+        """Hold a run that started before prices were stored against its own quote."""
+        if request.id in run.start_prices or request.execution_data is not None:
+            return
+        try:
+            run.start_prices[request.id] = BigInt(self._price(request))
+        except Exception as e:  # pylint: disable=broad-except
+            self.logger.warning(f"[FUNDING RUN] No price for {request.id}: {e}")
+
+    def _shown(self, run: FundingRun) -> t.Optional[_Shown]:
+        """The amount shown, if the deposit covers it."""
+        if (
+            run.exact
+            or run.required_amount is None
+            or run.received_amount < self._raw_required(run)
+        ):
+            return None
+        return _Shown(
+            buffer=int(run.buffer_amount or 0),
+            prices={
+                _route(r): self._price(r)
+                for r in run.source_requests + run.swap_requests
+            },
+        )
+
+    def _fix_limit(self, run: FundingRun, shown: _Shown) -> None:
+        """Hold every later price against what was shown when the deposit arrived."""
+        run.shown_buffer = BigInt(shown.buffer)
+        run.start_prices = {
+            r.id: BigInt(shown.prices.get(_route(r), 0)) for r in run.source_requests
+        }
+        for request in run.swap_requests:
+            # A source leg that pays for a swap already contains its new price.
+            price = (
+                shown.prices.get(_route(request), 0)
+                if self._paying_leg(run, request) is None
+                else self._price(request)
+            )
+            run.start_prices[request.id] = BigInt(price)
+
+    @staticmethod
+    def _paying_leg(
+        run: FundingRun, request: ProviderRequest
+    ) -> t.Optional[ProviderRequest]:
+        """The source request that delivers what `request` pays with."""
+        from_ = request.params["from"]
+        return next(
+            (
+                r
+                for r in run.source_requests
+                if r.params["to"]["chain"] == from_["chain"]
+                and r.params["to"]["token"] == from_["token"]
+            ),
+            None,
+        )
+
+    def _in_source_units(
+        self, run: FundingRun, request: ProviderRequest, amount: int
+    ) -> int:
+        """`amount` of what a request pays with, at the rate it was bought, rounded up."""
+        leg = self._paying_leg(run, request) if request in run.swap_requests else None
+        if leg is None or amount == 0:
+            return amount
+        # Exact input: the quote promises what arrives, not params' to.amount.
+        delivered = (
+            self.bridge_manager.provider_for(leg).min_output(leg)
+            if "amount" in leg.params["from"]
+            else int(leg.params["to"]["amount"])
+        )
+        return -(-amount * self._price(leg) // delivered)
+
+    def _gas_reserve(self, run: FundingRun, requests: t.List[ProviderRequest]) -> int:
+        """Part of the paying balance that the requests' gas needs."""
+        if requests[0].params["from"]["token"] == NATIVE:
+            return sum(
+                self._source_amount(r, NATIVE) - self._leg_input(r, NATIVE)
+                for r in copy.deepcopy(requests)
+            )
+        if requests[0] in run.source_requests:
+            return int(run.usdc_gas_cap or 0)
+        return 0
+
+    def _paying_balance(self, chain: str, token: str) -> int:
+        return int(self._wallet().get_balance(Chain(chain), token, from_safe=False))
+
+    def _may_send(
+        self,
+        run: FundingRun,
+        steps: t.List[FundingRunStep],
+        requests: t.List[ProviderRequest],
+    ) -> bool:
+        """Whether the requests fit the amount shown and the wallet; else stop or wait."""
+        prices = {r.id: self._price(r) for r in requests}
+        extra = {}
+        for request in requests:
+            price = prices[request.id]
+            rise = price - int(run.start_prices.setdefault(request.id, BigInt(price)))
+            extra[request.id] = BigInt(
+                self._in_source_units(run, request, max(0, rise))
+            )
+        limit = run.buffer_amount if run.shown_buffer is None else run.shown_buffer
+        fits = sum(map(int, {**run.extra_costs, **extra}.values())) <= int(limit or 0)
+
+        from_ = requests[0].params["from"]
+        spendable = self._paying_balance(
+            from_["chain"], from_["token"]
+        ) - self._gas_reserve(run, requests)
+        covered = spendable >= sum(prices.values())
+        if fits and covered:
+            run.extra_costs.update(extra)
+            return True
+        last_done = max(
+            (
+                s.finished_at or 0
+                for s in run.steps
+                if s.status == FundingStepStatus.DONE
+            ),
+            default=0,
+        )
+        if fits and _now() - last_done <= BALANCE_SYNC_SECONDS:
+            return False
+        self._stop_for_price(run, steps, requests)
+        return False
+
+    def _stop_for_price(
+        self,
+        run: FundingRun,
+        steps: t.List[FundingRunStep],
+        requests: t.List[ProviderRequest],
+    ) -> None:
+        from_ = requests[0].params["from"]
+        run.price_stop = {
+            "chain": from_["chain"],
+            "token": from_["token"],
+            "new_amount": str(sum(self._price(r) for r in requests)),
+            "balance": str(self._paying_balance(from_["chain"], from_["token"])),
+            "gas_reserve": str(self._gas_reserve(run, requests)),
+            "quoted_at": str(
+                min(r.quote_data.timestamp for r in requests if r.quote_data)
+            ),
+        }
+        for step in steps:
+            step.status = FundingStepStatus.FAILED
+            step.message = MESSAGE_PRICE_ABOVE_SHOWN
+            step.finished_at = _now()
+
+    def _stopped(
+        self, run: FundingRun
+    ) -> t.Tuple[t.List[FundingRunStep], t.List[ProviderRequest]]:
+        """The steps a price stop failed, and the requests they did not send."""
+        steps = [s for s in run.steps if s.status == FundingStepStatus.FAILED]
+        if steps[0].kind in SOURCE_LEG_KINDS:
+            return steps, [r for r in run.source_requests if r.execution_data is None]
+        return steps, [r for s in steps for r in run.requests_of(s)]
+
+    def _refresh_price_stop(self, run: FundingRun) -> bool:
+        """Get the stopped part's new price; the run stays stopped."""
+        steps, requests = self._stopped(run)
+        fresh = self._requote(run, requests)
+        if fresh is None:
+            t.cast(t.Dict[str, str], run.price_stop)["quoted_at"] = str(_now())
+            return False
+        self._replace_requests(run, fresh)
+        self._stop_for_price(run, steps, list(fresh.values()))
+        return True
+
+    def _refresh_available_amount(self, run: FundingRun) -> None:
+        """Show what was added for the stopped part since the last look."""
+        stop = t.cast(t.Dict[str, str], run.price_stop)
+        try:
+            balance = str(self._paying_balance(stop["chain"], stop["token"]))
+        except Exception as e:  # pylint: disable=broad-except
+            self.logger.warning(f"[FUNDING RUN] {run.id} balance lookup failed: {e}")
+            return
+        if balance != stop["balance"]:
+            stop["balance"] = balance
+            self._store(run)
+
+    @staticmethod
+    def _parse_accepted_amount(accepted_amount: t.Any) -> t.Optional[int]:
+        if accepted_amount is None:
+            return None
+        if (
+            not isinstance(accepted_amount, str)
+            or not ACCEPTED_AMOUNT_RE.fullmatch(accepted_amount)
+            or int(accepted_amount) == 0
+        ):
+            raise FundingRunError("'accepted_amount' must be a positive whole number.")
+        return int(accepted_amount)
+
+    def _retry_price_stop(
+        self, run: FundingRun, accepted: t.Optional[int]
+    ) -> FundingRun:
+        """Go on up to the accepted amount, or only show a fresh price without one."""
+        _, requests = self._stopped(run)
+        quoted_at = min(r.quote_data.timestamp for r in requests if r.quote_data)
+        if accepted is None or _now() > quoted_at + DEFAULT_BUNDLE_VALIDITY_PERIOD:
+            quoted = self._refresh_price_stop(run)
+            if accepted is None or not quoted:
+                self._store(run)
+                return run
+        steps, requests = self._stopped(run)
+        prices = [self._price(r) for r in requests]
+        for request, price in zip(requests, prices):
+            run.start_prices[request.id] = BigInt(price)
+            run.extra_costs.pop(request.id, None)
+        run.start_prices[requests[0].id] = BigInt(accepted - sum(prices[1:]))
+        # The rise used up the buffer: from here on, the accepted amount is the limit.
+        run.shown_buffer = BigInt(sum(int(v) for v in run.extra_costs.values()))
+        for step in steps:
+            self._reset_step(step)
+        return self._resume(run)
 
     # --- quoting ------------------------------------------------------------
 
@@ -1020,6 +1361,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                     f"{get_asset_name(destination, target)} can't be delivered "
                     f"to {_chain_name(destination)} yet",
                 )
+        # A swap paid in the carrier can leave some of it, which is one more transfer.
+        spare_carrier = carrier != NATIVE and carrier not in targets
         native_needed = targets.pop(NATIVE, 0)
         carrier_needed = targets.pop(carrier, 0) if carrier != NATIVE else 0
 
@@ -1051,7 +1394,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             return
 
         if swaps or native_needed or carrier_needed:
-            native_needed += self._destination_overhead(run, len(targets) + 1)
+            leaves_carrier = spare_carrier and any(
+                r.params["from"]["token"] == carrier for r in swaps
+            )
+            native_needed += self._destination_overhead(
+                run, len(targets) + 1 + int(leaves_carrier)
+            )
 
         clear_reserve = (
             CLEAR_DELEGATION_GAS_RESERVE.get(source, 0) if gas_abstracted else 0
@@ -1141,6 +1489,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         self._apply_quote(
             run, required, buffer, leg_kinds, source_requests, swaps, gas_abstracted
         )
+        run.direct_amount = BigInt(direct)
 
     def _apply_quote(  # pylint: disable=too-many-arguments
         self,
@@ -1326,19 +1675,22 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             or _now() > run.quoted_at + DEFAULT_BUNDLE_VALIDITY_PERIOD
         )
         run.received_amount = BigInt(self._received(run))
-        if run.status == FundingRunStatus.QUOTE_FAILED:
-            if stale:
-                self._quote(run)
+        failed = run.status == FundingRunStatus.QUOTE_FAILED
+        if failed and not stale:
             self._store(run)
             return
 
-        if stale and not run.exact:
+        shown = self._shown(run)
+        if stale and (failed or not run.exact):
             self._quote(run)
         if self._deposit_covered(run):
             if not run.exact:
+                shown = shown or self._shown(run)
                 # The buffer absorbs a rise; the raw quote decides.
                 self._quote(run)
             if self._deposit_covered(run):
+                if shown is not None:
+                    self._fix_limit(run, shown)
                 receive = run.step(STEP_RECEIVE)
                 receive.status = FundingStepStatus.DONE
                 receive.started_at = receive.started_at or run.created_at
@@ -1402,8 +1754,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         """User-facing copy for a failed step."""
         if step.kind == FundingStepKind.SAFE_AND_TRANSFER and error_code:
             return MESSAGE_SAFE_CREATION_FAILED
-        if step.message == MESSAGE_AWAITING_CONFIRMATION:
-            return MESSAGE_AWAITING_CONFIRMATION
+        if step.message in (MESSAGE_AWAITING_CONFIRMATION, MESSAGE_PRICE_ABOVE_SHOWN):
+            return step.message
         destination = Chain(run.destination_chain)
         if step.kind == FundingStepKind.BRIDGE:
             return f"Couldn't bridge to {_chain_name(destination)}"
@@ -1480,6 +1832,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             failed = next(
                 (s for s in run.steps if s.status == FundingStepStatus.FAILED), None
             )
+            if run.price_stop is not None:
+                error_code = ERROR_PRICE_ABOVE_SHOWN
+                step = t.cast(FundingRunStep, failed)
             if failed is not None and failed.kind != FundingStepKind.CLEAR_DELEGATION:
                 self._fail(
                     run,
@@ -1506,18 +1861,22 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
     def _advance_source_leg(self, run: FundingRun) -> None:
         source = Chain(run.source_chain)
         steps = self._source_steps(run)
-        unsent = [r for r in run.source_requests if r.execution_data is None]
+        unsent = [r for r in run.source_requests if _is_unsent(r)]
 
         if run.user_op_hash and not run.source_tx_hash:
             self._reconcile_user_op(run)
             return
 
         if run.sending_request_ids:
-            interrupted = {r.id for r in unsent if r.id in run.sending_request_ids}
+            cut_short = [r for r in unsent if r.id in run.sending_request_ids]
+            interrupted = {r.id for r in cut_short}
             run.sending_request_ids = []
             if interrupted:
                 # The process stopped mid-send: never resend blindly, the user
                 # retries explicitly once the outcome is visible.
+                for request in cut_short:
+                    if request.execution_data is not None:
+                        request.status = ProviderRequestStatus.EXECUTION_FAILED
                 for step in steps:
                     if interrupted & set(step.request_ids):
                         step.status = FundingStepStatus.FAILED
@@ -1525,7 +1884,19 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 return
 
         if unsent:
-            if len(unsent) == len(run.source_requests):
+            quoted = [r for r in unsent if r.execution_data is None]
+            quoted_ids = {r.id for r in quoted}
+            # A swept leg passed the check before the leftover was added to it.
+            swept = any("amount" in r.params["from"] for r in quoted)
+            if (
+                quoted
+                and not swept
+                and not self._may_send(
+                    run, [s for s in steps if quoted_ids & set(s.request_ids)], quoted
+                )
+            ):
+                return
+            if len(quoted) == len(run.source_requests):
                 self._sweep_leftover(run)
                 unsent = list(run.source_requests)
             unsent_ids = {r.id for r in unsent}
@@ -1540,7 +1911,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 for request in unsent:
                     run.sending_request_ids = [request.id]
                     self._store(run)
-                    self.bridge_manager.execute_request(request)
+                    self._execute(run, request)
                     run.sending_request_ids = []
                     self._store(run)
             return
@@ -1549,8 +1920,39 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             self._track(run, step)
             self._mark_slow(step)
 
+    def _execute(self, run: FundingRun, request: ProviderRequest) -> None:
+        self.bridge_manager.execute_request(
+            request, lambda: self._store_signed(run, request)
+        )
+
+    def _store_signed(self, run: FundingRun, request: ProviderRequest) -> None:
+        """Store the run, and raise unless the file holds the transaction just signed."""
+        self._store(run)
+        stored_run = self.load(run.id)
+        stored = next(
+            r
+            for r in stored_run.source_requests + stored_run.swap_requests
+            if r.id == request.id
+        )
+        if stored.execution_data != request.execution_data:
+            raise OSError(f"Funding run {run.id} was not written.")
+
+    @staticmethod
+    def _leftover_token(run: FundingRun) -> str:
+        """Destination token that unused funds arrive in: what a later swap pays with."""
+        if run.exact:
+            return run.source_token
+        return next(
+            (
+                r.params["from"]["token"]
+                for r in run.swap_requests
+                if r.params["from"]["token"] != NATIVE
+            ),
+            NATIVE,
+        )
+
     def _sweep_leftover(self, run: FundingRun) -> None:
-        """Have the leg delivering destination native spend everything received."""
+        """Have the leg delivering the leftover token spend everything received."""
         destination = Chain(run.destination_chain)
         token = run.source_token
         leg = next(
@@ -1558,7 +1960,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 r
                 for r in run.source_requests
                 if r.params["to"]["chain"] == destination.value
-                and r.params["to"]["token"] == NATIVE
+                and r.params["to"]["token"] == self._leftover_token(run)
             ),
             None,
         )
@@ -1567,7 +1969,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             return
         # Funds held before the run only ever pay for the raw quote.
         surplus = self._received(run) - max(
-            self._raw_required(run), int(run.prior_received or 0)
+            self._needed(run), int(run.prior_received or 0)
         )
         if token == NATIVE:
             # Leaves the quoted gas once more, in case gas costs more at send time.
@@ -1595,6 +1997,16 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         # The requested tokens still arrive; the leftover stays behind.
         self.logger.warning(
             f"[FUNDING RUN] {run.id} leftover of {surplus} not swept: {reason}"
+        )
+
+    def _needed(self, run: FundingRun) -> int:
+        """What the unsent source leg takes, at prices a retry may have changed."""
+        if run.direct_amount is None:
+            return self._raw_required(run)
+        return (
+            int(run.direct_amount)
+            + int(run.usdc_gas_cap or 0)
+            + sum(self._source_amount(r, run.source_token) for r in run.source_requests)
         )
 
     def _leg_input(self, request: ProviderRequest, token: str) -> int:
@@ -1625,6 +2037,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         run.user_op_nonce = prepared.nonce
         run.user_op_block = prepared.block_number
         run.delegation_auth_nonce = prepared.authorization_nonce
+        run.sending_request_ids = [r.id for r in requests]
         self._store(run)
         try:
             sender.submit(source, prepared)
@@ -1644,9 +2057,11 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _record_source_tx(self, run: FundingRun, tx_hash: str) -> None:
         run.source_tx_hash = tx_hash
-        # Every request not yet executed was batched into this UserOp.
+        # A run stored without them batched every request not yet executed.
+        batched = run.sending_request_ids or [r.id for r in run.source_requests]
+        run.sending_request_ids = []
         for request in run.source_requests:
-            if request.execution_data is None:
+            if request.execution_data is None and request.id in batched:
                 self.bridge_manager.provider_for(request).record_external_execution(
                     request, tx_hash
                 )
@@ -1709,18 +2124,24 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _advance_swap(self, run: FundingRun, step: FundingRunStep) -> None:
         (request,) = run.requests_of(step)
+        if not _is_unsent(request):
+            self._track(run, step)
+            self._mark_slow(step)
+            return
+        if step.status == FundingStepStatus.PROCESSING:
+            if request.execution_data is not None:
+                request.status = ProviderRequestStatus.EXECUTION_FAILED
+            step.status = FundingStepStatus.FAILED
+            step.message = "Interrupted before the swap was confirmed."
+            return
         if request.execution_data is None:
-            if step.status == FundingStepStatus.PROCESSING:
-                step.status = FundingStepStatus.FAILED
-                step.message = "Interrupted before the swap was confirmed."
-                return
-            provider = self.bridge_manager.provider_for(request)
             if (
                 request.quote_data is None
                 or _now()
                 > request.quote_data.timestamp + DEFAULT_BUNDLE_VALIDITY_PERIOD
             ):
-                provider.quote(request)
+                self._remember_price(run, request)
+                self.bridge_manager.provider_for(request).quote(request)
             if request.status == ProviderRequestStatus.QUOTE_FAILED:
                 step.status = FundingStepStatus.FAILED
                 step.message = (
@@ -1729,13 +2150,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                     else "Quote failed."
                 )
                 return
-            step.status = FundingStepStatus.PROCESSING
-            step.started_at = _now()
-            self._store(run)
-            self.bridge_manager.execute_request(request)
-            return
-        self._track(run, step)
-        self._mark_slow(step)
+            if not self._may_send(run, [step], [request]):
+                return
+        step.status = FundingStepStatus.PROCESSING
+        step.started_at = _now()
+        self._store(run)
+        self._execute(run, request)
 
     def _advance_safe(self, run: FundingRun, step: FundingRunStep) -> None:
         destination = Chain(run.destination_chain)
@@ -1908,6 +2328,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 elif run.status == FundingRunStatus.PROCESSING:
                     with self.funding_manager.master_eoa_lock:
                         self._advance(run)
+                elif run.price_stop is not None:
+                    self._refresh_available_amount(run)
             self._retry_pending_clears()
 
     async def run_job(self, loop: t.Optional[asyncio.AbstractEventLoop] = None) -> None:
@@ -1959,6 +2381,9 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 "quoted_at": run.quoted_at,
                 "next_refresh_at": run.quoted_at + DEFAULT_BUNDLE_VALIDITY_PERIOD,
                 "exact": bool(run.exact),
+                "leftover_symbol": get_asset_symbol(
+                    destination, self._leftover_token(run)
+                ),
             }
         return {
             "id": run.id,
@@ -2012,4 +2437,24 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 for step in run.steps
             ],
             "error": run.error,
+            "price_stop": self._price_stop_json(run),
+        }
+
+    def _price_stop_json(self, run: FundingRun) -> t.Optional[t.Dict[str, t.Any]]:
+        stop = run.price_stop
+        if stop is None:
+            return None
+        chain, token = Chain(stop["chain"]), stop["token"]
+        new_amount = int(stop["new_amount"])
+        available = max(0, int(stop["balance"]) - int(stop["gas_reserve"]))
+        return {
+            "chain": chain.value,
+            "token": token,
+            "symbol": get_asset_symbol(chain, token),
+            "decimals": get_asset_decimals(chain, token),
+            "deposit_address": self._wallet().address,
+            "new_amount": str(new_amount),
+            "available_amount": str(available),
+            "missing_amount": str(max(0, new_amount - available)),
+            "next_refresh_at": int(stop["quoted_at"]) + DEFAULT_BUNDLE_VALIDITY_PERIOD,
         }
