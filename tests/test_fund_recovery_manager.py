@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import ZERO_ADDRESS
 from operate.operate_types import (
@@ -46,6 +47,7 @@ from operate.services.fund_recovery_manager import (
     _get_service_state,
     _mnemonic_to_address,
 )
+from operate.wallet.master import DrainResult
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -65,6 +67,13 @@ _TOKEN_ADDR = "0x" + "e" * 40
 _SERVICE_REGISTRY = "0x" + "f" * 40
 _SERVICE_MANAGER = "0x" + "1" * 40
 _RECOVERY_MODULE = "0x" + "2" * 40
+
+
+#: What web3 raises for a contract that isn't a Safe.
+_NO_GET_OWNERS = [
+    ContractLogicError("execution reverted"),
+    BadFunctionCallOutput("empty data"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +238,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
     def _owners(self, ledger_api: t.Any, safe: str) -> t.List[str]:
         """Fake get_owners for the two Safes."""
         if safe.lower() == self._OWNED_SAFE:
-            return ["0x" + "9" * 40, _TEST_EOA_ADDRESS]
+            return ["0x" + "9" * 40, _TEST_EOA_ADDRESS.lower()]
         return ["0x" + "9" * 40]
 
     def _ledger(self, logs: t.List[dict]) -> MagicMock:
@@ -240,6 +249,18 @@ class TestEnumerateServicesMintedToOwnedSafes:
             b"" if address.lower() == self._EOA_RECIPIENT else b"\x60\x80"
         )
         return ledger
+
+    @staticmethod
+    def _search(
+        ledger: MagicMock, errors: t.Optional[t.List[str]] = None
+    ) -> t.List[int]:
+        return _enumerate_services_minted_to_owned_safes(
+            ledger_api=ledger,
+            chain=Chain.POLYGON,
+            service_registry_address=_SERVICE_REGISTRY,
+            eoa_address=_TEST_EOA_ADDRESS,
+            errors=errors,
+        )
 
     def test_returns_only_services_minted_to_safes_the_eoa_owns(self) -> None:
         """Mints to a foreign Safe or to an EOA are dropped, whoever holds the NFT now."""
@@ -252,25 +273,118 @@ class TestEnumerateServicesMintedToOwnedSafes:
             ]
         )
         with patch(f"{_MODULE}.get_owners", side_effect=self._owners):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [12, 326]
+
+    def test_unreadable_block_is_left_out(self) -> None:
+        """One block that can't be read doesn't hide the services of the others."""
+        ledger = self._ledger([])
+        unreadable = ledger.api.eth.block_number - 2
+
+        def _get_logs(request: t.Dict[str, t.Any]) -> t.List[dict]:
+            start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+            if start <= unreadable <= end:
+                raise ConnectionError("no such block")
+            mint = SERVICE_REGISTRY_START_BLOCKS[Chain.POLYGON] + 1
+            return [_mint_log(self._OWNED_SAFE, 7)] if start <= mint <= end else []
+
+        ledger.api.eth.get_logs.side_effect = _get_logs
+        errors: t.List[str] = []
+        with (
+            patch("operate.utils.event_logs.time.sleep"),
+            patch(f"{_MODULE}.get_owners", side_effect=self._owners),
+        ):
+            result = self._search(ledger, errors)
+        assert result == [7]
+        assert errors == ["chain=137 service search incomplete"]
+
+    @pytest.mark.parametrize(
+        ("failed_reads", "found", "errors"),
+        [
+            (0, [7, 8], []),
+            (1, [8], ["chain=137 service search incomplete"]),
+            (2, [], ["chain=137 service search incomplete"]),
+        ],
+    )
+    def test_a_recipient_whose_owners_stay_unread_is_reported_once(
+        self, failed_reads: int, found: t.List[int], errors: t.List[str]
+    ) -> None:
+        """A service left out as its Safe couldn't be read makes the search incomplete."""
+        ledger = self._ledger(
+            [_mint_log(self._OWNED_SAFE, 7), _mint_log(self._OWNED_SAFE, 8)]
+        )
+        reads: t.List[t.Any] = [ConnectionError("down")] * failed_reads
+        reads.append([_TEST_EOA_ADDRESS])
+        reported: t.List[str] = []
+        with patch(f"{_MODULE}.get_owners", side_effect=reads):
+            result = self._search(ledger, reported)
+        assert result == found
+        assert reported == errors
+
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_recipient_without_owners_is_no_safe(self, error: Exception) -> None:
+        """A revert or an answer that isn't a list of owners doesn't make the search incomplete."""
+        ledger = self._ledger(
+            [_mint_log(self._FOREIGN_SAFE, 7), _mint_log(self._OWNED_SAFE, 8)]
+        )
+        errors: t.List[str] = []
+        reads = [error, [_TEST_EOA_ADDRESS]]
+        with patch(f"{_MODULE}.get_owners", side_effect=reads):
+            assert self._search(ledger, errors) == [8]
+        assert errors == []
+
+    def test_an_rpc_error_with_data_is_no_answer(self) -> None:
+        """web3 raises it like a revert, but the owners stay unread, and that is reported."""
+        ledger = self._ledger([_mint_log(self._OWNED_SAFE, 7)])
+        errors: t.List[str] = []
+        error = ContractLogicError("rate limit exceeded", data=None)
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
+            assert self._search(ledger, errors) == []
+        assert errors == ["chain=137 service search incomplete"]
+        message = logger.warning.call_args.args[0]
+        assert "on polygon" in message
+        assert "rate limit exceeded" in message
+
+    def test_mints_read_before_the_search_stops_are_kept(self) -> None:
+        """An RPC without old blocks still gives the newer mints, and that is logged."""
+        ledger = self._ledger([])
+        ledger.api.eth.block_number += 100_000
+        head = ledger.api.eth.block_number
+        oldest = head - 1_000
+
+        def _get_logs(request: t.Dict[str, t.Any]) -> t.List[dict]:
+            start, end = int(request["fromBlock"], 16), int(request["toBlock"], 16)
+            if start < oldest:
+                raise ConnectionError("pruned")
+            return [_mint_log(self._OWNED_SAFE, 7)] if start <= head - 5 <= end else []
+
+        ledger.api.eth.get_logs.side_effect = _get_logs
+        errors: t.List[str] = []
+        with (
+            patch("operate.utils.event_logs.time.sleep"),
+            patch(f"{_MODULE}.get_owners", side_effect=self._owners),
+            patch(f"{_MODULE}.logger") as mock_logger,
+        ):
+            result = self._search(ledger, errors)
+
+        assert result == [7]
+        assert errors == ["chain=137 service search incomplete"]
+        message = mock_logger.warning.call_args.args[0]
+        last_tried = oldest - 5
+        assert "incomplete on polygon" in message
+        assert f"stopped at blocks {last_tried}-{last_tried}" in message
 
     def test_sweeps_mints_from_pinned_registry_deployment_block(self) -> None:
         """The sweep filters on mints and starts at the pinned deployment block."""
         ledger = self._ledger([])
-        _enumerate_services_minted_to_owned_safes(
-            ledger_api=ledger,
-            chain=Chain.POLYGON,
-            service_registry_address=_SERVICE_REGISTRY,
-            eoa_address=_TEST_EOA_ADDRESS,
-        )
+        self._search(ledger)
         params = ledger.api.eth.get_logs.call_args.args[0]
         assert params["fromBlock"] == hex(41_783_952)
+        assert params["toBlock"] == hex(ledger.api.eth.block_number)
+        assert params["address"] == Web3.to_checksum_address(_SERVICE_REGISTRY)
         assert params["topics"] == [
             Web3.keccak(text="Transfer(address,address,uint256)").to_0x_hex(),
             "0x" + "0" * 64,
@@ -283,12 +397,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             [_mint_log(self._OWNED_SAFE, 1), _mint_log(self._OWNED_SAFE, 2)]
         )
         with patch(f"{_MODULE}.get_owners", side_effect=self._owners) as owners:
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [1, 2]
         assert owners.call_count == 1
 
@@ -302,12 +411,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
             patch(f"{_MODULE}.get_owners", side_effect=owners),
             patch(f"{_MODULE}.logger") as mock_logger,
         ):
-            result = _enumerate_services_minted_to_owned_safes(
-                ledger_api=ledger,
-                chain=Chain.POLYGON,
-                service_registry_address=_SERVICE_REGISTRY,
-                eoa_address=_TEST_EOA_ADDRESS,
-            )
+            result = self._search(ledger)
         assert result == [2]
         mock_logger.warning.assert_called_once()
 
@@ -317,12 +421,7 @@ class TestEnumerateServicesMintedToOwnedSafes:
         type(ledger.api.eth).block_number = property(
             fget=MagicMock(side_effect=Exception("rpc down"))
         )
-        result = _enumerate_services_minted_to_owned_safes(
-            ledger_api=ledger,
-            chain=Chain.POLYGON,
-            service_registry_address=_SERVICE_REGISTRY,
-            eoa_address=_TEST_EOA_ADDRESS,
-        )
+        result = self._search(ledger)
         assert result == []
 
     def test_every_recovery_chain_has_a_start_block(self) -> None:
@@ -373,6 +472,7 @@ class TestGetMasterSafesFromContracts:
         eoa_address: str = "",
         service_registry_address: str = _SERVICE_REGISTRY,
         subgraph_url: t.Optional[str] = None,
+        errors: t.Optional[t.List[str]] = None,
     ) -> t.Dict[str, t.List[int]]:
         """Thin wrapper that calls _get_master_safes_from_contracts with test defaults."""
         from operate.operate_types import Chain
@@ -383,6 +483,7 @@ class TestGetMasterSafesFromContracts:
             service_registry_address=service_registry_address,
             eoa_address=eoa_address or self._EOA,
             subgraph_url=subgraph_url,
+            errors=errors,
         )
 
     # ------------------------------------------------------------------
@@ -615,51 +716,126 @@ class TestGetMasterSafesFromContracts:
     # Ownership verification
     # ------------------------------------------------------------------
 
+    @pytest.fixture(name="service_5")
+    def service_5_(self) -> t.Iterator[MagicMock]:
+        """Service 5 is found, isn't staked, and _MASTER_SAFE holds it; yields its registry."""
+        registry = MagicMock()
+        registry.functions.ownerOf.return_value.call.return_value = self._MASTER_SAFE
+        with (
+            patch(
+                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
+            ),
+            patch(
+                f"{_MODULE}.StakingManager",
+                return_value=self._mock_staking_manager(program_id=None),
+            ),
+            patch(f"{_MODULE}.get_default_rpc"),
+            patch(f"{_MODULE}._get_service_registry_contract", return_value=registry),
+        ):
+            yield registry
+
+    @pytest.mark.usefixtures("service_5")
     def test_eoa_not_owner_of_safe_skipped(self) -> None:
         """Safe is skipped when the recovery EOA is not listed as an owner."""
-        mock_sm = self._mock_staking_manager(program_id=None)
-        registry_mock = MagicMock()
-        registry_mock.functions.ownerOf.return_value.call.return_value = (
-            self._MASTER_SAFE
-        )
+        errors: t.List[str] = []
         other_owner = "0x" + "9" * 40
         with (
-            patch(
-                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
-            ),
-            patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
-            patch(f"{_MODULE}.get_default_rpc"),
-            patch(
-                f"{_MODULE}._get_service_registry_contract",
-                return_value=registry_mock,
-            ),
-            # EOA is NOT in the owners list
             patch(f"{_MODULE}.get_owners", return_value=[other_owner]),
+            patch(f"{_MODULE}.log_unexpected_owners") as logged,
+            patch(f"{_MODULE}.logger") as logger,
         ):
-            result = self._call()
-        assert result == {}
+            assert self._call(errors=errors) == {}
+        assert errors == []
+        assert Chain.GNOSIS.value in logger.warning.call_args.args
+        assert logged.call_args.args[0] == Chain.GNOSIS
+        assert logged.call_args.args[1].lower() == self._MASTER_SAFE.lower()
+        assert logged.call_args.args[2] == [other_owner]
 
-    def test_ownership_check_raises_skips_safe(self) -> None:
-        """Safe is skipped when get_owners raises an exception."""
-        mock_sm = self._mock_staking_manager(program_id=None)
-        registry_mock = MagicMock()
-        registry_mock.functions.ownerOf.return_value.call.return_value = (
-            self._MASTER_SAFE
-        )
+    @pytest.mark.usefixtures("service_5")
+    def test_a_service_held_by_an_eoa_is_no_failed_lookup(self) -> None:
+        """An owner without code isn't asked for its owners, and leaves no error."""
+        errors: t.List[str] = []
+        ledger_api = MagicMock()
+        ledger_api.api.eth.get_code.return_value = b""
+        with patch(f"{_MODULE}.get_owners") as get_owners:
+            assert self._call(ledger_api=ledger_api, errors=errors) == {}
+        get_owners.assert_not_called()
+        assert errors == []
+
+    @pytest.mark.usefixtures("service_5")
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_service_held_by_another_contract_is_no_failed_lookup(
+        self, error: Exception
+    ) -> None:
+        """A contract that isn't a Safe has no owners to read, and leaves a log line, not an error."""
+        errors: t.List[str] = []
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
+            assert self._call(errors=errors) == {}
+        assert errors == []
+        safe = Web3.to_checksum_address(self._MASTER_SAFE)
+        assert f"{safe} on gnosis is no Safe" in logger.info.call_args.args[0]
+
+    @pytest.mark.parametrize("error", _NO_GET_OWNERS)
+    def test_a_reverting_registry_is_a_failed_lookup(
+        self, service_5: MagicMock, error: Exception
+    ) -> None:
+        """Only the owners of a Safe may be missing, not the holder of the service."""
+        errors: t.List[str] = []
+        service_5.functions.ownerOf.return_value.call.side_effect = error
+        assert self._call(errors=errors) == {}
+        assert errors == ["chain=100 service=5 lookup failed"]
+
+    @pytest.mark.usefixtures("service_5")
+    @pytest.mark.parametrize("others", [["0x" + "9" * 40], ["0x" + "8" * 40] * 2])
+    def test_only_unexpected_owners_are_logged(self, others: t.List[str]) -> None:
+        """One owner next to the recovery EOA, in any letter case, is taken to be the backup wallet."""
+        owners = [self._EOA.lower(), *others]
+        with (
+            patch(f"{_MODULE}.get_owners", return_value=owners),
+            patch("operate.utils.gnosis.logger") as logger,
+        ):
+            assert self._call() == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}
+        assert logger.warning.called is (len(others) > 1)
+
+    @pytest.mark.usefixtures("service_5")
+    @pytest.mark.parametrize(
+        "error",
+        [Exception("rpc failure"), ContractLogicError("header not found", data=None)],
+    )
+    def test_ownership_check_raises_skips_safe(self, error: Exception) -> None:
+        """Safe is skipped, and that reported, when its owners can't be read."""
+        errors: t.List[str] = []
+        with (
+            patch(f"{_MODULE}.get_owners", side_effect=error),
+            patch(f"{_MODULE}.logger") as logger,
+        ):
+            assert self._call(errors=errors) == {}
+        assert errors == ["chain=100 service=5 lookup failed"]
+        message, *args = logger.warning.call_args.args
+        assert "service 5 on gnosis: " in message % tuple(args)
+
+    def test_a_failed_lookup_does_not_stop_the_next_one(
+        self, service_5: MagicMock
+    ) -> None:
+        """The Safe of a later service is still found."""
+        errors: t.List[str] = []
+        service_5.functions.ownerOf.return_value.call.side_effect = [
+            ConnectionError("down"),
+            self._MASTER_SAFE,
+        ]
         with (
             patch(
-                f"{_MODULE}._enumerate_services_minted_to_owned_safes", return_value=[5]
+                f"{_MODULE}._enumerate_services_minted_to_owned_safes",
+                return_value=[4, 5],
             ),
-            patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
-            patch(f"{_MODULE}.get_default_rpc"),
-            patch(
-                f"{_MODULE}._get_service_registry_contract",
-                return_value=registry_mock,
-            ),
-            patch(f"{_MODULE}.get_owners", side_effect=Exception("rpc failure")),
+            patch(f"{_MODULE}.get_owners", return_value=[self._EOA]),
         ):
-            result = self._call()
-        assert result == {}
+            result = self._call(errors=errors)
+        assert result == {Web3.to_checksum_address(self._MASTER_SAFE): [5]}
+        assert errors == ["chain=100 service=4 lookup failed"]
 
     # ------------------------------------------------------------------
     # Zero-address filtering
@@ -684,6 +860,7 @@ class TestGetMasterSafesFromContracts:
 
     def test_staking_manager_resolution_exception_skips_service(self) -> None:
         """When get_current_staking_program raises, the outer except fires and service is skipped."""
+        errors: t.List[str] = []
         mock_sm = MagicMock()
         mock_sm.get_current_staking_program.side_effect = RuntimeError(
             "staking rpc error"
@@ -695,8 +872,9 @@ class TestGetMasterSafesFromContracts:
             patch(f"{_MODULE}.StakingManager", return_value=mock_sm),
             patch(f"{_MODULE}.get_default_rpc"),
         ):
-            result = self._call()
+            result = self._call(errors=errors)
         assert result == {}
+        assert errors == ["chain=100 service=9 lookup failed"]
 
 
 # ---------------------------------------------------------------------------
@@ -1389,7 +1567,7 @@ class TestFundRecoveryManagerScan:
 def _make_execute_mocks():  # type: ignore[no-untyped-def]
     """Return a standard set of mocks for execute() tests (no services, no safes)."""
     mock_wallet = MagicMock()
-    mock_wallet.drain.return_value = {}
+    mock_wallet.drain.return_value = DrainResult(moved={}, left=[])
     mock_wallet.safes = {}
     mock_wallet.safe_chains = []
     mock_wallet.ledger_api.return_value = MagicMock()
@@ -1443,6 +1621,26 @@ class TestFundRecoveryManagerExecute:
         assert result.success is True
         assert result.errors == []
         assert result.partial_failure is False
+
+    def test_execute_reports_an_incomplete_service_search(self) -> None:
+        """Without the subgraph and old logs, a Safe may be missing, so it is no full success."""
+        manager = _make_manager()
+        _, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
+        down = ConnectionError("down")
+        with (
+            patch(f"{_MODULE}.KeysManager"),
+            patch(f"{_MODULE}.MasterWalletManager", return_value=mock_wm_instance),
+            patch(f"{_MODULE}.FundingManager"),
+            patch(f"{_MODULE}.ServiceManager", return_value=mock_sm_instance),
+            patch(f"{_MODULE}.StakingManager"),
+            patch(f"{_MODULE}.RECOVERY_CHAINS", [Chain.GNOSIS]),
+            patch(f"{_MODULE}._fetch_services_from_subgraph", side_effect=down),
+            patch(f"{_MODULE}.event_logs", side_effect=RuntimeError("stopped")),
+        ):
+            result = manager.execute(_TEST_MNEMONIC, _DEST_ADDR)
+
+        assert result.success is False
+        assert result.errors == ["chain=100 service search incomplete"]
 
 
 # ---------------------------------------------------------------------------
@@ -1665,39 +1863,6 @@ class TestScanSafeErc20Balance:
         assert (
             token_found
         ), f"Safe ERC-20 balance not recorded; balances={result.balances}"
-
-
-class TestFetchLogsInChunks:
-    """Test the _fetch_logs_in_chunks function."""
-
-    def test_chunk_size_reduces_and_warns_on_min_size(self) -> None:
-        """Test chunk size reduces and warns on min size."""
-        from unittest.mock import MagicMock
-
-        from operate.services.fund_recovery_manager import _fetch_logs_in_chunks
-
-        w3 = MagicMock()
-        w3.to_checksum_address.return_value = "0xRegistry"
-
-        def mock_get_logs(params: dict) -> list:
-            # Fail every time
-            raise Exception("Log failure")
-
-        w3.eth.get_logs.side_effect = mock_get_logs
-
-        # Will fail down to chunk_size=1, then warn and skip
-        transfers = _fetch_logs_in_chunks(w3, "0xRegistry", 0, 2, [None])
-        assert transfers == set()
-
-    def test_returns_recipient_and_token_id(self) -> None:
-        """Each Transfer log yields its checksummed recipient and token ID."""
-        from operate.services.fund_recovery_manager import _fetch_logs_in_chunks
-
-        w3 = MagicMock()
-        w3.eth.get_logs.return_value = [_mint_log(_SAFE_ADDR, 326)]
-
-        transfers = _fetch_logs_in_chunks(w3, _SERVICE_REGISTRY, 0, 2, [None])
-        assert transfers == {(Web3.to_checksum_address(_SAFE_ADDR), 326)}
 
 
 class TestFetchServicesFromSubgraph:
@@ -2210,7 +2375,7 @@ def test_execute_safe_drain_exception_adds_to_errors() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if kwargs.get("from_safe"):
             raise RuntimeError("safe drain failed")
-        return {}
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2238,7 +2403,7 @@ def test_execute_eoa_drain_exception_adds_to_errors() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if not kwargs.get("from_safe"):
             raise RuntimeError("eoa drain failed")
-        return {}
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2257,11 +2422,46 @@ def test_execute_eoa_drain_exception_adds_to_errors() -> None:
     assert result.success is False
 
 
-def test_execute_funds_moved_tracked_when_drain_returns_nonzero() -> None:
-    """When wallet.drain returns a non-empty dict, total_funds_moved is populated."""
+@pytest.mark.parametrize("from_safe", [True, False], ids=["safe", "eoa"])
+@pytest.mark.parametrize("moved", [{}, {ZERO_ADDRESS: 5}], ids=["none", "some"])
+def test_execute_reports_assets_that_stay_in_a_wallet(
+    from_safe: bool, moved: t.Dict[str, int]
+) -> None:
+    """What moved is counted, and what couldn't be moved is an error."""
     mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
-    # EOA drain returns a non-empty dict
-    mock_wallet.drain.return_value = {ZERO_ADDRESS: 1000}
+    tokens = ["0x" + "1" * 40, "0x" + "2" * 40]
+    mock_wallet.drain.side_effect = lambda **kwargs: (
+        DrainResult(moved=moved, left=tokens)
+        if kwargs["from_safe"] is from_safe
+        else DrainResult(moved={}, left=[])
+    )
+
+    with (
+        patch(f"{_MODULE}.KeysManager"),
+        patch(f"{_MODULE}.MasterWalletManager", return_value=mock_wm_instance),
+        patch(f"{_MODULE}.FundingManager"),
+        patch(f"{_MODULE}.ServiceManager", return_value=mock_sm_instance),
+        patch(
+            f"{_MODULE}._get_master_safes_from_contracts",
+            side_effect=lambda **kwargs: (
+                {_SAFE_ADDR: []} if kwargs["chain"] == Chain.GNOSIS else {}
+            ),
+        ),
+        patch(f"{_MODULE}.get_default_rpc", return_value="https://rpc.test"),
+    ):
+        result = FundRecoveryManager().execute(_TEST_MNEMONIC, _DEST_ADDR)
+
+    source = f"safe={_SAFE_ADDR} drain_safe" if from_safe else "drain_eoa"
+    assert f"chain=100 {source}: not moved: {', '.join(tokens)}" in result.errors
+    assert result.success is False
+    assert result.partial_failure is bool(moved)
+    assert bool(result.total_funds_moved) is bool(moved)
+
+
+def test_execute_funds_moved_tracked_when_drain_returns_nonzero() -> None:
+    """When wallet.drain moved something, total_funds_moved is populated."""
+    mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
+    mock_wallet.drain.return_value = DrainResult(moved={ZERO_ADDRESS: 1000}, left=[])
 
     with (
         patch(f"{_MODULE}.KeysManager"),
@@ -2284,7 +2484,7 @@ def test_execute_safe_funds_moved_tracked_when_drain_returns_nonzero() -> None:
     mock_wallet, mock_wm_instance, mock_sm_instance = _make_execute_mocks()
 
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
-        return {ZERO_ADDRESS: 500}
+        return DrainResult(moved={ZERO_ADDRESS: 500}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 
@@ -2319,8 +2519,8 @@ def test_execute_partial_failure_when_errors_and_funds_moved() -> None:
     def _drain_side_effect(**kwargs):  # type: ignore[no-untyped-def]
         if not kwargs.get("from_safe"):
             eoa_call_count[0] += 1
-            return {ZERO_ADDRESS: 999}
-        return {}
+            return DrainResult(moved={ZERO_ADDRESS: 999}, left=[])
+        return DrainResult(moved={}, left=[])
 
     mock_wallet.drain.side_effect = _drain_side_effect
 

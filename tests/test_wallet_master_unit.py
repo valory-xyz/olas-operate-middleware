@@ -48,8 +48,10 @@ from operate.funding_run.manager import LOCK_TIMEOUT
 from operate.ledger.profiles import CONTRACTS, DEFAULT_EOA_TOPUPS, WRAPPED_NATIVE_ASSET
 from operate.operate_types import Chain, LedgerType
 from operate.utils.gnosis import BatchResult, Transfer
+from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
 from operate.wallet.master import (
     CreateSafeStatus,
+    DrainResult,
     EthereumMasterWallet,
     InsufficientFundsException,
     MasterWallet,
@@ -64,6 +66,19 @@ EOA_ADDR = "0x" + "a" * 40  # valid lowercase 40-hex-char Ethereum address
 SAFE_ADDR = "0x" + "b" * 40
 BACKUP_ADDR = "0x" + "c" * 40
 TOKEN_ADDR = "0x" + "d" * 40
+
+
+#: The Pearl Wallet of EOA_ADDR, the same on every chain.
+EXPECTED_SAFE = expected_pearl_wallet(
+    Chain.GNOSIS, EOA_ADDR, pearl_wallet_salt(EOA_ADDR)
+)
+
+
+def _no_wallet_yet() -> MagicMock:
+    """A ledger API whose chain has nothing at the expected address."""
+    ledger_api = MagicMock()
+    ledger_api.api.eth.get_code.return_value = b""
+    return ledger_api
 
 
 def _make_wallet(
@@ -573,7 +588,7 @@ class TestEthereumDrain:
             ) as mock_batch,
             patch.object(wallet, "transfer") as mock_transfer,
         ):
-            moved = wallet.drain("0xWithdrawal", Chain.GNOSIS)
+            moved, left = wallet.drain("0xWithdrawal", Chain.GNOSIS)
         mock_transfer.assert_not_called()
         mock_batch.assert_called_once()
         transfers = mock_batch.call_args.kwargs["transfers"]
@@ -581,6 +596,7 @@ class TestEthereumDrain:
         assert transfers[0][0] == "0xWithdrawal"
         assert transfers[0][2] == 100
         assert list(moved.values()) == [100]
+        assert left == []
 
     def test_drain_from_eoa_transfers_per_asset(self, tmp_path: Path) -> None:
         """EOA drain keeps the per-asset transfer loop (not batchable)."""
@@ -593,7 +609,7 @@ class TestEthereumDrain:
             patch.object(wallet, "transfer") as mock_transfer,
             patch.object(wallet, "transfer_batch") as mock_batch,
         ):
-            moved = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
+            moved, left = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
         mock_batch.assert_not_called()
         assert mock_transfer.call_count == 1
         call_kwargs = mock_transfer.call_args[1]
@@ -601,6 +617,7 @@ class TestEthereumDrain:
         assert call_kwargs["amount"] == 100
         assert call_kwargs["from_safe"] is False
         assert list(moved.values()) == [100]
+        assert left == []
 
 
 # ---------------------------------------------------------------------------
@@ -846,20 +863,21 @@ class TestCreateSafe:
         """Test that a new safe is created for a new chain."""
         wallet = _make_wallet(tmp_path)
         wallet._crypto = MagicMock()  # pylint: disable=protected-access
-        mock_api = MagicMock()
+        mock_api = _no_wallet_yet()
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ) as mock_create,
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "store"),
         ):
             result = wallet.create_safe(Chain.GNOSIS)
         mock_create.assert_called_once()
         assert result == "0xtxhash"
         assert Chain.GNOSIS in wallet.safes
-        assert wallet.safes[Chain.GNOSIS] == SAFE_ADDR
+        assert wallet.safes[Chain.GNOSIS] == EXPECTED_SAFE
 
     def test_backup_owner_triggers_add_owner(self, tmp_path: Path) -> None:
         """Test that providing backup_owner calls add_owner."""
@@ -905,7 +923,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=["0xA", "0xB", "0xC"],
         ):
             with pytest.raises(RuntimeError, match="more than 2 owners"):
@@ -918,7 +936,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address, BACKUP_ADDR],
         ):
             with pytest.raises(ValueError, match="cannot be set as the Safe backup"):
@@ -931,7 +949,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address],
         ):
             with pytest.raises(ValueError, match="master wallet cannot be set"):
@@ -944,7 +962,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=["0x" + "e" * 40],  # master address absent
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -957,7 +975,7 @@ class TestUpdateBackupOwner:
         )
         self._patch_ledger_api(wallet)
         with patch(
-            "operate.wallet.master.get_owners",
+            "operate.utils.gnosis.get_owners",
             return_value=[wallet.address, BACKUP_ADDR],
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -972,7 +990,7 @@ class TestUpdateBackupOwner:
         self._patch_ledger_api(wallet)
         # Only master as owner → no existing backup
         with (
-            patch("operate.wallet.master.get_owners", return_value=[wallet.address]),
+            patch("operate.utils.gnosis.get_owners", return_value=[wallet.address]),
             patch("operate.wallet.master.add_owner") as mock_add,
         ):
             result = wallet.update_backup_owner(Chain.GNOSIS, backup_owner=BACKUP_ADDR)
@@ -988,7 +1006,7 @@ class TestUpdateBackupOwner:
         self._patch_ledger_api(wallet)
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[wallet.address, BACKUP_ADDR],
             ),
             patch("operate.wallet.master.remove_owner") as mock_remove,
@@ -1009,7 +1027,7 @@ class TestUpdateBackupOwner:
         new_backup = "0x" + "f" * 40
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[wallet.address, BACKUP_ADDR],
             ),
             patch("operate.wallet.master.swap_owner") as mock_swap,
@@ -1097,6 +1115,30 @@ class TestMasterWalletManager:
 # ---------------------------------------------------------------------------
 # EthereumMasterWallet – _transfer_from_eoa (lines 307-367)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("amount", "asset"),
+    [(1_000, ZERO_ADDRESS), (500, ZERO_ADDRESS), (500, TOKEN_ADDR)],
+    ids=["native-drain", "native", "erc20"],
+)
+def test_a_reverted_eoa_transfer_raises(
+    tmp_path: Path, amount: int, asset: str
+) -> None:
+    """It isn't reported as sent, and isn't tried again."""
+    wallet = _make_wallet(tmp_path)
+    wallet._crypto = MagicMock()  # pylint: disable=protected-access
+    settler = MagicMock()
+    settler.transact.return_value.settle.return_value.tx_receipt = {"status": 0}
+    with (
+        patch.object(wallet, "get_balance", return_value=1_000),
+        patch.object(wallet, "ledger_api"),
+        patch("operate.wallet.master.estimate_transfer_tx_fee", return_value=100),
+        patch("operate.wallet.master.TxSettler", return_value=settler),
+        pytest.raises(ChainInteractionError, match="reverted on-chain"),
+    ):
+        wallet.transfer(SAFE_ADDR, amount, Chain.GNOSIS, asset=asset, from_safe=False)
+    settler.transact.assert_called_once()
 
 
 class TestTransferFromEoa:
@@ -1435,13 +1477,14 @@ class TestCreateSafeWithNoneSafes:
         )
         wallet._crypto = MagicMock()  # pylint: disable=protected-access
 
-        mock_api = MagicMock()
+        mock_api = _no_wallet_yet()
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "store"),
         ):
             wallet.create_safe(Chain.GNOSIS)
@@ -1470,7 +1513,7 @@ class TestExtendedJson:
         with (
             patch.object(wallet, "ledger_api", return_value=mock_api),
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch.object(wallet, "get_balance", return_value=1000),
@@ -1500,8 +1543,17 @@ class TestExtendedJson:
 class TestEthereumDrainTransferException:
     """Tests for the exception handling in EthereumMasterWallet.drain."""
 
-    def test_drain_batch_exception_is_swallowed(self, tmp_path: Path) -> None:
-        """When the Safe batch raises, the exception is swallowed and nothing is moved."""
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("tx broadcast failed"),
+            InsufficientFundsException("gas spike", chain=Chain.GNOSIS.value),
+        ],
+    )
+    def test_drain_raises_the_error_of_the_batch(
+        self, tmp_path: Path, error: Exception
+    ) -> None:
+        """A Safe that isn't drained is no success for the caller."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1509,70 +1561,97 @@ class TestEthereumDrainTransferException:
         balance_side_effect = [100] + [0] * 20
         with (
             patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet,
-                "transfer_batch",
-                side_effect=RuntimeError("tx broadcast failed"),
+            patch.object(wallet, "transfer_batch", side_effect=error),
+            pytest.raises(type(error)) as raised,
+        ):
+            wallet.drain("0xWithdrawal", Chain.GNOSIS)
+        assert raised.value is error
+
+    @staticmethod
+    def _drain_eoa(
+        tmp_path: Path, balances: t.List[t.Any], transfer: t.Any = ()
+    ) -> t.Tuple[DrainResult, MagicMock]:
+        """Drain an EOA with one token; a native transfer needs at least 12 native units."""
+        wallet = _make_wallet(tmp_path)
+        with (
+            patch.object(wallet, "get_balance", side_effect=balances) as get_balance,
+            patch.object(wallet, "transfer", side_effect=transfer) as mock_transfer,
+            patch(
+                "operate.wallet.master.estimate_transfer_tx_fee", return_value=10
+            ) as estimate,
+            patch(
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
             ),
         ):
-            result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        # Nothing was moved because the batch raised
-        assert not result
+            result = wallet.drain(
+                "0xWithdrawal", Chain.GNOSIS, from_safe=False, rpc="https://rpc.test"
+            )
+        for read in get_balance.call_args_list:
+            assert read.kwargs["from_safe"] is False
+            assert read.kwargs["rpc"] == "https://rpc.test"
+        assert get_balance.call_args.kwargs["asset"] == ZERO_ADDRESS
+        for asked in estimate.call_args_list:
+            assert asked.kwargs == {
+                "chain": Chain.GNOSIS,
+                "sender_address": wallet.address,
+                "to": "0xWithdrawal",
+            }
+        return result, mock_transfer
 
-    def test_drain_reraises_insufficient_funds(self, tmp_path: Path) -> None:
-        """The batch's InsufficientFundsException is NOT swallowed."""
+    def test_a_failed_eoa_transfer_leaves_its_asset(self, tmp_path: Path) -> None:
+        """The other assets are still moved."""
+        errors = [RuntimeError("tx broadcast failed"), "0xhash"]
+        result, _ = self._drain_eoa(tmp_path, [100, 50, 50], errors)
+        assert result == DrainResult(moved={ZERO_ADDRESS: 50}, left=[TOKEN_ADDR])
+
+    def test_eoa_drain_sends_the_native_balance_that_gas_left(
+        self, tmp_path: Path
+    ) -> None:
+        """The token transfer's gas is taken off before the native transfer."""
+        result, transfer = self._drain_eoa(tmp_path, [100, 50, 43], ["0x1", "0x2"])
+        assert result == DrainResult(moved={TOKEN_ADDR: 100, ZERO_ADDRESS: 43}, left=[])
+        assert transfer.call_args.kwargs["amount"] == 43
+        assert transfer.call_args.kwargs["rpc"] == "https://rpc.test"
+
+    @pytest.mark.parametrize(("native", "sent"), [(11, False), (12, True)])
+    def test_eoa_drain_skips_native_that_cannot_pay_its_gas(
+        self, tmp_path: Path, native: int, sent: bool
+    ) -> None:
+        """Such a rest can't be moved, so it isn't reported either."""
+        result, transfer = self._drain_eoa(tmp_path, [0, native, native], ["0x1"])
+        assert transfer.called is sent
+        assert result == DrainResult(moved={ZERO_ADDRESS: 12} if sent else {}, left=[])
+
+    def test_unreadable_native_balance_is_left(self, tmp_path: Path) -> None:
+        """It can't be told how much there is, so the asset is reported."""
+        result, _ = self._drain_eoa(tmp_path, [0, 50, ConnectionError("down")])
+        assert result == DrainResult(moved={}, left=[ZERO_ADDRESS])
+
+    def test_drain_batch_all_prefiltered_leaves_every_asset(
+        self, tmp_path: Path
+    ) -> None:
+        """A batch without any transfer moves nothing."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
-        balance_side_effect = [100] + [0] * 20
         with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet,
-                "transfer_batch",
-                side_effect=InsufficientFundsException(
-                    "gas spike", chain=Chain.GNOSIS.value
-                ),
-            ),
-        ):
-            with pytest.raises(InsufficientFundsException) as exc_info:
-                wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert exc_info.value.chain == Chain.GNOSIS.value
-
-    def test_drain_eoa_transfer_exception_is_swallowed(self, tmp_path: Path) -> None:
-        """When an EOA transfer raises, the asset is excluded from moved."""
-        wallet = _make_wallet(
-            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
-        )
-        balance_side_effect = [100] + [0] * 20
-        with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
-            patch.object(
-                wallet, "transfer", side_effect=RuntimeError("tx broadcast failed")
-            ),
-        ):
-            result = wallet.drain("0xWithdrawal", Chain.GNOSIS, from_safe=False)
-        assert not result
-
-    def test_drain_batch_all_prefiltered_returns_empty(self, tmp_path: Path) -> None:
-        """A batch returning None (all entries pre-filtered) moves nothing."""
-        wallet = _make_wallet(
-            tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
-        )
-        balance_side_effect = [100] + [0] * 20
-        with (
-            patch.object(wallet, "get_balance", side_effect=balance_side_effect),
+            patch.object(wallet, "get_balance", side_effect=[100, 50]),
             patch.object(
                 wallet,
                 "transfer_batch",
                 return_value=BatchResult(tx_hash=None, sent=[]),
             ),
+            patch(
+                "operate.ledger.profiles.ERC20_TOKENS_BY_CHAIN_ID",
+                {Chain.GNOSIS.id: [TOKEN_ADDR]},
+            ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert not result
+        assert result == DrainResult(moved={}, left=[TOKEN_ADDR, ZERO_ADDRESS])
 
     def test_drain_returns_moved_assets_on_success(self, tmp_path: Path) -> None:
-        """drain() returns a dict mapping asset address to transferred amount."""
+        """drain() returns the transferred amount of each asset."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1589,14 +1668,13 @@ class TestEthereumDrainTransferException:
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        # The first asset with balance 100 should be in the returned dict
-        assert len(result) == 1
-        assert 100 in result.values()
+        assert list(result.moved.values()) == [100]
+        assert result.left == []
 
     def test_drain_partial_batch_reports_only_moved_assets(
         self, tmp_path: Path
     ) -> None:
-        """Assets dropped by the batch pre-filter are excluded from moved."""
+        """Assets dropped by the batch pre-filter are left, not moved."""
         wallet = _make_wallet(
             tmp_path, safes={Chain.GNOSIS: SAFE_ADDR}, safe_chains=[Chain.GNOSIS]
         )
@@ -1620,7 +1698,7 @@ class TestEthereumDrainTransferException:
             ),
         ):
             result = wallet.drain("0xWithdrawal", Chain.GNOSIS)
-        assert result == {TOKEN_ADDR: 100}
+        assert result == DrainResult(moved={TOKEN_ADDR: 100}, left=[ZERO_ADDRESS])
 
 
 # ---------------------------------------------------------------------------
@@ -1740,7 +1818,7 @@ class TestSyncBackupOwner:
             return [EOA_ADDR, old_backup]
 
         with (
-            patch("operate.wallet.master.get_owners", side_effect=_mock_get_owners),
+            patch("operate.utils.gnosis.get_owners", side_effect=_mock_get_owners),
             patch.object(
                 wallet, "update_backup_owner", return_value=True
             ) as mock_update,
@@ -1768,7 +1846,7 @@ class TestSyncBackupOwner:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, "0x" + "f" * 40],  # divergent
             ),
             patch.object(
@@ -1798,7 +1876,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch(
@@ -1826,7 +1904,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ),
             patch(
@@ -1854,7 +1932,7 @@ class TestBackupOwnerStatus:
 
         with (
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR],  # no backup owner
             ),
             patch(
@@ -1890,7 +1968,7 @@ class TestCreateSafeAutoAppliesCanonical:
         wallet = _make_wallet(tmp_path, safes={}, safe_chains=[])
         wallet.canonical_backup_owner = BACKUP_ADDR
 
-        mock_ledger_api = MagicMock()
+        mock_ledger_api = _no_wallet_yet()
         mock_crypto = MagicMock()
         wallet._crypto = mock_crypto  # pylint: disable=protected-access
 
@@ -1901,8 +1979,9 @@ class TestCreateSafeAutoAppliesCanonical:
             ),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 1, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
             patch.object(wallet, "store"),
         ):
@@ -1912,7 +1991,7 @@ class TestCreateSafeAutoAppliesCanonical:
         mock_add_owner.assert_called_once_with(
             ledger_api=mock_ledger_api,
             crypto=mock_crypto,
-            safe=SAFE_ADDR,
+            safe=EXPECTED_SAFE,
             owner=BACKUP_ADDR,
         )
 
@@ -1924,7 +2003,7 @@ class TestCreateSafeAutoAppliesCanonical:
         wallet.canonical_backup_owner = BACKUP_ADDR
         explicit_owner = "0x" + "9" * 40
 
-        mock_ledger_api = MagicMock()
+        mock_ledger_api = _no_wallet_yet()
         mock_crypto = MagicMock()
         wallet._crypto = mock_crypto  # pylint: disable=protected-access
 
@@ -1935,8 +2014,9 @@ class TestCreateSafeAutoAppliesCanonical:
             ),
             patch(
                 "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 1, "0xtxhash"),
+                return_value=(EXPECTED_SAFE, "0xtxhash"),
             ),
+            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
             patch.object(wallet, "store"),
         ):
@@ -1945,7 +2025,7 @@ class TestCreateSafeAutoAppliesCanonical:
         mock_add_owner.assert_called_once_with(
             ledger_api=mock_ledger_api,
             crypto=mock_crypto,
-            safe=SAFE_ADDR,
+            safe=EXPECTED_SAFE,
             owner=explicit_owner,
         )
 
@@ -2011,7 +2091,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 return_value=[EOA_ADDR, BACKUP_ADDR],
             ) as mock_get_owners,
         ):
@@ -2054,7 +2134,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=([EOA_ADDR, BACKUP_ADDR], [EOA_ADDR, other_backup]),
             ) as mock_get_owners,
         ):
@@ -2096,7 +2176,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=(
                     [EOA_ADDR, BACKUP_ADDR, second_safe],
                     [EOA_ADDR, BACKUP_ADDR],
@@ -2141,7 +2221,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 side_effect=(ethereum_api, gnosis_api),
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=([BACKUP_ADDR], [EOA_ADDR, BACKUP_ADDR]),
             ) as mock_get_owners,
         ):
@@ -2181,7 +2261,7 @@ class TestMigrateFormatAddsCanonicalBackupOwner:
                 return_value=ethereum_api,
             ) as mock_get_default_ledger_api,
             patch(
-                "operate.wallet.master.get_owners",
+                "operate.utils.gnosis.get_owners",
                 side_effect=RuntimeError("owner lookup failed"),
             ) as mock_get_owners,
         ):
@@ -2366,7 +2446,7 @@ class TestTransferFromEoaDrainModeRetry:
         }
 
         with (
-            patch.object(wallet, "get_balance", return_value=1_000_000),
+            patch.object(wallet, "get_balance", return_value=10**18 + 1),
             patch(
                 "operate.wallet.master.estimate_transfer_tx_fee", return_value=100_000
             ),
@@ -2375,15 +2455,13 @@ class TestTransferFromEoaDrainModeRetry:
         ):
             with pytest.raises(InsufficientFundsException):
                 wallet._transfer_from_eoa(  # pylint: disable=protected-access
-                    SAFE_ADDR, 1_000_000, Chain.GNOSIS
+                    SAFE_ADDR, 10**18 + 1, Chain.GNOSIS
                 )
 
-        assert len(amounts_seen) == 3
-        # With balance=1_000_000, fee=100_000:
-        # attempt 1: 1_000_000 - 100_000*1.10 = 890_000
-        # attempt 2: 1_000_000 - 100_000*1.50 = 850_000
-        # attempt 3: 1_000_000 - 100_000*1.90 = 810_000
-        assert amounts_seen[0] > amounts_seen[1] > amounts_seen[2]
+        # The fee of 100_000 times 1.1, 1.5 and 1.9 is kept, to the last unit.
+        assert amounts_seen == [
+            10**18 + 1 - kept for kept in (110_000, 150_000, 190_000)
+        ]
 
     def test_drain_tx_estimates_gas_against_value_zero_copy(
         self, tmp_path: Path
@@ -2419,6 +2497,7 @@ class TestTransferFromEoaDrainModeRetry:
                 return self
 
             tx_hash = "0xok"
+            tx_receipt = {"status": 1}
 
         mock_api = MagicMock()
 
@@ -2770,6 +2849,10 @@ class TestCreateSafeAndTransferExcess:
         with (
             patch.object(wallet, "ledger_api", return_value=ledger_api),
             patch("operate.wallet.master.get_assets_balances", side_effect=_balances),
+            patch(
+                "operate.utils.gnosis.get_owners",
+                return_value=[EOA_ADDR, BACKUP_ADDR],
+            ),
             patch.object(
                 wallet,
                 "transfer",
@@ -2840,6 +2923,7 @@ class TestCreateSafeAndTransferExcess:
                 ["0xtx", RuntimeError("fail")],
                 CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED,
             ),
+            (RuntimeError("fail"), CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED),
         ],
     )
     def test_existing_safe_topped_up_to_initial_funds(
@@ -2922,7 +3006,7 @@ class TestNewSafeBackupOwner:
 
         with (
             patch.object(wallet, "ledger_api", return_value=MagicMock()),
-            patch("operate.wallet.master.get_owners", side_effect=_get_owners),
+            patch("operate.utils.gnosis.get_owners", side_effect=_get_owners),
             patch(
                 "operate.wallet.master.get_assets_balances",
                 side_effect=lambda **kw: {a: {} for a in kw["addresses"]},
@@ -3080,15 +3164,15 @@ class TestNewSafeBackupOwner:
 
         assert Chain.GNOSIS not in wallet.safes
 
-    def test_create_safe_existing_safe_skips_backup_owner_check(
+    def test_create_safe_ignores_backup_owner_if_the_safe_has_one(
         self, tmp_path: Path
     ) -> None:
-        """A chain that already has a Safe ignores backup_owner and creates nothing."""
+        """A Safe that already has its backup owner gets no other one."""
         wallet = _make_wallet(tmp_path, safes={Chain.GNOSIS: SAFE_ADDR})
         wallet.canonical_backup_owner = LINKED
 
         result, create_safe = self._create(
-            wallet, OTHER, RuntimeError("owners must not be read")
+            wallet, OTHER, {SAFE_ADDR: [EOA_ADDR, LINKED]}
         )
 
         create_safe.assert_not_called()
@@ -3363,7 +3447,7 @@ class TestCeloNativeErc20Face:
         )
         with (
             patch.object(wallet, "ledger_api", return_value=MagicMock()),
-            patch("operate.wallet.master.get_owners", return_value=[EOA_ADDR]),
+            patch("operate.utils.gnosis.get_owners", return_value=[EOA_ADDR]),
             patch.object(wallet, "get_balance", return_value=1000),
         ):
             balances = wallet.extended_json["balances"][Chain.CELO.value]

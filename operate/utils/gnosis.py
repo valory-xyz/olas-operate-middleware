@@ -21,7 +21,7 @@
 
 import binascii
 import itertools
-import secrets
+import re
 import typing as t
 from enum import Enum
 
@@ -30,8 +30,9 @@ from aea.helpers.logging import setup_logger
 from autonomy.chain.base import registry_contracts
 from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.tx import TxSettler
+from autonomy.data.contracts.gnosis_safe.contract import PROXY_FACTORY_CONTRACT
 from web3 import Web3
-from web3.exceptions import ContractLogicError
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from operate.constants import (
     ON_CHAIN_INTERACT_RETRIES,
@@ -39,7 +40,7 @@ from operate.constants import (
     ON_CHAIN_INTERACT_TIMEOUT,
     ZERO_ADDRESS,
 )
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, ReplyRefusedError
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
     EOA_DRAIN_RETRY_GAS_MULTIPLIER_STEP,
@@ -55,6 +56,21 @@ from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 logger = setup_logger(name="operate.utils.gnosis")
 MAX_UINT256 = 2**256 - 1
 SENTINEL_OWNERS = "0x0000000000000000000000000000000000000001"
+#: Answers of an address that lacks the called function (unless `is_rpc_error`).
+NO_SUCH_FUNCTION_ERRORS = (ContractLogicError, BadFunctionCallOutput)
+
+
+def is_rpc_error(error: Exception) -> bool:
+    """Whether web3 raised an ordinary RPC error as a revert, as it does for some with `data`."""
+    if not isinstance(error, ContractLogicError):
+        return False
+    message = error.message or ""
+    if isinstance(error.data, dict):
+        message = message.removeprefix("execution reverted: ")  # put there by web3
+    elif isinstance(error.data, str) and re.fullmatch("0x[0-9a-fA-F]*", error.data):
+        return False
+    return "revert" not in message.lower()
+
 
 # Bounded gas-limit fallback for an EOA ERC20 transfer when eth_estimateGas
 # cannot produce an estimate (e.g. some RPC providers / forks where the
@@ -65,6 +81,8 @@ SENTINEL_OWNERS = "0x0000000000000000000000000000000000000001"
 # transfer per ERC20). Unused gas is refunded, so over-provisioning the limit
 # is free.
 _ERC20_TRANSFER_GAS_FALLBACK = 65_000
+#: The least that any transaction costs.
+NATIVE_TRANSFER_GAS = 21_000
 
 
 class SafeOperation(Enum):
@@ -211,18 +229,26 @@ def skill_input_hex_to_payload(payload: str) -> dict:
     return tx_params
 
 
-def _get_nonce() -> int:
-    """Generate a nonce for the Safe deployment."""
-    return secrets.SystemRandom().randint(0, 2**256 - 1)
+def settled(settler: TxSettler, name: str = "Transaction") -> TxSettler:
+    """Send a transaction and wait for it; raises if it reverts, which TxSettler doesn't."""
+    settler = settler.transact().settle()
+    receipt = settler.tx_receipt
+    if receipt is not None and receipt.get("status") == 0:
+        raise ChainInteractionError(f"{name} {settler.tx_hash} reverted on-chain.")
+    return settler
+
+
+def settled_tx_hash(settler: TxSettler) -> str:
+    """Send a transaction and return its hash; raises if it reverts."""
+    return settled(settler).tx_hash
 
 
 def create_safe(
     ledger_api: LedgerApi,
     crypto: Crypto,
-    salt_nonce: t.Optional[int] = None,
-) -> t.Tuple[str, int, str]:
-    """Create gnosis safe."""
-    salt_nonce = salt_nonce or _get_nonce()
+    salt_nonce: int,
+) -> t.Tuple[str, str]:
+    """Create a Safe owned by `crypto`; returns the address it reports and the tx hash."""
 
     def _build() -> t.Dict:
         tx = registry_contracts.gnosis_safe.get_deploy_transaction(
@@ -239,7 +265,7 @@ def create_safe(
     with wrap_gas_spike_as_insufficient_funds(
         chain.value, "create Safe", ledger_api=ledger_api, signer_address=crypto.address
     ):
-        tx_settler = (
+        tx_settler = settled(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -252,18 +278,16 @@ def create_safe(
                 ),  # TODO: remove after safe creation failure is recoverable
                 tx_builder=_build,
             )
-            .transact()
-            .settle()
         )
     (event,) = tx_settler.get_events(
         contract=registry_contracts.gnosis_safe_proxy_factory.get_instance(
             ledger_api=ledger_api,
-            contract_address="0xa6b71e26c5e0845f74c812102ca7114b6a896ab2",
+            contract_address=PROXY_FACTORY_CONTRACT,
         ),
         event_name="ProxyCreation",
     )
     safe_address = event["args"]["proxy"]
-    return safe_address, salt_nonce, tx_settler.tx_hash
+    return safe_address, tx_settler.tx_hash
 
 
 def get_owners(ledger_api: LedgerApi, safe: str) -> t.List[str]:
@@ -272,6 +296,48 @@ def get_owners(ledger_api: LedgerApi, safe: str) -> t.List[str]:
         ledger_api=ledger_api,
         contract_address=safe,
     ).get("owners", [])
+
+
+def check_owners(
+    chain: Chain, safe: str, owners: t.List[str], allowed: t.Iterable[t.Iterable[str]]
+) -> None:
+    """Refuse a Safe whose owners are none of the allowed sets."""
+    found = {owner.lower() for owner in owners}
+    if found not in [{owner.lower() for owner in owners_} for owners_ in allowed]:
+        raise ReplyRefusedError(
+            f"Safe {safe} on {chain.value} has unexpected owners: {sorted(found)}."
+        )
+
+
+def log_unexpected_owners(
+    chain: Chain,
+    safe: str,
+    owners: t.Iterable[str],
+    master_eoas: t.Iterable[str],
+    backup_owner: t.Optional[str],
+) -> None:
+    """Log unexpected owners; with no linked backup wallet, one other owner is taken to be it."""
+    known = {address.lower() for address in master_eoas}
+    if backup_owner is not None:
+        known.add(backup_owner.lower())
+    others = [owner for owner in owners if owner.lower() not in known]
+    if len(others) > (1 if backup_owner is None else 0):
+        logger.warning(
+            f"Pearl Wallet {safe} on {chain.value} has unexpected owners: {', '.join(others)}."
+        )
+
+
+def read_pearl_wallet_owners(
+    ledger_api: LedgerApi,
+    chain: Chain,
+    safe: str,
+    master_eoas: t.Iterable[str],
+    backup_owner: t.Optional[str],
+) -> t.List[str]:
+    """Owners of a Pearl Wallet; unexpected ones are logged."""
+    owners = get_owners(ledger_api=ledger_api, safe=safe)
+    log_unexpected_owners(chain, safe, owners, master_eoas, backup_owner)
+    return owners
 
 
 def send_safe_txs(
@@ -327,7 +393,7 @@ def send_safe_txs(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -337,9 +403,6 @@ def send_safe_txs(
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -499,7 +562,7 @@ def transfer(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -509,9 +572,6 @@ def transfer(
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -570,6 +630,8 @@ def simulate_safe_sub_tx(
         )
         return None
     except ContractLogicError as e:
+        if is_rpc_error(e):
+            raise
         return str(e)
 
 
@@ -677,7 +739,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        settler = (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -687,18 +749,7 @@ def send_safe_multisend_txs(  # pylint: disable=too-many-locals
                 retries=ON_CHAIN_INTERACT_RETRIES,
                 sleep=ON_CHAIN_INTERACT_SLEEP,
             )
-            .transact()
-            .settle()
         )
-
-    # A Safe tx whose inner MultiSend reverts is mined with status 0 and
-    # moves nothing; TxSettler does not raise on a reverted receipt.
-    receipt = settler.tx_receipt
-    if receipt is not None and receipt.get("status") == 0:
-        raise ChainInteractionError(
-            f"MultiSend batch transaction {settler.tx_hash} reverted on-chain."
-        )
-    return settler.tx_hash
 
 
 def transfer_batch_from_safe(  # pylint: disable=too-many-locals
@@ -859,7 +910,7 @@ def transfer_erc20_from_eoa(
         # Submitting that tx is rejected as "intrinsic gas too low" and
         # TxSettler then reprices it (fee only, never gas) until it times out.
         # Apply a bounded ERC20-transfer fallback so the transfer is sent.
-        if tx.get("gas", 0) < 21_000:
+        if tx.get("gas", 0) < NATIVE_TRANSFER_GAS:
             tx["gas"] = _ERC20_TRANSFER_GAS_FALLBACK
         return tx
 
@@ -870,7 +921,7 @@ def transfer_erc20_from_eoa(
         ledger_api=ledger_api,
         signer_address=crypto.address,
     ):
-        return (
+        return settled_tx_hash(
             TxSettler(
                 ledger_api=ledger_api,
                 crypto=crypto,
@@ -880,9 +931,6 @@ def transfer_erc20_from_eoa(
                 sleep=ON_CHAIN_INTERACT_SLEEP,
                 tx_builder=_build_transfer_tx,
             )
-            .transact()
-            .settle()
-            .tx_hash
         )
 
 
@@ -929,7 +977,8 @@ def estimate_transfer_tx_fee(
         transaction=tx,
         raise_on_try=False,
     )
-    chain_fee = tx["gas"] * tx["maxFeePerGas"]
+    # A failed gas estimate leaves 0, for example when the sender can't pay for the gas.
+    chain_fee = max(tx["gas"], NATIVE_TRANSFER_GAS) * tx["maxFeePerGas"]
     # Nitro folds the L1 component into eth_estimateGas, so adding
     # get_l1_data_fee double counts: that is why Robinhood is left out.
     # Arbitrum One stays for now — it over-reserves ~3%, to be changed separately.
@@ -941,6 +990,13 @@ def estimate_transfer_tx_fee(
     ):
         chain_fee += ledger_api.get_l1_data_fee(tx)
     return chain_fee
+
+
+def drainable_amount(
+    balance: int, fee: int, multiplier: float = DEFAULT_GAS_ESTIMATE_MULTIPLIER
+) -> int:
+    """What a native drain can send after its gas reserve; not positive if it can't pay for it."""
+    return balance - int(fee * multiplier)
 
 
 def drain_eoa(
@@ -972,7 +1028,7 @@ def drain_eoa(
             ledger_api=ledger_api,
         )
         balance = ledger_api.get_balance(crypto.address)
-        amount = balance - int(chain_fee * multiplier)
+        amount = drainable_amount(balance, chain_fee, multiplier)
         if amount <= 0:
             raise InsufficientFundsException(
                 f"Cannot drain EOA {crypto.address} on {chain.name}: "
@@ -1007,7 +1063,7 @@ def drain_eoa(
             return tx
 
         try:
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=crypto,
@@ -1017,9 +1073,6 @@ def drain_eoa(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
         except (ValueError, ChainInteractionError) as e:
             last_exc = e

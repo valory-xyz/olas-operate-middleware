@@ -32,7 +32,6 @@ from http import HTTPStatus
 from pathlib import Path
 
 import requests
-from aea.configurations.data_types import PublicId
 from aea.helpers.base import IPFSHash
 from aea_ledger_ethereum import LedgerApi
 from autonomy.chain.base import registry_contracts
@@ -47,7 +46,6 @@ from operate.constants import (
     IPFS_ADDRESS,
     MIN_AGENT_BOND,
     NO_STAKING_PROGRAM_ID,
-    POLY_SAFE_SERVICE_NAMES,
     TRANSFER_EVENT_TOPIC,
     ZERO_ADDRESS,
 )
@@ -59,6 +57,7 @@ from operate.data.contracts.requester_activity_checker.contract import (
 from operate.exceptions import (
     AgentCouldNotEnableRecoveryModuleError,
     RecoveryModuleNotEnabledError,
+    ReplyRefusedError,
     RetiredStakingProgramError,
 )
 from operate.keys import KeysManager
@@ -67,12 +66,19 @@ from operate.ledger.profiles import (
     CONTRACTS,
     DECOUPLED_ACTIVITY_CHECKERS,
     DEFAULT_EOA_THRESHOLD,
-    DEFAULT_PRIORITY_MECH,
     OLAS,
     get_staking_contract,
     has_retired_staking_programs,
     is_retired_staking_program,
     uses_decoupled_activity,
+)
+from operate.ledger.staking_terms import (
+    DIRECT_MECH,
+    MechChoice,
+    check_staking_params,
+    get_staking_terms,
+    is_known_mech,
+    marketplace_mech,
 )
 from operate.operate_types import (
     Chain,
@@ -88,6 +94,12 @@ from operate.operate_types import (
     StakingReconcileOutcome,
 )
 from operate.redaction import KEY_SECRET_KIND, register_held_value
+from operate.services.agent_wallet import (
+    check_same_wallet,
+    check_unsaved_wallet,
+    check_wallet_owners,
+    new_agent_wallet,
+)
 from operate.services.funding_manager import FundingManager
 from operate.services.protocol import (
     EthSafeTxBuilder,
@@ -106,7 +118,9 @@ from operate.services.service import (
     remove_key_copies,
 )
 from operate.utils.gnosis import (
+    NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
+    is_rpc_error,
     simulate_safe_sub_tx,
     transfer_erc20_from_safe,
 )
@@ -228,7 +242,7 @@ def _ledger_rpc_env_vars(ledger_config: LedgerConfig) -> t.Dict[str, str]:
     return env
 
 
-class ServiceManager:
+class ServiceManager:  # pylint: disable=too-many-instance-attributes
     """Service manager."""
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -240,6 +254,7 @@ class ServiceManager:
         logger: logging.Logger,
         skip_dependency_check: t.Optional[bool] = False,
         chain_tx_locks: t.Optional[KeyedLocks[str]] = None,
+        allow_custom_staking: bool = False,
     ) -> None:
         """
         Initialze service manager
@@ -250,6 +265,8 @@ class ServiceManager:
         :param logger: logging.Logger object.
         :param chain_tx_locks: Chain transaction locks shared with every other
             manager sending from the same master Safes. A new set if omitted.
+        :param allow_custom_staking: Allow staking into a contract that isn't in
+            `STAKING_TERMS`, as quickstart does.
         """
         self.path = path
         self.keys_manager = keys_manager
@@ -257,6 +274,7 @@ class ServiceManager:
         self.funding_manager = funding_manager
         self.logger = logger
         self.skip_depencency_check = skip_dependency_check
+        self.allow_custom_staking = allow_custom_staking
         self._maintenance_lock = threading.Lock()
         self._chain_tx_locks: KeyedLocks[str] = (
             chain_tx_locks if chain_tx_locks is not None else KeyedLocks()
@@ -466,12 +484,6 @@ class ServiceManager:
         staking_program_id: str | None = None,
     ) -> MechMarketplaceConfig:
         """Get the mech configs."""
-        sftxb = self.get_eth_safe_tx_builder(
-            ledger_config=LedgerConfig(
-                chain=Chain(chain),
-                rpc=ledger_api.api.provider.endpoint_uri,
-            )
-        )
         staking_contract = get_staking_contract(
             chain=chain,
             staking_program_id=staking_program_id,
@@ -484,13 +496,32 @@ class ServiceManager:
                 priority_mech_service_id=0,
             )
 
-        target_staking_params = sftxb.get_staking_params(
-            staking_contract=get_staking_contract(
-                chain=chain,
-                staking_program_id=staking_program_id,
-            ),
+        terms = get_staking_terms(Chain(chain), staking_contract)
+        mech = (
+            terms.mech
+            if terms is not None
+            else self._get_custom_contract_mech(chain, ledger_api, staking_contract)
+        )
+        return MechMarketplaceConfig(
+            use_mech_marketplace=mech.marketplace is not None,
+            mech_marketplace_address=mech.marketplace or ZERO_ADDRESS,
+            priority_mech_address=mech.mech,
+            priority_mech_service_id=mech.service_id,
         )
 
+    def _get_custom_contract_mech(
+        self, chain: str, ledger_api: LedgerApi, staking_contract: str
+    ) -> MechChoice:
+        """The mech a staking contract outside the table names, if Pearl knows it."""
+        sftxb = self.get_eth_safe_tx_builder(
+            ledger_config=LedgerConfig(
+                chain=Chain(chain),
+                rpc=ledger_api.api.provider.endpoint_uri,
+            )
+        )
+        activity_checker = sftxb.get_staking_params(staking_contract=staking_contract)[
+            "activity_checker"
+        ]
         try:
             # Try if activity checker is a MechActivityChecker contract
             mech_activity_contract = t.cast(
@@ -499,62 +530,71 @@ class ServiceManager:
                     directory=str(DATA_DIR / "contracts" / "mech_activity")
                 ),
             )
-
-            priority_mech_address = (
+            mech = (
                 mech_activity_contract.get_instance(
-                    ledger_api=ledger_api,
-                    contract_address=target_staking_params["activity_checker"],
+                    ledger_api=ledger_api, contract_address=activity_checker
                 )
                 .functions.agentMech()
                 .call()
             )
-            use_mech_marketplace = False
-            mech_marketplace_address = ZERO_ADDRESS
-            priority_mech_service_id = 0
+            if is_known_mech(mech):
+                return MechChoice(marketplace=None, mech=mech, service_id=0)
+            reason = f"unknown mech {mech}"
+            return self._default_mech(chain, activity_checker, reason)
+        except NO_SUCH_FUNCTION_ERRORS as e:
+            if is_rpc_error(e):
+                raise
+            self.logger.debug(f"No direct mech: {type(e).__name__}")
 
-        except Exception:  # pylint: disable=broad-except
+        marketplace = None
+        try:
             # Try if activity checker is a RequesterActivityChecker contract
-            try:
-                requester_activity_checker = t.cast(
-                    RequesterActivityCheckerContract,
-                    RequesterActivityCheckerContract.from_dir(
-                        directory=str(
-                            DATA_DIR / "contracts" / "requester_activity_checker"
-                        )
-                    ),
+            requester_activity_checker = t.cast(
+                RequesterActivityCheckerContract,
+                RequesterActivityCheckerContract.from_dir(
+                    directory=str(DATA_DIR / "contracts" / "requester_activity_checker")
+                ),
+            )
+            marketplace = (
+                requester_activity_checker.get_instance(
+                    ledger_api=ledger_api, contract_address=activity_checker
                 )
+                .functions.mechMarketplace()
+                .call()
+            )
+            return marketplace_mech(marketplace)
+        except (*NO_SUCH_FUNCTION_ERRORS, KeyError) as e:
+            if is_rpc_error(e):
+                raise
+            reason = f"{type(e).__name__} for {marketplace=}"
+            return self._default_mech(chain, activity_checker, reason)
 
-                mech_marketplace_address = (
-                    requester_activity_checker.get_instance(
-                        ledger_api=ledger_api,
-                        contract_address=target_staking_params["activity_checker"],
-                    )
-                    .functions.mechMarketplace()
-                    .call()
-                )
-
-                use_mech_marketplace = True
-                priority_mech_address, priority_mech_service_id = DEFAULT_PRIORITY_MECH[
-                    mech_marketplace_address
-                ]
-
-            except Exception as e:  # pylint: disable=broad-except
-                self.logger.debug(f"{e}: {traceback.format_exc()}")
-                self.logger.warning(
-                    "Cannot determine type of activity checker contract. Using default parameters. "
-                    "NOTE: This will be an exception in the future!"
-                )
-                priority_mech_address = "0x77af31De935740567Cf4fF1986D04B2c964A786a"
-                use_mech_marketplace = False
-                mech_marketplace_address = ZERO_ADDRESS
-                priority_mech_service_id = 0
-
-        return MechMarketplaceConfig(
-            use_mech_marketplace=use_mech_marketplace,
-            mech_marketplace_address=mech_marketplace_address,
-            priority_mech_address=priority_mech_address,
-            priority_mech_service_id=priority_mech_service_id,
+    def _default_mech(
+        self, chain: str, activity_checker: str, reason: str
+    ) -> MechChoice:
+        """Log why no known mech was found, and return `DIRECT_MECH`."""
+        self.logger.warning(
+            f"No known mech for the activity checker {activity_checker} on {chain}, "
+            f"using the default one: {reason}"
         )
+        return DIRECT_MECH
+
+    def _get_checked_staking_params(
+        self, sftxb: EthSafeTxBuilder, chain: str, staking_contract: str
+    ) -> t.Dict:
+        """Staking params to sign with; refused if they aren't the ones Pearl expects."""
+        params = sftxb.get_staking_params(staking_contract=staking_contract)
+        try:
+            check_staking_params(
+                chain=Chain(chain),
+                staking_contract=staking_contract,
+                params=params,
+                allow_custom=self.allow_custom_staking,
+            )
+        except ReplyRefusedError:
+            StakingManager.forget_staking_params()
+            raise
+        return params
 
     def _deploy_service_onchain_from_safe(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches  # pragma: no cover
         self,
@@ -584,25 +624,40 @@ class ServiceManager:
             target_staking_program=user_params.staking_program_id,
         )
 
-        recovery_module_error = self._try_enable_recovery_module(
-            service_config_id=service_config_id, chain=chain
-        )
-
         current_agent_id = None
         on_chain_state = OnChainState.NON_EXISTENT
         if chain_data.token > -1:
             self.logger.info("Syncing service state")
             info = sftxb.info(token_id=chain_data.token)
             on_chain_state = OnChainState(info["service_state"])
-            chain_data.instances = info["instances"]
+            if self._is_unsaved_wallet(
+                sftxb=sftxb,
+                service=service,
+                chain=chain,
+                reported=info["multisig"],
+                master_safe=safe,
+            ):
+                # The run that created it stopped before the funding.
+                service.set_wallet_to_fund(chain, info["multisig"])
             chain_data.multisig = info["multisig"]
+            chain_data.instances = info["instances"]
             current_agent_id = info["canonical_agents"][0]  # TODO Allow multiple agents
             service.store()
         self.logger.info(f"Service state: {on_chain_state.name}")
-        _stop_refused_reuse_before_txs(
-            recovery_module_error=recovery_module_error,
-            on_chain_state=on_chain_state,
-            swap_plan=_SwapPlan.UNDECIDED,
+
+        target_staking_contract = get_staking_contract(
+            chain=ledger_config.chain,
+            staking_program_id=user_params.staking_program_id,
+        )
+        # Refuse the target staking contract before the first transaction.
+        checked_staking_params = (
+            self._get_checked_staking_params(
+                sftxb=sftxb,
+                chain=chain,
+                staking_contract=t.cast(str, target_staking_contract),
+            )
+            if user_params.use_staking
+            else None
         )
 
         fallback_params = dict(  # nosec
@@ -629,12 +684,8 @@ class ServiceManager:
                 staking_program_id=current_staking_program,
             ),
         )
-        target_staking_params = sftxb.get_staking_params(
-            fallback_params=fallback_params,
-            staking_contract=get_staking_contract(
-                chain=ledger_config.chain,
-                staking_program_id=user_params.staking_program_id,
-            ),
+        target_staking_params = checked_staking_params or sftxb.get_staking_params(
+            fallback_params=fallback_params, staking_contract=target_staking_contract
         )
 
         # TODO A customized, arbitrary computation mechanism should be devised.
@@ -821,6 +872,19 @@ class ServiceManager:
         self.logger.info(f"{is_first_mint=}")
         self.logger.info(f"{is_update=}")
 
+        if is_update or on_chain_state != OnChainState.DEPLOYED:
+            sftxb.check_service_manager()
+
+        recovery_module_error = self._try_enable_recovery_module(
+            service_config_id=service_config_id, chain=chain
+        )
+
+        _stop_refused_reuse_before_txs(
+            recovery_module_error=recovery_module_error,
+            on_chain_state=on_chain_state,
+            swap_plan=_SwapPlan.UNDECIDED,
+        )
+
         # For an update, prefer folding the teardown (unstake → terminate →
         # unbond → recover_access) into the update mega-batch below so the whole
         # update settles as one Master-Safe MultiSend. Falls back to the legacy
@@ -880,10 +944,7 @@ class ServiceManager:
             == OnChainState.NON_EXISTENT
         ):
             if user_params.use_staking and not sftxb.staking_slots_available(
-                staking_contract=get_staking_contract(
-                    chain=ledger_config.chain,
-                    staking_program_id=user_params.staking_program_id,
-                ),
+                staking_contract=target_staking_contract,
             ):
                 raise ValueError("No staking slots available")
 
@@ -930,7 +991,8 @@ class ServiceManager:
         # When starting from PRE_REGISTRATION, batch the entire
         # activate → register → deploy (→ stake) cycle into one
         # Master Safe MultiSend transaction.
-        is_initial_funding = False
+        new_wallet: t.Optional[str] = None
+        deployed = False
         mega_batch_done = False
 
         # An update folds its teardown into this batch, so enter from the live
@@ -968,12 +1030,7 @@ class ServiceManager:
 
             # Pre-flight: staking slot/reward availability
             include_staking = False
-            target_staking_contract: t.Optional[str] = None
             if user_params.use_staking:
-                target_staking_contract = get_staking_contract(
-                    chain=ledger_config.chain,
-                    staking_program_id=user_params.staking_program_id,
-                )
                 if not sftxb.staking_slots_available(
                     staking_contract=target_staking_contract,
                 ):
@@ -1072,24 +1129,11 @@ class ServiceManager:
             mega_tx.add(register_data, label="register_instances")
 
             # --- Deploy ---
-            reuse_multisig = self._resolve_safe_reuse(
+            deploy_messages, new_wallet = self._get_deploy_messages(
                 sftxb=sftxb,
-                service_config_id=service_config_id,
+                service=service,
                 chain=chain,
-                token_id=chain_data.token,
-            )
-            is_initial_funding = not reuse_multisig
-
-            service_public_id = PublicId.from_str(service.service_public_id())
-            use_poly_safe = service_public_id.name in POLY_SAFE_SERVICE_NAMES
-            deploy_messages = sftxb.get_deploy_data_from_safe(
-                service_id=chain_data.token,
-                reuse_multisig=reuse_multisig,
                 master_safe=safe,
-                use_poly_safe=use_poly_safe,
-                agent_eoa_crypto=self.keys_manager.get_crypto_instance(
-                    service.agent_addresses[0]
-                ),
                 skip_owner_check=skip_owner_check,
             )
             for msg in deploy_messages:
@@ -1108,10 +1152,7 @@ class ServiceManager:
                 )
                 mega_tx.add(nft_approve, label="staking_nft_approve")
 
-                staking_params = sftxb.get_staking_params(
-                    staking_contract=target_staking_contract
-                )
-                for token_contract, min_amount in staking_params[
+                for token_contract, min_amount in target_staking_params[
                     "additional_staking_tokens"
                 ].items():
                     token_appr = sftxb.get_erc20_approval_data(
@@ -1155,7 +1196,7 @@ class ServiceManager:
                     )
                 raise
 
-            mega_batch_done = True
+            mega_batch_done = deployed = True
 
         if not mega_batch_done:
             # ── Stepwise resume / repair path ─────────────────
@@ -1178,18 +1219,10 @@ class ServiceManager:
                     self.logger.info(
                         f"Approving OLAS as bonding token from {safe} to {token_utility}"
                     )
-                    cost_of_bond = registry_contracts.service_registry_token_utility.get_agent_bond(
-                        ledger_api=sftxb.ledger_api,
-                        contract_address=token_utility,
-                        service_id=chain_data.token,
-                        agent_id=agent_id,
-                    ).get(
-                        "bond"
-                    )
                     activate_tx.add(
                         sftxb.get_erc20_approval_data(
                             spender=token_utility,
-                            amount=cost_of_bond,
+                            amount=target_staking_params["min_staking_deposit"],
                             erc20_contract=olas_token,
                         )
                     )
@@ -1232,18 +1265,10 @@ class ServiceManager:
                     self.logger.info(
                         f"Approving OLAS as bonding token from {safe} to {token_utility}"
                     )
-                    cost_of_bond = registry_contracts.service_registry_token_utility.get_agent_bond(
-                        ledger_api=sftxb.ledger_api,
-                        contract_address=token_utility,
-                        service_id=chain_data.token,
-                        agent_id=agent_id,
-                    ).get(
-                        "bond"
-                    )
                     register_tx.add(
                         sftxb.get_erc20_approval_data(
                             spender=token_utility,
-                            amount=cost_of_bond,
+                            amount=target_staking_params["min_staking_deposit"],
                             erc20_contract=olas_token,
                         )
                     )
@@ -1280,40 +1305,43 @@ class ServiceManager:
             ):
                 self.logger.info("Deploying service")
 
-                reuse_multisig = self._resolve_safe_reuse(
-                    sftxb=sftxb,
-                    service_config_id=service_config_id,
-                    chain=chain,
-                    token_id=chain_data.token,
-                )
-                is_initial_funding = not reuse_multisig
-
-                service_public_id = PublicId.from_str(service.service_public_id())
-                use_poly_safe = service_public_id.name in POLY_SAFE_SERVICE_NAMES
-
-                self.logger.info(f"{use_poly_safe=}")
-                messages = sftxb.get_deploy_data_from_safe(
-                    service_id=chain_data.token,
-                    reuse_multisig=reuse_multisig,
-                    master_safe=safe,
-                    use_poly_safe=use_poly_safe,
-                    agent_eoa_crypto=self.keys_manager.get_crypto_instance(
-                        service.agent_addresses[0]
-                    ),
+                messages, new_wallet = self._get_deploy_messages(
+                    sftxb=sftxb, service=service, chain=chain, master_safe=safe
                 )
                 tx = sftxb.new_tx()
                 for message in messages:
                     tx.add(message)
                 tx.settle()
+                deployed = True
 
         # Update local Service
         info = sftxb.info(token_id=chain_data.token)
+        check_same_wallet(
+            Chain(chain),
+            info["multisig"],
+            new_wallet or chain_data.multisig,
+        )
+        # Not for an update that waits for the staking period: the previous key owns it.
+        if deployed or (
+            not is_update
+            and OnChainState(info["service_state"]) == OnChainState.DEPLOYED
+        ):
+            check_wallet_owners(
+                sftxb.ledger_api,
+                Chain(chain),
+                info["multisig"],
+                [service.agent_addresses],
+            )
         chain_data.instances = info["instances"]
         chain_data.multisig = info["multisig"]
+        if new_wallet is not None:
+            service.set_wallet_to_fund(chain, info["multisig"])
         service.store()
 
-        if is_initial_funding:
-            self.funding_manager.fund_service_initial(service)
+        if chain_data.initial_funding_due:
+            self.funding_manager.fund_service_initial(
+                service, Chain(chain), retry=new_wallet is None
+            )
 
         # Set ERC8004 agent wallet if not set already
         try:
@@ -1677,6 +1705,8 @@ class ServiceManager:
             )
             return
 
+        sftxb.check_service_manager()
+
         if is_staked:
             # Claim + reward transfer stays separate (different signer
             # for the reward transfer from service safe).
@@ -1867,15 +1897,76 @@ class ServiceManager:
             ).get("enabled")
         )
 
+    @staticmethod
+    def _is_unsaved_wallet(
+        sftxb: EthSafeTxBuilder,
+        service: Service,
+        chain: str,
+        reported: str,
+        master_safe: str,
+    ) -> bool:
+        """Whether the reported Agent Wallet has yet to be saved; refused if it isn't the service's."""
+        chain_data = service.chain_configs[chain].chain_data
+        check_same_wallet(Chain(chain), reported, chain_data.multisig)
+        if (
+            chain_data.multisig not in (NON_EXISTENT_MULTISIG, ZERO_ADDRESS)
+            or reported == ZERO_ADDRESS
+        ):
+            return False
+        check_unsaved_wallet(
+            ledger_api=sftxb.ledger_api,
+            chain=Chain(chain),
+            service_id=chain_data.token,
+            reported=reported,
+            agent=service.agent_addresses[0],
+            master_safe=master_safe,
+        )
+        return True
+
+    def _get_deploy_messages(
+        self,
+        sftxb: EthSafeTxBuilder,
+        service: Service,
+        chain: str,
+        master_safe: str,
+        skip_owner_check: bool = False,
+    ) -> t.Tuple[t.List[t.Dict[str, t.Any]], t.Optional[str]]:
+        """Messages that deploy the service, and the address of its Agent Wallet if it is new."""
+        chain_data = service.chain_configs[chain].chain_data
+        service_id = chain_data.token
+        new_wallet = None
+        if not self._resolve_safe_reuse(
+            sftxb=sftxb,
+            service_config_id=service.service_config_id,
+            chain=chain,
+            token_id=service_id,
+            saved=chain_data.multisig,
+        ):
+            new_wallet = new_agent_wallet(
+                ledger_api=sftxb.ledger_api,
+                chain=Chain(chain),
+                agent=service.agent_addresses[0],
+                service_id=service_id,
+            )
+        messages = sftxb.get_deploy_data_from_safe(
+            service_id=service_id,
+            master_safe=master_safe,
+            new_wallet_salt=new_wallet.salt if new_wallet else None,
+            skip_owner_check=skip_owner_check,
+        )
+        return messages, new_wallet.address if new_wallet else None
+
     def _resolve_safe_reuse(
         self,
         sftxb: EthSafeTxBuilder,
         service_config_id: str,
         chain: str,
         token_id: int,
+        saved: t.Optional[str],
     ) -> bool:
         """Return whether the deploy reuses the Agent Safe, enabling its recovery module first."""
         service_safe_address = sftxb.info(token_id=token_id)["multisig"]
+        check_same_wallet(Chain(chain), service_safe_address, saved)
         self.logger.info(f"Agent Safe to reuse: {service_safe_address}")
         if service_safe_address == ZERO_ADDRESS:
             return False
@@ -1906,7 +1997,7 @@ class ServiceManager:
             return e
         return None
 
-    def _enable_recovery_module(  # pylint: disable=too-many-locals
+    def _enable_recovery_module(  # pylint: disable=too-many-locals,too-many-statements
         self,
         service_config_id: str,
         chain: str,
@@ -1930,6 +2021,7 @@ class ServiceManager:
 
         info = sftxb.info(token_id=chain_data.token)
         service_safe_address = info["multisig"]
+        check_same_wallet(Chain(chain), service_safe_address, chain_data.multisig)
 
         if service_safe_address == ZERO_ADDRESS:
             self.logger.info("Service Safe is not deployed.")
@@ -2341,6 +2433,16 @@ class ServiceManager:
             )
             return outcome
 
+        retired_target = is_retired_staking_program(chain, target_staking_program)
+        staking_params: t.Dict = {}
+        if user_params.use_staking and not retired_target:
+            # Refuse the target before leaving the current staking contract.
+            staking_params = self._get_checked_staking_params(
+                sftxb=sftxb,
+                chain=chain,
+                staking_contract=t.cast(str, target_staking_contract),
+            )
+
         # Determine if the service is staked in a known staking program
         current_staking_program = self._get_current_staking_program(
             service,
@@ -2438,7 +2540,7 @@ class ServiceManager:
         self.logger.info(f"{staking_rewards_available=}")
         self.logger.info(f"{staking_slots_available=}")
 
-        if is_retired_staking_program(chain, target_staking_program):
+        if retired_target:
             self.logger.warning(
                 f"Not staking {service_config_id} (token "
                 f"{chain_config.chain_data.token}) on {chain}: its target staking "
@@ -2465,9 +2567,6 @@ class ServiceManager:
                 )
             )
 
-            staking_params = sftxb.get_staking_params(
-                staking_contract=target_staking_contract
-            )
             for token_contract, min_staking_amount in staking_params[
                 "additional_staking_tokens"
             ].items():
@@ -2739,6 +2838,19 @@ class ServiceManager:
             withdrawal_address=withdrawal_address,
             chain=chain,
         )
+        due = service.chain_configs[chain_str].chain_data.initial_funding_due
+        if due:
+            try:
+                # Loaded again: something else may have saved the service meanwhile.
+                current = self.load(service_config_id=service_config_id)
+                current.chain_configs[chain_str].chain_data.initial_funding_due = None
+                current.store_confirmed()
+            except Exception:  # pylint: disable=broad-except
+                # Everything was withdrawn, so that must not be reported as failed.
+                self.logger.exception(
+                    f"Withdrew from {service_config_id} on {chain_str}, but couldn't "
+                    f"save that its initial funding is no longer due: {due}."
+                )
 
     def service_maintenance(self) -> t.Dict[str, t.List[str]]:
         """Maintenance of the service to sync it with on-chain data"""

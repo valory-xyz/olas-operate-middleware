@@ -30,11 +30,13 @@ from operate.bridge.providers.provider import (
     ProviderRequest,
     ProviderRequestStatus,
     QuoteData,
+    require,
 )
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
 from operate.ledger.profiles import EXPLORER_URL, OLAS
 from operate.operate_types import Chain
+from operate.utils.gnosis import is_rpc_error
 
 BALANCER_VAULT = "0xBA12222222228d8Ba445958a75a0704d566BF2C8"
 #: (chain, token out) -> pool id of a pool bought into with native: it is
@@ -139,10 +141,8 @@ class BalancerProvider(Provider):
         """Get a human-readable description of the provider."""
         return "Balancer V2 swap provider."
 
-    def quote(self, provider_request: ProviderRequest) -> None:
+    def _quote(self, provider_request: ProviderRequest) -> None:
         """Update the request with the quote."""
-        self._check_quotable(provider_request)
-
         params = provider_request.params
         to_amount = params["to"]["amount"]
         if to_amount == 0:
@@ -176,6 +176,10 @@ class BalancerProvider(Provider):
             provider_request.status = ProviderRequestStatus.QUOTE_FAILED
             return
 
+        max_amount_in = amount_in * (10_000 + SLIPPAGE_BPS) // 10_000
+        if provider_request.max_from_amount is not None:
+            max_amount_in = min(max_amount_in, int(provider_request.max_from_amount))
+
         provider_request.quote_data = QuoteData(
             eta=SWAP_ETA,
             elapsed_time=time.time() - start,
@@ -183,11 +187,32 @@ class BalancerProvider(Provider):
             provider_data={
                 "pool_id": pool_id,
                 "amount_in": amount_in,
-                "max_amount_in": amount_in * (10_000 + SLIPPAGE_BPS) // 10_000,
+                "max_amount_in": max_amount_in,
             },
             timestamp=int(time.time()),
         )
         provider_request.status = ProviderRequestStatus.QUOTE_DONE
+
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends."""
+        quote_data = provider_request.quote_data
+        if quote_data is None or not quote_data.provider_data:
+            return None
+        return int(quote_data.provider_data["max_amount_in"])
+
+    def _check_reply(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> None:
+        """Raise ReplyRefusedError unless the price is within the amount shown."""
+        super()._check_reply(provider_request, txs)
+        quote_data = t.cast(QuoteData, provider_request.quote_data)
+        provider_data = t.cast(t.Dict, quote_data.provider_data)
+        amount_in = int(provider_data["amount_in"])
+        max_amount_in = int(provider_data["max_amount_in"])
+        require(
+            amount_in <= max_amount_in,
+            f"the price {amount_in} is above the {max_amount_in} shown",
+        )
 
     def _get_txs(
         self, provider_request: ProviderRequest, *args: t.Any, **kwargs: t.Any
@@ -245,12 +270,12 @@ class BalancerProvider(Provider):
         for _, tx in txs:
             try:
                 w3.eth.call({key: tx[key] for key in ("from", "to", "data", "value")})
-            except ContractLogicError as e:
-                self.logger.warning(
-                    f"[BALANCER PROVIDER] Swap {provider_request.id} would revert: {e}"
-                )
-                return str(e)
             except Exception as e:  # pylint: disable=broad-except
+                if isinstance(e, ContractLogicError) and not is_rpc_error(e):
+                    self.logger.warning(
+                        f"[BALANCER PROVIDER] Swap {provider_request.id} would revert: {e}"
+                    )
+                    return str(e)
                 self.logger.warning(
                     f"[BALANCER PROVIDER] Cannot simulate swap {provider_request.id}: {e}"
                 )

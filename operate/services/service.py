@@ -1211,7 +1211,14 @@ class Service(LocalResource):
 
     @property
     def json(self) -> t.Dict:
-        """To dictionary object."""
+        """To dictionary object, as the HTTP API returns it."""
+        obj = self._stored_json
+        for chain_config in obj["chain_configs"].values():
+            del chain_config["chain_data"]["initial_funding_due"]
+        return obj
+
+    @property
+    def _stored_json(self) -> t.Dict:
         obj = super().json
         obj["service_public_id"] = self.service_public_id()
         return obj
@@ -1822,6 +1829,34 @@ class Service(LocalResource):
                         ] *= 2  # double the agent requirement if service safe is not funded for native token, to ensure agents have enough for fees
 
         return amounts
+
+    def set_wallet_to_fund(self, chain: str, wallet: str) -> None:
+        """Set a new Agent Wallet, with its whole initial funding due."""
+        chain_data = self.chain_configs[chain].chain_data
+        chain_data.multisig = wallet
+        chain_data.initial_funding_due = {
+            address: positive
+            for address, assets in self.get_initial_funding_amounts()[chain].items()
+            if (positive := {asset: a for asset, a in assets.items() if a > 0})
+        } or None
+
+    def settle_initial_funding(
+        self, chain: str, sent: t.Dict[str, t.Dict[str, int]]
+    ) -> None:
+        """Drop what is due of the initial funding and was sent in full by one payment."""
+        chain_data = self.chain_configs[chain].chain_data
+        paid = {
+            (address, asset.lower()): amount
+            for address, assets in sent.items()
+            for asset, amount in assets.items()
+        }
+        due: t.Dict[str, t.Dict[str, BigInt]] = {}
+        for address, assets in (chain_data.initial_funding_due or {}).items():
+            for asset, amount in assets.items():
+                # A smaller payment changes nothing: a retry takes the balance off.
+                if paid.get((address, asset.lower()), 0) < amount:
+                    due.setdefault(address, {})[asset] = amount
+        chain_data.initial_funding_due = due or None
 
     def get_balances(self, unify_wrapped_native_tokens: bool = True) -> ChainAmounts:
         """Get balances of the agent addresses and service safe.

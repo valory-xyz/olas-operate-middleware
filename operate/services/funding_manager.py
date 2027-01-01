@@ -202,12 +202,7 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                     * len(token_balances)
                     + native_transfer_fee
                 )
-                # update_with_gas_estimate inside estimate_transfer_tx_fee
-                # uses raise_on_try=False, so a failed eth_estimateGas leaves
-                # tx['gas']=0 → fee=0. Treat that as proof of insufficient gas.
-                gas_insufficient = (
-                    native_transfer_fee == 0 or native_balance < required_gas
-                )
+                gas_insufficient = native_balance < required_gas
             except (Web3RPCError, ChainInteractionError) as e:
                 # The estimate itself can fail with "insufficient funds for
                 # gas * price + value" when the EOA cannot even pay for the
@@ -1383,9 +1378,61 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                 targets[asset] += int(amount)
         return DestinationTargets(dict(targets), eoa_used)
 
-    def fund_service_initial(self, service: Service) -> None:
-        """Fund service initially"""
-        self.fund_chain_amounts(service.get_initial_funding_amounts())
+    def fund_service_initial(self, service: Service, chain: Chain, retry: bool) -> None:
+        """Send what is due of the initial funding on `chain`, and save what remains."""
+        chain_data = service.chain_configs[chain.value].chain_data
+        current = {chain_data.multisig, *service.agent_addresses}
+        due = {}
+        for address, assets in (chain_data.initial_funding_due or {}).items():
+            if address in current:
+                due[address] = assets
+            else:
+                self.logger.warning(
+                    f"Initial funding of {service.service_config_id} on {chain.value}: "
+                    f"{address} was replaced, so it doesn't get {assets}."
+                )
+        amounts = due
+        if retry:
+            # An earlier run may have stopped after a transfer, before it saved that.
+            amounts = self._not_received(service, chain, due)
+        unsent = self.fund_chain_amounts(ChainAmounts({chain.value: amounts})).get(
+            chain.value, {}
+        )
+        chain_data.initial_funding_due = {
+            address: {asset: due[address][asset] for asset in assets}
+            for address, assets in unsent.items()
+        } or None
+        try:
+            service.store_confirmed()
+        except OSError:
+            # The transfers went through, so the deployment goes on and saves again later.
+            self.logger.exception(
+                f"Sent the initial funding of {service.service_config_id} on "
+                f"{chain.value}, but couldn't save what is still due of {due}: {unsent}."
+            )
+        if unsent:
+            self.logger.error(
+                f"Initial funding of {service.service_config_id} on {chain.value} is "
+                f"incomplete; the next deployment sends the rest: {unsent}."
+            )
+
+    @staticmethod
+    def _not_received(
+        service: Service, chain: Chain, due: t.Dict[str, t.Dict[str, BigInt]]
+    ) -> t.Dict[str, t.Dict[str, BigInt]]:
+        """What the balances still lack of the amounts due."""
+        ledger_api = make_chain_ledger_api(
+            chain, rpc=service.chain_configs[chain.value].ledger_config.rpc
+        )
+        missing: t.Dict[str, t.Dict[str, BigInt]] = {}
+        for address, assets in due.items():
+            for asset, amount in assets.items():
+                balance = get_asset_balance(
+                    ledger_api=ledger_api, asset_address=asset, address=address
+                )
+                if balance < amount:
+                    missing.setdefault(address, {})[asset] = BigInt(amount - balance)
+        return missing
 
     def compute_service_initial_shortfalls(self, service: Service) -> ChainAmounts:
         """Compute service initial shortfalls"""
@@ -1402,16 +1449,9 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
         service_initial_shortfalls = self.compute_service_initial_shortfalls(service)
         self.fund_chain_amounts(service_initial_shortfalls)
 
-    def fund_chain_amounts(
-        self, amounts: ChainAmounts, require_all: bool = False
-    ) -> None:
-        """Fund chain amounts.
-
-        When ``require_all`` is True, raises ``ValueError`` if the Master Safe
-        batch pre-filter drops any of the requested transfers (e.g. due to
-        insufficient balance), so callers receive an explicit error rather than
-        a silent no-op.
-        """
+    def fund_chain_amounts(self, amounts: ChainAmounts) -> ChainAmounts:
+        """Fund chain amounts; returns the positive ones that were not sent."""
+        unsent = ChainAmounts()
         for chain_str, addresses in amounts.items():
             chain = Chain(chain_str)
             wallet = self.wallet_manager.load(chain.ledger_type)
@@ -1435,11 +1475,41 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
             # All transfers of a chain land in one MultiSend Safe tx.
             result = wallet.transfer_batch(chain=chain, transfers=transfers)
-            if require_all and len(result.sent) != len(transfers):
-                raise ValueError(
-                    f"Failed to fund from Master Safe: requested {len(transfers)} "
-                    f"transfer(s), executed {len(result.sent)} on {chain.value}."
-                )
+            sent = {(to.lower(), asset.lower()) for to, asset, _ in result.sent}
+            for to, asset, amount in transfers:
+                if (to.lower(), asset.lower()) not in sent:
+                    unsent.setdefault(chain_str, {}).setdefault(to, {})[asset] = amount
+        return unsent
+
+    def _settle_initial_funding(
+        self,
+        service: Service,
+        chain: str,
+        amounts: t.Dict[str, t.Dict[str, int]],
+        unsent: t.Dict[str, t.Dict[str, int]],
+    ) -> None:
+        """Save that a payment on request also covered what was due of the initial funding."""
+        sent = {
+            address: {
+                asset: amount
+                for asset, amount in assets.items()
+                if asset not in unsent.get(address, {})
+            }
+            for address, assets in amounts.items()
+        }
+        try:
+            # Loaded again: a deployment may have changed the service during the transfer.
+            current = Service.load(service.path)
+            if not current.chain_configs[chain].chain_data.initial_funding_due:
+                return
+            current.settle_initial_funding(chain, sent)
+            current.store_confirmed()
+        except Exception:  # pylint: disable=broad-except
+            # The transfer went through, so the payment must not be reported as failed.
+            self.logger.exception(
+                f"[FUNDING MANAGER] Sent {sent} to {service.service_config_id} on {chain}, "
+                "but couldn't save that it is no longer due."
+            )
 
     def fund_service(self, service: Service, amounts: ChainAmounts) -> None:
         """Fund service-related wallets."""
@@ -1458,7 +1528,15 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
 
         try:
             for chain_str, addresses in amounts.items():
-                for address in addresses:
+                if chain_str not in service.chain_configs:
+                    raise ValueError(
+                        f"Failed to fund from Master Safe: Service {service_config_id} is not configured on {chain_str}."
+                    )
+                for address, assets in addresses.items():
+                    if len({asset.lower() for asset in assets}) < len(assets):
+                        raise ValueError(
+                            f"Failed to fund from Master Safe: Duplicate tokens for address {address} on {chain_str}."
+                        )
                     if not Web3.is_address(address):
                         raise ValueError(
                             f"Failed to fund from Master Safe: Address {address!r} is not a valid Ethereum address."
@@ -1472,8 +1550,35 @@ class FundingManager:  # pylint: disable=too-many-instance-attributes
                             f"Failed to fund from Master Safe: Address {address} is not an agent EOA or service Safe for service {service.service_config_id}."
                         )
 
+            incomplete: t.List[str] = []
             with self.master_eoa_lock:
-                self.fund_chain_amounts(amounts, require_all=True)
+                for chain_str, addresses in amounts.items():
+                    not_sent = self.fund_chain_amounts(
+                        ChainAmounts({chain_str: addresses})
+                    )
+                    if not_sent:
+                        requested = sum(
+                            amount > 0
+                            for assets in addresses.values()
+                            for amount in assets.values()
+                        )
+                        missing = sum(map(len, not_sent[chain_str].values()))
+                        incomplete.append(
+                            f"requested {requested} transfer(s), "
+                            f"executed {requested - missing} on {chain_str}"
+                        )
+                        # Logged now, as the next chain may raise its own error.
+                        self.logger.error(
+                            f"Funding of {service.service_config_id} is incomplete: "
+                            f"not sent: {not_sent.json}."
+                        )
+                    self._settle_initial_funding(
+                        service, chain_str, addresses, not_sent.get(chain_str, {})
+                    )
+            if incomplete:
+                raise ValueError(
+                    f"Failed to fund from Master Safe: {'; '.join(incomplete)}."
+                )
         finally:
             # Thread-safe cleanup: clear in-progress flag and set cooldown atomically
             with self._lock:

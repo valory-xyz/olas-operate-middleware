@@ -24,7 +24,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from autonomy.chain.exceptions import ChainInteractionError
-from web3.exceptions import ContractLogicError
+from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
+from web3.providers import BaseProvider
 
 from operate.constants import ZERO_ADDRESS
 from operate.exceptions import InsufficientFundsException
@@ -38,10 +40,10 @@ from operate.utils.gnosis import (
     SafeOperation,
     Transfer,
     _ERC20_TRANSFER_GAS_FALLBACK,
-    _get_nonce,
     add_owner,
     create_safe,
     drain_eoa,
+    drainable_amount,
     estimate_transfer_tx_fee,
     gas_fees_spent_in_tx,
     get_asset_balance,
@@ -49,11 +51,13 @@ from operate.utils.gnosis import (
     get_owners,
     get_prev_owner,
     hash_payload_to_hex,
+    is_rpc_error,
     normalize_multisend_sub_tx,
     normalize_tx_data_to_bytes,
     remove_owner,
     send_safe_multisend_txs,
     send_safe_txs,
+    settled_tx_hash,
     simulate_safe_sub_tx,
     skill_input_hex_to_payload,
     swap_owner,
@@ -62,6 +66,81 @@ from operate.utils.gnosis import (
     transfer_erc20_from_eoa,
     transfer_erc20_from_safe,
 )
+
+
+class _ErrorProvider(BaseProvider):
+    """Answers eth_call with a JSON-RPC error."""
+
+    def __init__(self, error: t.Dict[str, t.Any]) -> None:
+        """Set the error."""
+        super().__init__()
+        self.error = error
+
+    def make_request(self, method: t.Any, params: t.Any) -> t.Any:
+        """Answer one request."""
+        if method != "eth_call":
+            return {"jsonrpc": "2.0", "id": 1, "result": "0x64"}
+        return {"jsonrpc": "2.0", "id": 1, "error": self.error}
+
+
+class TestIsRpcError:
+    """Tests for is_rpc_error, with the exceptions that web3 raises."""
+
+    @staticmethod
+    def _raised(error: t.Dict[str, t.Any]) -> ContractLogicError:
+        """What web3 raises when a call is answered with this error."""
+        with pytest.raises(ContractLogicError) as raised:
+            Web3(_ErrorProvider(error)).eth.call({"to": ZERO_ADDRESS})
+        return raised.value
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": -32005, "message": "rate limit exceeded", "data": None},
+            {"code": -32000, "message": "header not found", "data": None},
+            {"code": 429, "message": "rate limit exceeded", "data": {"wait": 1}},
+            {"code": 429, "message": "limited", "data": "too many requests"},
+        ],
+        ids=["null", "null-header", "object", "text"],
+    )
+    def test_an_ordinary_error_with_data(self, error: t.Dict[str, t.Any]) -> None:
+        """The RPC didn't run the call, so the contract gave no answer."""
+        assert is_rpc_error(self._raised(error))
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": 3, "message": "execution reverted", "data": "0x"},
+            {"code": 3, "message": "execution reverted: GS013", "data": "0x08c379a0"},
+            {"code": -32000, "message": "execution reverted"},
+            {"code": -32000, "message": "execution reverted", "data": None},
+            {"code": -32000, "message": "", "data": None},
+            {"code": -32000, "message": "VM Exception: Reverted", "data": None},
+            {"code": -32015, "message": "VM execution error.", "data": "Reverted 0x"},
+            {"code": -32000, "message": "VM error", "data": "0xdeadbeef"},
+            {"code": -32000, "message": "VM Exception: revert", "data": {"a": "b"}},
+        ],
+    )
+    def test_a_revert(self, error: t.Dict[str, t.Any]) -> None:
+        """The contract answered, however the RPC words it."""
+        assert not is_rpc_error(self._raised(error))
+
+    def test_other_errors(self) -> None:
+        """Only a revert can be an RPC error in disguise."""
+        assert not is_rpc_error(BadFunctionCallOutput("empty data"))
+
+
+@pytest.mark.parametrize("receipt", [None, {"status": 1}, {"status": 0}])
+def test_settled_tx_hash(receipt: t.Optional[t.Dict[str, int]]) -> None:
+    """Only a receipt with status 0 is a revert."""
+    settler = MagicMock()
+    settled = settler.transact.return_value.settle.return_value
+    settled.tx_hash, settled.tx_receipt = "0xhash", receipt
+    if receipt == {"status": 0}:
+        with pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"):
+            settled_tx_hash(settler)
+    else:
+        assert settled_tx_hash(settler) == "0xhash"
 
 
 class TestSafeOperation:
@@ -179,25 +258,6 @@ class TestHashPayloadRoundtrip:
         decoded = skill_input_hex_to_payload(payload)
         assert decoded["gas_token"] == ZERO_ADDRESS
         assert decoded["refund_receiver"] == ZERO_ADDRESS
-
-
-class TestGetNonce:
-    """Tests for _get_nonce helper."""
-
-    def test_returns_integer(self) -> None:
-        """Test that _get_nonce returns an integer."""
-        nonce = _get_nonce()
-        assert isinstance(nonce, int)
-
-    def test_within_valid_range(self) -> None:
-        """Test that the nonce is within [0, 2**256 - 1]."""
-        nonce = _get_nonce()
-        assert 0 <= nonce <= 2**256 - 1
-
-    def test_multiple_calls_produce_different_values(self) -> None:
-        """Test that repeated calls likely produce distinct nonces."""
-        nonces = {_get_nonce() for _ in range(5)}
-        assert len(nonces) > 1  # probability of collision is negligible
 
 
 class TestGetPrevOwner:
@@ -382,8 +442,8 @@ class TestGetOwners:
 class TestCreateSafe:
     """Tests for create_safe."""
 
-    def test_creates_safe_and_returns_address_nonce_and_tx_hash(self) -> None:
-        """Test that create_safe returns (safe_address, salt_nonce, tx_hash)."""
+    def test_creates_safe_and_returns_address_and_tx_hash(self) -> None:
+        """The address comes from the creation's event."""
         mock_ledger = MagicMock()
         mock_crypto = MagicMock()
         mock_crypto.address = "0xCryptoAddress"
@@ -399,37 +459,25 @@ class TestCreateSafe:
             patch("operate.utils.gnosis.TxSettler", mock_txsettler_cls),
             patch("operate.utils.gnosis.Chain.from_id"),
         ):
-            safe_address, salt_nonce, tx_hash = create_safe(
+            safe_address, tx_hash = create_safe(
                 mock_ledger, mock_crypto, salt_nonce=12345
             )
 
         assert safe_address == "0xNewSafe"
-        assert salt_nonce == 12345
         assert tx_hash == "0xtxhash"
 
-    def test_creates_safe_generates_nonce_when_not_provided(self) -> None:
-        """Test that create_safe auto-generates a salt_nonce when none is given."""
-        mock_ledger = MagicMock()
-        mock_crypto = MagicMock()
-        mock_crypto.address = "0xCryptoAddress"
-
-        mock_txsettler_cls = MagicMock()
-        settler = (
-            mock_txsettler_cls.return_value.transact.return_value.settle.return_value
-        )
-        settler.tx_hash = "0xtxhash"
-        settler.get_events.return_value = [{"args": {"proxy": "0xNewSafe"}}]
-
+    def test_a_reverted_creation_raises(self) -> None:
+        """The error names the transaction."""
         with (
-            patch("operate.utils.gnosis.TxSettler", mock_txsettler_cls),
+            patch(
+                "operate.utils.gnosis.TxSettler",
+                _calling_txsettler_cls(tx_receipt={"status": 0}),
+            ),
             patch("operate.utils.gnosis.Chain.from_id"),
-            patch("operate.utils.gnosis._get_nonce", return_value=99999),
+            patch("operate.utils.gnosis.registry_contracts"),
+            pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"),
         ):
-            safe_address, salt_nonce, tx_hash = create_safe(mock_ledger, mock_crypto)
-
-        assert salt_nonce == 99999
-        assert safe_address == "0xNewSafe"
-        assert tx_hash == "0xtxhash"
+            create_safe(MagicMock(), MagicMock(), salt_nonce=1)
 
 
 class TestCreateSafeGasSpike:
@@ -1265,8 +1313,40 @@ class TestTransferErc20FromEoa:
                 )
 
 
+@pytest.mark.parametrize(
+    ("send", "args"),
+    [
+        (drain_eoa, ("0xTo", Chain.GNOSIS.id)),
+        (transfer_erc20_from_eoa, ("0xToken", "0xTo", 5)),
+    ],
+)
+def test_a_reverted_eoa_transfer_raises(
+    send: t.Callable[..., str], args: t.Tuple[t.Any, ...]
+) -> None:
+    """It isn't reported as sent."""
+    ledger = MagicMock()
+    ledger.get_balance.return_value = 1_000
+    settler = MagicMock()
+    settler.transact.return_value.settle.return_value.tx_receipt = {"status": 0}
+    with (
+        patch("operate.utils.gnosis.estimate_transfer_tx_fee", return_value=100),
+        patch("operate.utils.gnosis.Chain.from_id", return_value=Chain.GNOSIS),
+        patch("operate.utils.gnosis.wrap_gas_spike_as_insufficient_funds"),
+        patch("operate.utils.gnosis.TxSettler", return_value=settler),
+        pytest.raises(ChainInteractionError, match="reverted on-chain"),
+    ):
+        send(ledger, MagicMock(), *args)
+
+
 class TestEstimateTransferTxFee:
     """Tests for estimate_transfer_tx_fee."""
+
+    def test_a_failed_gas_estimate_is_no_free_transfer(self) -> None:
+        """The fee is then that of the cheapest transaction."""
+        ledger = MagicMock()
+        ledger.update_with_gas_estimate.return_value = {"gas": 0, "maxFeePerGas": 1000}
+        fee = estimate_transfer_tx_fee(Chain.POLYGON, "0xSender", "0xTo", ledger)
+        assert fee == 21_000 * 1000
 
     def test_non_l2_chain_excludes_l1_fee(self) -> None:
         """Test that a non-L2 chain (Gnosis) does not add the L1 data fee."""
@@ -1349,6 +1429,23 @@ class TestEstimateTransferTxFee:
             fee = estimate_transfer_tx_fee(Chain.MODE, "0xSender", "0xTo")
 
         assert fee == 21000 * 500 + 1000
+
+
+@pytest.mark.parametrize(
+    ("balance", "fee", "multiplier", "amount"),
+    [
+        (12, 11, 1.1, 0),
+        (13, 11, 1.1, 1),
+        (10, 11, 1.1, -2),
+        (100, 10, 1.5, 85),
+        (10**18 + 1, 10, 1.1, 10**18 - 10),
+    ],
+)
+def test_drainable_amount(
+    balance: int, fee: int, multiplier: float, amount: int
+) -> None:
+    """The gas reserve is rounded down, and large balances stay exact."""
+    assert drainable_amount(balance, fee, multiplier) == amount
 
 
 class TestDrainEoa:
@@ -1640,14 +1737,13 @@ class TestCreateSafeBuildClosure:
                 mock_proxy_instance
             )
 
-            safe_addr, salt_nonce, tx_hash = create_safe(
-                mock_ledger, mock_crypto, salt_nonce=42
-            )
+            safe_addr, tx_hash = create_safe(mock_ledger, mock_crypto, salt_nonce=42)
 
         # The _build() closure should have been called
-        mock_contracts.gnosis_safe.get_deploy_transaction.assert_called_once()
+        deploy = mock_contracts.gnosis_safe.get_deploy_transaction
+        deploy.assert_called_once()
+        assert deploy.call_args.kwargs["salt_nonce"] == 42
         assert safe_addr == "0xNewSafe"
-        assert salt_nonce == 42
         assert tx_hash == "0xcreatetxhash"
 
 
@@ -1900,13 +1996,20 @@ class TestSimulateSafeSubTx:
         assert result is not None
         assert "execution reverted" in result
 
-    def test_transport_error_propagates(self) -> None:
-        """Transport-level RPC failures are NOT classified as reverts."""
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("RPC down"),
+            ContractLogicError("rate limit exceeded", data=None),
+        ],
+    )
+    def test_rpc_error_propagates(self, error: Exception) -> None:
+        """RPC failures are NOT classified as reverts, also when web3 raises them like one."""
         mock_ledger = MagicMock()
         mock_ledger.api.to_checksum_address.side_effect = lambda a: a
-        mock_ledger.api.eth.call.side_effect = ConnectionError("RPC down")
+        mock_ledger.api.eth.call.side_effect = error
 
-        with pytest.raises(ConnectionError, match="RPC down"):
+        with pytest.raises(type(error), match=str(error)):
             simulate_safe_sub_tx(
                 ledger_api=mock_ledger,
                 safe="0xSafe",
@@ -2128,6 +2231,66 @@ class TestTransferBatchFromSafe:
         assert sent_txs[1]["value"] == 0
         assert sent_txs[1]["data"] == bytes.fromhex("a9059cbb")
         assert mock_send.call_args.kwargs["multisend_address"] == MULTISEND_ADDR
+
+    def test_nothing_is_sent_when_a_transfer_cannot_be_checked(self) -> None:
+        """An RPC error in one simulation stops the batch instead of dropping the entry."""
+        mock_ledger = MagicMock()
+        mock_ledger.api.eth.call.side_effect = [
+            b"",
+            ContractLogicError("rate limit exceeded", data=None),
+        ]
+
+        with (
+            patch(
+                "operate.utils.gnosis.get_asset_balance", return_value=BigInt(10**18)
+            ),
+            patch("operate.utils.gnosis.send_safe_multisend_txs") as mock_send,
+            patch("operate.utils.gnosis.transfer") as mock_transfer,
+            pytest.raises(ContractLogicError, match="rate limit exceeded"),
+        ):
+            transfer_batch_from_safe(
+                ledger_api=mock_ledger,
+                crypto=MagicMock(),
+                safe="0xSafe",
+                multisend_address=MULTISEND_ADDR,
+                transfers=[
+                    Transfer("0xAlice", ZERO_ADDRESS, 100),
+                    Transfer("0xBob", ZERO_ADDRESS, 200),
+                ],
+            )
+
+        mock_send.assert_not_called()
+        mock_transfer.assert_not_called()
+
+    @pytest.mark.parametrize("asset", [ZERO_ADDRESS, "0xToken"])
+    def test_a_single_transfer_that_reverts_raises(self, asset: str) -> None:
+        """It isn't reported as sent."""
+        mock_ledger = MagicMock()
+        mock_ledger.api.eth.call.return_value = b""
+        contracts = self._erc20_contracts_mock()
+        contracts.gnosis_safe.get_raw_safe_transaction_hash.return_value = {
+            "tx_hash": "0x" + "ab" * 32
+        }
+
+        with (
+            patch(
+                "operate.utils.gnosis.get_asset_balance", return_value=BigInt(10**18)
+            ),
+            patch("operate.utils.gnosis.registry_contracts", contracts),
+            patch("operate.utils.gnosis.Chain.from_id"),
+            patch(
+                "operate.utils.gnosis.TxSettler",
+                _calling_txsettler_cls(tx_receipt={"status": 0}),
+            ),
+            pytest.raises(ChainInteractionError, match="0xhash reverted on-chain"),
+        ):
+            transfer_batch_from_safe(
+                ledger_api=mock_ledger,
+                crypto=MagicMock(),
+                safe="0xSafe",
+                multisend_address=MULTISEND_ADDR,
+                transfers=[Transfer("0xAlice", asset, 100)],
+            )
 
     def test_prefilter_drops_failing_simulation(self) -> None:
         """An entry whose simulation reverts is dropped; the rest are batched."""

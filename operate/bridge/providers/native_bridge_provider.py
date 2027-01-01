@@ -466,10 +466,8 @@ class NativeBridgeProvider(Provider):
         """Get a human-readable description of the provider."""
         return f"Native bridge provider ({self.bridge_contract_adaptor.__class__.__name__})."
 
-    def quote(self, provider_request: ProviderRequest) -> None:
+    def _quote(self, provider_request: ProviderRequest) -> None:
         """Update the request with the quote."""
-        self._check_quotable(provider_request)
-
         if provider_request.params["to"]["amount"] == 0:
             self.logger.info(f"[NATIVE BRIDGE PROVIDER] {MESSAGE_QUOTE_ZERO}")
             self._set_zero_quote(provider_request)
@@ -483,6 +481,10 @@ class NativeBridgeProvider(Provider):
             timestamp=int(time.time()),
         )
         provider_request.status = ProviderRequestStatus.QUOTE_DONE
+
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends: a native bridge is 1:1."""
+        return int(provider_request.params["to"]["amount"])
 
     def _get_approve_tx(self, provider_request: ProviderRequest) -> t.Optional[t.Dict]:
         """Get the approve transaction."""

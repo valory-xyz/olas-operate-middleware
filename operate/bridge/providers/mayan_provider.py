@@ -39,11 +39,13 @@ from operate.bridge.providers.provider import (
     ProviderRequest,
     ProviderRequestStatus,
     QuoteData,
+    require,
 )
 from operate.constants import BRIDGE_GAS_ESTIMATE_MULTIPLIER, ZERO_ADDRESS
 from operate.ledger import update_tx_with_gas_estimate, update_tx_with_gas_pricing
 from operate.ledger.profiles import WRAPPED_NATIVE_ASSET, get_asset_decimals
 from operate.operate_types import Chain
+from operate.utils import same_address
 
 MAYAN_QUOTE_API_URL = "https://price-api.mayan.finance/v3/quote"
 MAYAN_EXPLORER_API_URL = "https://explorer-api.mayan.finance/v3/swap/trx"
@@ -178,7 +180,7 @@ class MayanProvider(Provider):
             return to_amount * (10**delta)
         return max(to_amount // (10 ** (-delta)), 1)
 
-    def quote(  # pylint: disable=too-many-locals,too-many-statements,too-many-branches
+    def _quote(  # pylint: disable=too-many-locals,too-many-statements,too-many-branches
         self, provider_request: ProviderRequest
     ) -> None:
         """Update the request with the quote from Mayan Quote API.
@@ -191,8 +193,6 @@ class MayanProvider(Provider):
         2. Scale: compute amountIn_final with slippage buffer, re-quote, and
            verify over-delivery against the requested to_amount.
         """
-        self._check_quotable(provider_request)
-
         from_chain = provider_request.params["from"]["chain"]
         from_token = provider_request.params["from"]["token"]
         to_chain = provider_request.params["to"]["chain"]
@@ -478,6 +478,39 @@ class MayanProvider(Provider):
             f"Mayan rejected route: {body.get('msg') or code} (code={code})"
         )
 
+    def saved_amount(self, provider_request: ProviderRequest) -> t.Optional[int]:
+        """Amount of the `from` token the saved quote spends."""
+        quote_data = provider_request.quote_data
+        if quote_data is None or not quote_data.provider_data:
+            return None
+        return int(quote_data.provider_data.get("amount_in_final") or 0) or None
+
+    def _check_reply(
+        self, provider_request: ProviderRequest, txs: t.List[t.Tuple[str, t.Dict]]
+    ) -> None:
+        """Raise ReplyRefusedError unless the quote and its transactions match the request."""
+        super()._check_reply(provider_request, txs)
+        quote_data = t.cast(QuoteData, provider_request.quote_data)
+        response = t.cast(t.Dict, quote_data.provider_data)["response"]
+        to = provider_request.params["to"]
+        decimals = get_asset_decimals(Chain(to["chain"]), to["token"])
+        require(
+            same_address(response["toToken"]["contract"], to["token"]),
+            f"it delivers another token: {response['toToken']['contract']}",
+        )
+        require(
+            int(response["toToken"]["decimals"]) == decimals,
+            f"the token has {decimals} decimals, not {response['toToken']['decimals']}",
+        )
+        require(
+            int(response["minAmountOutBaseUnits"]) >= to["amount"],
+            f"it delivers less than requested: {response['minAmountOutBaseUnits']}",
+        )
+        # The user is shown an amount of the `from` token, with no fee on top.
+        for fee, name in (("bridgeFee", "bridge fee"), ("referrerBps", "referrer fee")):
+            charged = float(response.get(fee) or 0)
+            require(charged == 0, f"it adds a {name}: {charged}")
+
     def _get_txs(  # pylint: disable=too-many-locals,too-many-statements
         self, provider_request: ProviderRequest, *args: t.Any, **kwargs: t.Any
     ) -> t.List[t.Tuple[str, t.Dict]]:
@@ -552,6 +585,7 @@ class MayanProvider(Provider):
             amount_in_final=amount_in_final,
             from_chain=from_chain,
             to_token=to_token,
+            min_amount_out=provider_request.params["to"]["amount"],
         )
 
         txs: t.List[t.Tuple[str, t.Dict]] = []
@@ -561,6 +595,8 @@ class MayanProvider(Provider):
         if route_type == "MONO_CHAIN":
             txs = self._build_mono_chain_txs(
                 response=response,
+                to_token=to_token,
+                min_amount_out=provider_request.params["to"]["amount"],
                 from_token=from_token,
                 from_address=from_address,
                 from_chain=from_chain,
@@ -767,6 +803,8 @@ class MayanProvider(Provider):
     def _build_mono_chain_txs(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         response: t.Dict,
+        to_token: str,
+        min_amount_out: int,
         from_token: str,
         from_address: str,
         from_chain: str,
@@ -784,11 +822,8 @@ class MayanProvider(Provider):
         # EIP-155 replay protection — see note in _get_txs.
         chain_id = Chain(from_chain).id
 
-        to_token_info = response.get("toToken", {})
-        middle_token = w3.to_checksum_address(
-            to_token_info.get("contract", ZERO_ADDRESS)
-        )
-        min_middle_amount = int(response.get("minAmountOutBaseUnits") or 0)
+        middle_token = w3.to_checksum_address(to_token)
+        min_middle_amount = min_amount_out
 
         router_raw = response.get("evmSwapRouterAddress")
         calldata_raw = response.get("evmSwapRouterCalldata")
@@ -929,7 +964,8 @@ class MayanProvider(Provider):
         to_chain: str,
         amount_in_final: int,
         from_chain: str,
-        to_token: str = "",
+        to_token: str,
+        min_amount_out: int,
     ) -> bytes:
         """Build the ABI-encoded protocolData for the inner Mayan protocol call.
 
@@ -940,9 +976,9 @@ class MayanProvider(Provider):
 
         if route_type == "MONO_CHAIN":
             return self._build_mono_chain_protocol_data(
-                response=response,
                 to_address=to_address,
                 to_token=to_token,
+                amount_out=min_amount_out,
             )
 
         if route_type == "SWIFT":
@@ -954,6 +990,8 @@ class MayanProvider(Provider):
                 to_chain=to_chain,
                 amount_in_final=amount_in_final,
                 from_chain=from_chain,
+                to_token=to_token,
+                min_amount_out=min_amount_out,
             )
 
         # Defensive guard against future API additions. The API-level filter in
@@ -1007,6 +1045,8 @@ class MayanProvider(Provider):
         to_chain: str,
         amount_in_final: int,
         from_chain: str,
+        to_token: str,
+        min_amount_out: int,
     ) -> bytes:
         """Build SWIFT V2 protocolData via createOrderWithToken."""
         dest_chain_id = WORMHOLE_CHAIN_IDS.get(to_chain)
@@ -1018,22 +1058,18 @@ class MayanProvider(Provider):
         dest_addr_bytes32 = self._address_to_bytes32(to_address)
         referrer_bytes32 = b"\x00" * 32
 
-        # Token out: use the output token identifier from the quote
-        to_token_info = response.get("toToken", {})
-        to_token_contract = to_token_info.get("contract", ZERO_ADDRESS)
-        token_out_bytes32 = self._address_to_bytes32(to_token_contract)
+        token_out_bytes32 = self._address_to_bytes32(to_token)
 
         # SWIFT V2 encodes uint64 amounts in canonical min(decimals, 8) form
         # (per Mayan SDK getNormalizeFactor=8 for EVM, getAmountOfFractionalAmount).
         # Tokens with > 8 decimals (e.g. ETH/OLAS/POL = 18) overflow uint64 when
         # passed in raw base units; tokens with <= 8 decimals (e.g. USDC = 6)
         # produce identical canonical and base-unit values.
-        to_decimals = int(to_token_info.get("decimals", 18))
+        to_decimals = get_asset_decimals(Chain(to_chain), to_token)
         out_canonical_decimals = min(to_decimals, 8)
         out_canonical_divisor = 10 ** (to_decimals - out_canonical_decimals)
-        min_amount_out_64 = (
-            int(response.get("minAmountOutBaseUnits") or 0) // out_canonical_divisor
-        )
+        # Rounded up, so that never less than the request arrives.
+        min_amount_out_64 = -(-min_amount_out // out_canonical_divisor)
         # gasDrop is in display units of destination gas token (always 18-dec
         # native on EVM). SDK uses min(getGasDecimal=18, 8) = 8 truncation.
         gas_drop_64 = self._to_canonical_uint64(
@@ -1103,14 +1139,11 @@ class MayanProvider(Provider):
 
     def _build_mono_chain_protocol_data(
         self,
-        response: t.Dict,
         to_address: str,
         to_token: str,
+        amount_out: int,
     ) -> bytes:
         """Build MONO_CHAIN protocolData via transferToken or transferEth."""
-        to_token_info = response.get("toToken", {})
-        to_token_contract = to_token_info.get("contract", ZERO_ADDRESS)
-        expected_amount_out = int(response.get("expectedAmountOutBaseUnits") or 0)
         zero_addr = self._w3.to_checksum_address(ZERO_ADDRESS)
 
         # If output is native token, use transferEth; otherwise transferToken
@@ -1128,8 +1161,8 @@ class MayanProvider(Provider):
             protocol_data = self._mono_chain_contract.encode_abi(
                 "transferToken",
                 args=[
-                    self._w3.to_checksum_address(to_token_contract),
-                    expected_amount_out,
+                    self._w3.to_checksum_address(to_token),
+                    amount_out,
                     self._w3.to_checksum_address(to_address),
                     zero_addr,  # referrer
                     0,  # referrerBps

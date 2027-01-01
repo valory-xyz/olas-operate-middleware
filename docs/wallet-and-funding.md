@@ -66,6 +66,16 @@ This matters architecturally because the wallet model is designed to balance two
 - giving the service enough direct control to operate,
 - preserving higher-level control and recoverability when the protocol lifecycle requires it.
 
+## New Safes
+
+The address of a new Safe is worked out locally (`operate/utils/safe_address.py`) before it is created. Its number comes from the owner's address and an index that starts at 0; for a service safe, the chain and the service ID are included too.
+
+- **Master safe:** a retry looks at the expected address first and uses the Safe there, so it creates no second one. A saved `safe_nonce` is still used, which keeps one address on every chain. The Safe is saved, given its backup owner and funded only after its owners were read: the Master EOA alone, or on a retry also with the backup owner. A saved Safe that still lacks its backup owner gets it before it is funded.
+- **Service safe:** if the address is taken, the next index is used, for at most `MAX_WALLET_INDEXES` indexes. The service registry must report the expected address, or the saved one when the Safe is reused, and the agent EOA must be its only owner once the service is deployed; a retry checks that again. Another address stops the deploy.
+- A service safe that the registry reports but that isn't saved is accepted if its only owner is the agent EOA or the master safe, and it is at one of those addresses or its creation transaction leads to its address with the agent EOA as the owner (`operate/services/agent_wallet.py`). It is then saved and, at the end of the deploy, topped up to the initial funding. What is still due of the initial funding is saved per address and asset until it was sent or the funds are withdrawn. One `POST /api/v2/service/{service_config_id}/fund` payment that covers all of an amount settles it too. A retry sends only what the balance still lacks of it. What is due to an agent key that was replaced in the meantime is dropped with a warning in the log.
+
+An unexpected owner of an existing master safe is logged when the owners are read; with no linked backup owner, a single other owner is taken to be it. The log entry itself blocks nothing.
+
 ## Why the hierarchy exists
 
 The hierarchy separates four concerns that should not be conflated:
@@ -117,7 +127,8 @@ Two durable properties follow from this model:
   before the batch is sent, so one infeasible asset does not block the
   rest of the operation. Flows that promise exact amounts (such as
   partial withdrawals) instead fail loudly when any requested transfer
-  cannot be included.
+  cannot be included. If the RPC can't check a transfer, nothing in the
+  batch is sent and the operation fails.
 - Only Safe-signed transfers can join a batch. Transfers signed by an
   EOA (the root wallet, or an agent key acting alone) always settle as
   individual transactions, so mixed operations consist of one batched
@@ -179,25 +190,51 @@ end up; quoting, monitoring and execution are shared:
    The rest of the source-token balance held before the run counts toward
    the quote but is not a deposit (`prior_received`). Once a deposit arrives,
    a waiting run can no longer be cancelled or replaced. Once the deposit
-   covers the quote without its buffer, the run re-quotes once more and
-   freezes, unless the deposit no longer covers that fresh quote without its
-   buffer.
+   covers the quote without its buffer, the run re-quotes once more. It freezes
+   and starts if the deposit covers that new quote without its buffer, and the
+   new quote without its buffer is at most the amount last shown. Otherwise it
+   shows the new quote and keeps waiting.
 3. **Source leg**, **swaps** and **Safe create + transfer** (everything above
    the Master EOA reserve moves to the Master Safe), then, for USDC sources,
    **delegation clearing**. Before the source leg is sent, the request that
    delivers destination native is re-quoted as exact-input (Relay
-   `EXACT_INPUT`) over its input plus whatever the deposit leaves beyond the
-   raw quote, so that leftover leaves the origin Master EOA with the run and
-   arrives as destination native. The exact-input quote is used only if it
-   still delivers what the quoted leg promised. Funds held before the run
-   only pay toward the raw quote and are never swept. Only the unused part of
-   the USDC gas allowance stays behind, or for a native source twice its
-   quoted gas, in case gas costs more at send time. A retry re-sweeps against
-   the current balance.
+   `EXACT_INPUT`) over its input plus the leftover, which then leaves the
+   origin Master EOA with the run and arrives as destination native. The
+   leftover is what was received above the larger of the raw quote and what
+   the run needs now: its current source requests and, on a same-chain run,
+   the tokens it keeps for its targets and swaps, with the swap buffer. The
+   exact-input quote is used only if it still delivers what the quoted leg
+   promised. Funds held before the run only pay toward the raw quote and are
+   never swept. What stays behind is the unused part of the USDC gas allowance
+   (for a native source twice its gas, in case gas costs more at send time)
+   and, on a same-chain run, of the swap buffer. A retry re-sweeps against the
+   current balance.
 
    The run stores the backup owner its Master Safe will get, and the Safe step
    checks it again before creating the Safe (see
    [`POST /api/funding_run`](api.md#post-apifunding_run)).
+
+Each bridge provider checks its quote against the request when the quote arrives
+and again before anything is signed (`Provider._check_reply`, extended by the providers that use an outside reply). A quote refused on
+arrival counts as a failed quote, so the next provider is tried; one refused
+later fails the step with nothing sent. The reason is in the logs. The input of
+every later quote that the user isn't shown first stays within the request's
+`max_from_amount`. A new quote from `POST /api/bridge/bridge_refill_requirements`
+is shown, so it may exceed the limit and then raises it. The limit works like this:
+
+- For a bundle, it is the highest quoted input the user was shown. For a run, it
+  is the input in the last quote before the run starts; its swaps, which are
+  quoted again after the source leg, also get the deposited swap buffer.
+- A source leg that also sweeps the leftover may take the leftover on top; a
+  retry without the sweep goes back to the amount before it.
+- A run saved by an older version may not know the amount shown for a request.
+  Such a request isn't quoted again, so its step fails or stays failed; the run
+  can then be cancelled.
+
+A Relay bridge is paid at Relay's deposit contract; only `RELAY_SWAP_FIRST_TOKENS`
+may be bridged through a swap contract instead. A Relay swap on one chain pays a
+swap contract, whatever the token, and its approval is Pearl's own if the reply
+has none.
 
 Routing reuses the bridge providers through `BridgeManager.quote_requests`,
 which never touches the Transak/bridge flow's cached bundle. One run exists at
@@ -226,8 +263,8 @@ The source leg is one ERC-4337 UserOperation (`GasAbstractedSender`):
   and the USDC price of source-chain native taken from the leg's own quote,
   plus a margin, and never below `GAS_ABSTRACTION_USDC_CAP[chain]`. It is
   part of the quoted deposit;
-- the UserOperation is signed over the EntryPoint's hash and submitted to
-  Candide's public bundler.
+- the UserOperation is signed over a hash worked out locally, which must equal
+  the EntryPoint's, and submitted to Candide's public bundler.
 
 All three signatures come from the Master EOA key inside the wallet class,
 with no user prompt. Custody properties:

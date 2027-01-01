@@ -35,7 +35,7 @@ from operate.exceptions import (
 )
 from operate.services.service import Service, ServiceHelper, download_verified
 
-from tests.test_service_unit2 import _make_service
+from tests.service_files import make_service
 
 PACKAGES_DIR = Path(__file__).parent / "packages"
 # The CID the registry publishes for trader_pearl; the fixture under tests/packages/trader_pearl/ must hash to it.
@@ -98,7 +98,7 @@ def test_download_replaces_same_named_package_once_verified(
 
 def test_update_keeps_package_on_cid_mismatch(tmp_path: Path, ipfs: t.Any) -> None:
     """An update whose download does not match keeps the stored package and hash."""
-    service = _make_service(tmp_path, package_path="trader_pearl")
+    service = make_service(tmp_path, package_path="trader_pearl")
     package = service.path / "trader_pearl"
     shutil.copytree(PACKAGES_DIR / "trader_pearl", package)
     stored_hash = service.hash
@@ -137,7 +137,7 @@ def test_update_reports_an_ipfs_failure_as_a_package_download_error(
     tmp_path: Path, failure: Exception, failing_call: int
 ) -> None:
     """An IPFS failure during update's public ID lookup or its package download is a ServicePackageDownloadError naming the hash, and keeps the stored package and hash."""
-    service = _make_service(tmp_path, package_path="trader_pearl")
+    service = make_service(tmp_path, package_path="trader_pearl")
     package = service.path / "trader_pearl"
     shutil.copytree(PACKAGES_DIR / "trader_pearl", package)
     (package / "kept.txt").write_text("kept", encoding="utf-8")
@@ -176,7 +176,7 @@ def _update_to_trader_pearl(service: Service) -> None:
 
 def test_update_replaces_package_once_verified(tmp_path: Path, ipfs: t.Any) -> None:
     """An update to a matching package replaces the stored one."""
-    service = _make_service(tmp_path, package_path="old_package")
+    service = make_service(tmp_path, package_path="old_package")
     old_package = service.path / "old_package"
     old_package.mkdir()
 
@@ -307,7 +307,7 @@ def test_update_keeps_the_package_it_downloaded(
     tmp_path: Path, ipfs: t.Any, package_path: str
 ) -> None:
     """An update to a same-named package, or with no stored package path, keeps the new package and the service."""
-    service = _make_service(tmp_path, package_path=package_path)
+    service = make_service(tmp_path, package_path=package_path)
     if package_path:
         shutil.copytree(PACKAGES_DIR / "trader_pearl", service.path / package_path)
 
@@ -346,7 +346,7 @@ def test_missing_package_is_restored_only_from_a_verified_download(
     tmp_path: Path, ipfs: t.Any
 ) -> None:
     """A missing package is re-downloaded under the stored hash, and refused when it does not match."""
-    service = _make_service(tmp_path, package_path="missing", hash=OTHER_CID)
+    service = make_service(tmp_path, package_path="missing", hash=OTHER_CID)
 
     with pytest.raises(PackageCidMismatchError):
         _ = service.package_absolute_path

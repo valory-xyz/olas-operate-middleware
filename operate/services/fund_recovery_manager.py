@@ -55,6 +55,7 @@ from operate.ledger.profiles import (
     DEFAULT_EOA_TOPUPS,
     ERC20_TOKENS_BY_CHAIN_ID,
     OLAS,
+    SERVICE_REGISTRY_START_BLOCKS,
     STAKING,
 )
 from operate.operate_types import (
@@ -73,9 +74,14 @@ from operate.services.funding_manager import FundingManager
 from operate.services.manage import ServiceManager
 from operate.services.protocol import StakingManager
 from operate.services.service import NON_EXISTENT_MULTISIG
+from operate.utils import is_one_of
+from operate.utils.event_logs import event_logs
 from operate.utils.gnosis import (
+    NO_SUCH_FUNCTION_ERRORS,
     get_asset_balance,
     get_owners,
+    is_rpc_error,
+    log_unexpected_owners,
 )
 from operate.wallet.master import EthereumMasterWallet, MasterWalletManager
 
@@ -143,17 +149,6 @@ SQUID_URLS: t.FrozenSet[str] = frozenset(
 #: Page size for graph-node service queries (graph-node's maximum ``first``)
 SUBGRAPH_PAGE_SIZE = 1000
 
-#: Deployment block of the service registry per chain, where the mint-log sweep
-#: starts.  Pinned because the default RPCs of some chains are not archive nodes,
-#: so the deployment block cannot be found via historical ``eth_getCode``.
-SERVICE_REGISTRY_START_BLOCKS: t.Dict[Chain, int] = {
-    Chain.GNOSIS: 27_871_084,
-    Chain.POLYGON: 41_783_952,
-    Chain.BASE: 10_827_380,
-    Chain.OPTIMISM: 116_423_039,
-    Chain.ROBINHOOD: 58_564_789,
-}
-
 _ZERO_ADDRESS_TOPIC = "0x" + "0" * 64
 
 #: A real IPFS CID used when constructing a synthetic service via
@@ -187,61 +182,31 @@ def _get_service_registry_contract(
     )
 
 
-def _fetch_logs_in_chunks(
-    w3: "Web3",
-    registry: str,
-    start_block: int,
-    end_block: int,
-    topics: t.List[t.Optional[str]],
-) -> t.Set[t.Tuple[str, int]]:
-    """Fetch ``(to, token_id)`` pairs of Transfer logs, adjusting chunk sizes on failure."""
-    transfers: t.Set[t.Tuple[str, int]] = set()
-    current_start = start_block
-    chunk_size = 100_000
-    registry_checksum = w3.to_checksum_address(registry)
-
-    while current_start <= end_block:
-        chunk_end = min(current_start + chunk_size - 1, end_block)
-        try:
-            logs = w3.eth.get_logs(
-                {
-                    "address": registry_checksum,
-                    "topics": topics,
-                    "fromBlock": hex(current_start),
-                    "toBlock": hex(chunk_end),
-                }
-            )
-            for log in logs:
-                if len(log["topics"]) >= 4:
-                    to = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
-                    transfers.add((to, int.from_bytes(log["topics"][3], "big")))
-
-            current_start = chunk_end + 1
-            # Grow chunk size on success up to max
-            chunk_size = min(100_000, chunk_size * 2)
-
-        except Exception as e:  # pylint: disable=broad-except
-            if chunk_size <= 1:
-                logger.warning(
-                    f"Log chunk [{current_start},{chunk_end}] failed at minimum size: {e}"
-                )
-                current_start = chunk_end + 1
-            else:
-                chunk_size = max(1, chunk_size // 2)
-
-    return transfers
+def _safe_owners(ledger_api: t.Any, chain: Chain, address: str) -> t.List[str]:
+    """Return the owners of the Safe at *address*, or none if it is no Safe."""
+    if not ledger_api.api.eth.get_code(address):
+        return []
+    try:
+        return get_owners(ledger_api=ledger_api, safe=address)
+    except NO_SUCH_FUNCTION_ERRORS as exc:
+        if is_rpc_error(exc):
+            raise
+        logger.info(f"{address} on {chain.value} is no Safe: {exc!r}")
+        return []
 
 
-def _is_safe_owner(ledger_api: t.Any, safe: str, eoa_address: str) -> t.Optional[bool]:
+def _is_safe_owner(
+    ledger_api: t.Any, chain: Chain, safe: str, eoa_address: str
+) -> t.Optional[bool]:
     """Return whether *eoa_address* owns the Safe *safe*, or None if that could not be read."""
     try:
-        if not ledger_api.api.eth.get_code(safe):
-            return False
-        owners = get_owners(ledger_api=ledger_api, safe=safe)
+        owners = _safe_owners(ledger_api, chain, safe)
     except Exception as exc:  # pylint: disable=broad-except
-        logger.warning(f"Could not read the owners of mint recipient {safe}: {exc}")
+        logger.warning(
+            f"Could not read the owners of mint recipient {safe} on {chain.value}: {exc!r}"
+        )
         return None
-    return eoa_address.lower() in (o.lower() for o in owners)
+    return is_one_of(eoa_address, *owners)
 
 
 def _enumerate_services_minted_to_owned_safes(
@@ -249,6 +214,7 @@ def _enumerate_services_minted_to_owned_safes(
     chain: Chain,
     service_registry_address: str,
     eoa_address: str,
+    errors: t.Optional[t.List[str]] = None,
 ) -> t.List[int]:
     """
     Enumerate IDs of services minted to a Safe owned by *eoa_address*.
@@ -256,30 +222,41 @@ def _enumerate_services_minted_to_owned_safes(
     Pearl mints the service NFT to the Master Safe and moves it to the staking
     contract while staked, so neither the EOA nor the current NFT owner finds it.
     The mint recipient does, so we sweep the registry's mint logs instead.
+    An incomplete sweep keeps what it found and adds an entry to *errors*.
     """
+    mints: t.Set[t.Tuple[str, int]] = set()
+    left_out: t.List[int] = []
+    is_complete = True
     try:
-        w3 = ledger_api.api
-        mints = _fetch_logs_in_chunks(
-            w3,
-            service_registry_address,
-            SERVICE_REGISTRY_START_BLOCKS[chain],
-            w3.eth.block_number,
-            [TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
-        )
+        for log in event_logs(
+            eth=ledger_api.api.eth,
+            chain=chain,
+            contract=Web3.to_checksum_address(service_registry_address),
+            topics=[TRANSFER_EVENT_TOPIC.to_0x_hex(), _ZERO_ADDRESS_TOPIC, None],
+            first_block=SERVICE_REGISTRY_START_BLOCKS[chain],
+            last_block=ledger_api.api.eth.block_number,
+            left_out=left_out,
+        ):
+            if len(log["topics"]) >= 4:
+                recipient = Web3.to_checksum_address(bytes(log["topics"][2])[-20:])
+                mints.add((recipient, int.from_bytes(log["topics"][3], "big")))
     except Exception as exc:  # pylint: disable=broad-except
-        logger.warning(f"Service enumeration failed on {chain.value}: {exc}")
-        return []
+        logger.warning(f"Service enumeration is incomplete on {chain.value}: {exc}")
+        is_complete = False
 
     owned_by_eoa: t.Dict[str, bool] = {}
     service_ids: t.List[int] = []
     for recipient, token_id in sorted(mints, key=lambda mint: mint[1]):
         if recipient not in owned_by_eoa:
-            owned = _is_safe_owner(ledger_api, recipient, eoa_address)
+            owned = _is_safe_owner(ledger_api, chain, recipient, eoa_address)
             if owned is None:
+                is_complete = False
                 continue  # not cached, so the recipient's next mint retries
             owned_by_eoa[recipient] = owned
         if owned_by_eoa[recipient]:
             service_ids.append(token_id)
+    if errors is not None and (left_out or not is_complete):
+        errors.append(f"chain={chain.id} service search incomplete")
     return service_ids
 
 
@@ -351,6 +328,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
     service_registry_address: str,
     eoa_address: str,
     subgraph_url: t.Optional[str],
+    errors: t.Optional[t.List[str]] = None,
 ) -> t.Dict[str, t.List[int]]:
     """Discover MasterSafe addresses for *eoa_address* and the service IDs under each.
 
@@ -386,6 +364,7 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             chain=chain,
             service_registry_address=service_registry_address,
             eoa_address=eoa_address,
+            errors=errors,
         )
 
     # ── 2. MasterSafe resolution per service ID ─────────────────────────────
@@ -423,23 +402,16 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
             master_safe_cs = Web3.to_checksum_address(master_safe)
 
             # Verify that the recovery EOA is actually an owner of this safe.
-            try:
-                owners = get_owners(ledger_api=ledger_api, safe=master_safe_cs)
-                if eoa_address.lower() not in [o.lower() for o in owners]:
-                    logger.warning(
-                        "Resolved MasterSafe %s for service %s does not have EOA %s "
-                        "as owner; skipping.",
-                        master_safe_cs,
-                        svc_id,
-                        eoa_address,
-                    )
-                    continue
-            except Exception as exc:  # pylint: disable=broad-except
+            owners = _safe_owners(ledger_api, chain, master_safe_cs)
+            log_unexpected_owners(chain, master_safe_cs, owners, [eoa_address], None)
+            if not is_one_of(eoa_address, *owners):
                 logger.warning(
-                    "Failed to verify ownership of safe %s for service %s: %s; skipping.",
+                    "Resolved MasterSafe %s for service %s on %s does not have EOA %s "
+                    "as owner; skipping.",
                     master_safe_cs,
                     svc_id,
-                    exc,
+                    chain.value,
+                    eoa_address,
                 )
                 continue
 
@@ -447,10 +419,13 @@ def _get_master_safes_from_contracts(  # pylint: disable=too-many-locals
 
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "Failed to resolve MasterSafe for service %s: %s",
+                "Failed to resolve MasterSafe for service %s on %s: %s",
                 svc_id,
+                chain.value,
                 exc,
             )
+            if errors is not None:
+                errors.append(f"chain={chain.id} service={svc_id} lookup failed")
 
     return safe_services
 
@@ -888,6 +863,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                 service_registry_address=service_registry_addr,
                                 eoa_address=eoa_address,
                                 subgraph_url=SUBGRAPH_URLS.get(chain),
+                                errors=errors,
                             )
                             if service_registry_addr
                             else {}
@@ -1044,7 +1020,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                         )
 
                                 # ── Step 5: Drain this Master Safe ────────────────────
-                                moved = wallet.drain(
+                                moved, left = wallet.drain(
                                     withdrawal_address=destination_checksum,
                                     chain=chain,
                                     from_safe=True,
@@ -1056,6 +1032,11 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                     chain_funds_moved.setdefault(safe_addr, {})[
                                         token
                                     ] = BigInt(int(prev) + amount)
+                                if left:
+                                    errors.append(
+                                        f"chain={chain_id} safe={safe_addr} drain_safe: "
+                                        f"not moved: {', '.join(left)}"
+                                    )
 
                             except Exception as exc:  # pylint: disable=broad-except
                                 logger.warning(
@@ -1076,7 +1057,7 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
 
                         # ── Step 6: Drain Master EOA ──────────────────────────────────
                         try:
-                            moved = wallet.drain(
+                            moved, left = wallet.drain(
                                 withdrawal_address=destination_checksum,
                                 chain=chain,
                                 from_safe=False,
@@ -1087,6 +1068,11 @@ class FundRecoveryManager:  # pylint: disable=too-few-public-methods
                                 )
                                 chain_funds_moved.setdefault(eoa_address, {})[token] = (
                                     BigInt(int(prev) + amount)
+                                )
+                            if left:
+                                errors.append(
+                                    f"chain={chain_id} drain_eoa: "
+                                    f"not moved: {', '.join(left)}"
                                 )
                         except Exception as exc:  # pylint: disable=broad-except
                             logger.warning(

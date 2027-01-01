@@ -23,10 +23,9 @@ import typing as t
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
-from autonomy.chain.config import ChainType
+from autonomy.chain.config import ChainType, DynamicContract
 from autonomy.chain.constants import (
     MULTISEND_CONTRACT,
-    POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT,
     RECOVERY_MODULE_CONTRACT,
     SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT,
 )
@@ -34,7 +33,8 @@ from autonomy.chain.exceptions import ChainInteractionError
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3RPCError
 
 from operate.constants import ZERO_ADDRESS
-from operate.exceptions import InsufficientFundsException
+from operate.exceptions import InsufficientFundsException, ReplyRefusedError
+from operate.ledger.profiles import SERVICE_MANAGERS
 from operate.operate_types import Chain as OperateChain
 from operate.services.protocol import (
     EthSafeTxBuilder,
@@ -865,10 +865,13 @@ class TestGetCurrentStakingProgram:
         """A staking-state read the owner can't answer means "not staked"."""
         assert self._read_with_staking_state_error(error) is None
 
-    def test_an_rpc_failure_is_raised(self) -> None:
-        """An RPC failure is not read as "not staked"."""
-        with pytest.raises(Web3RPCError):
-            self._read_with_staking_state_error(Web3RPCError("rate limited"))
+    @pytest.mark.parametrize(
+        "error", [Web3RPCError("rate limited"), ContractLogicError("rate limited")]
+    )
+    def test_an_rpc_failure_is_raised(self, error: Exception) -> None:
+        """An RPC failure is not read as "not staked", also if web3 calls it a revert."""
+        with pytest.raises(type(error), match="rate limited"):
+            self._read_with_staking_state_error(error)
 
     def test_a_malformed_rpc_response_is_raised(self) -> None:
         """A non-JSON response is a ValueError, but not an answer."""
@@ -1184,16 +1187,41 @@ class TestChainUtilSafe:
 class TestChainUtilServiceManagerAddress:
     """Tests for _ChainUtil.service_manager_address."""
 
-    def test_service_manager_address_returns_config_value(self) -> None:
-        """service_manager_address reads from ContractConfigs."""
-        cu = _make_chain_util()
+    def test_service_manager_address_is_the_one_of_the_table(self) -> None:
+        """The reported address is accepted in any case, and refused if it is another one."""
+        expected = SERVICE_MANAGERS[OperateChain(_make_chain_util().chain_type.value)]
         mock_cc = MagicMock()
-        mock_cc.service_manager.contracts = {cu.chain_type: "0xServiceMgr"}
 
         with patch("operate.services.protocol.ContractConfigs", mock_cc):
-            result = cu.service_manager_address
+            cu = _make_chain_util()
+            mock_cc.service_manager.contracts = {cu.chain_type: expected.lower()}
+            assert cu.service_manager_address == expected
 
-        assert result == "0xServiceMgr"
+            cu = _make_chain_util()
+            mock_cc.service_manager.contracts = {cu.chain_type: "0xServiceMgr"}
+            with pytest.raises(ReplyRefusedError, match="0xServiceMgr"):
+                _ = cu.service_manager_address
+
+    def test_refused_service_manager_is_read_again(self) -> None:
+        """One wrong reply doesn't stay in the cache of the contract addresses."""
+        cu = _make_chain_util()
+        config = "autonomy.chain.config"
+        with (
+            patch("operate.services.protocol.ContractConfigs") as configs,
+            patch(f"{config}.ContractConfigs"),
+            patch(f"{config}.OnChainHelper"),
+            patch(f"{config}.RegistryContracts") as registry,
+        ):
+            configs.service_manager.contracts = DynamicContract(MagicMock(), "manager")
+            instance = registry.get_contract.return_value.get_instance.return_value
+            instance.functions.manager.return_value.call.side_effect = [
+                "0xServiceMgr",
+                SERVICE_MANAGERS[OperateChain(cu.chain_type.value)],
+            ]
+            with pytest.raises(ReplyRefusedError, match="0xServiceMgr"):
+                cu.check_service_manager()
+            for _ in range(2):  # the right reply is kept
+                cu.check_service_manager()
 
 
 # ---------------------------------------------------------------------------
@@ -1629,27 +1657,23 @@ class TestGetDeployDataFromSafe:
         return mock_smi, MagicMock()
 
     @pytest.mark.parametrize(
-        ("reuse_multisig", "use_poly_safe", "wrapper", "payload"),
+        ("new_wallet_salt", "wrapper", "payload"),
         [
-            (False, False, "0xSafeWithRecovery", "new_safe_payload"),
-            (False, True, "0xPolySafeWithRecovery", "poly_payload"),
-            (True, False, "0xRecoveryModule", "reuse_payload"),
-            # Reuse wins: a reused Safe is never replaced by a new Poly Safe.
-            (True, True, "0xRecoveryModule", "reuse_payload"),
+            (5, "0xSafeWithRecovery", "new_safe_payload"),
+            (0, "0xSafeWithRecovery", "zero_payload"),
+            (None, "0xRecoveryModule", "reuse_payload"),
         ],
-        ids=["new-safe", "new-poly-safe", "reuse", "reuse-over-poly"],
+        ids=["new-safe", "new-safe-number-0", "reuse"],
     )
     def test_deploys_through_the_wrapper_and_payload_of_its_branch(
-        self, reuse_multisig: bool, use_poly_safe: bool, wrapper: str, payload: str
+        self, new_wallet_salt: t.Optional[int], wrapper: str, payload: str
     ) -> None:
         """Each branch deploys with its own recovery-module wrapper and payload."""
         builder = _make_eth_safe_tx_builder()
         mock_smi = MagicMock()
         mock_smi.encode_abi.return_value = _ENCODED
-        agent_crypto = MagicMock()
         wrappers = {
             SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT.name: "0xSafeWithRecovery",
-            POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT.name: "0xPolySafeWithRecovery",
             RECOVERY_MODULE_CONTRACT.name: "0xRecoveryModule",
         }
 
@@ -1674,13 +1698,9 @@ class TestGetDeployDataFromSafe:
                 return_value=MagicMock(),
             ),
             patch(
-                "operate.services.protocol.get_deployment_with_recovery_payload",
-                return_value="new_safe_payload",
+                "operate.services.protocol.agent_wallet_payload",
+                side_effect={5: "new_safe_payload", 0: "zero_payload"}.get,
             ),
-            patch(
-                "operate.services.protocol.get_poly_safe_deployment_payload",
-                return_value="poly_payload",
-            ) as poly_payload,
             patch(
                 "operate.services.protocol.get_reuse_multisig_with_recovery_from_safe_payload",
                 return_value=("reuse_payload", None),
@@ -1693,13 +1713,8 @@ class TestGetDeployDataFromSafe:
             result = builder.get_deploy_data_from_safe(
                 service_id=1,
                 master_safe=_MASTER_SAFE,
-                reuse_multisig=reuse_multisig,
-                use_poly_safe=use_poly_safe,
-                agent_eoa_crypto=agent_crypto,
+                new_wallet_salt=new_wallet_salt,
             )
-
-        if payload == "poly_payload":
-            assert poly_payload.call_args.kwargs["crypto"] is agent_crypto
 
         assert mock_smi.encode_abi.call_args.kwargs == {
             "abi_element_identifier": "deploy",
@@ -1713,34 +1728,6 @@ class TestGetDeployDataFromSafe:
                 "value": 0,
             }
         ]
-
-    def test_new_poly_safe_raises_when_no_crypto(self) -> None:
-        """Raises ValueError when poly safe requested but no agent_eoa_crypto."""
-        builder = _make_eth_safe_tx_builder()
-
-        with (
-            patch.object(builder, "_patch"),
-            patch.object(
-                type(builder),
-                "service_manager_instance",
-                new_callable=PropertyMock,
-                return_value=MagicMock(),
-            ),
-            patch.object(
-                type(builder),
-                "service_manager_address",
-                new_callable=PropertyMock,
-                return_value="0xSM",
-            ),
-        ):
-            with pytest.raises(ValueError, match="Crypto object must be provided"):
-                builder.get_deploy_data_from_safe(
-                    service_id=1,
-                    master_safe=_MASTER_SAFE,
-                    reuse_multisig=False,
-                    use_poly_safe=True,
-                    agent_eoa_crypto=None,
-                )
 
     def test_reuse_multisig_with_recovery_forwards_skip_owner_check(self) -> None:
         """skip_owner_check is forwarded to the recovery payload builder."""
@@ -1778,7 +1765,7 @@ class TestGetDeployDataFromSafe:
             builder.get_deploy_data_from_safe(
                 service_id=1,
                 master_safe=_MASTER_SAFE,
-                reuse_multisig=True,
+                new_wallet_salt=None,
                 skip_owner_check=True,
             )
 
@@ -1819,7 +1806,7 @@ class TestGetDeployDataFromSafe:
                 builder.get_deploy_data_from_safe(
                     service_id=1,
                     master_safe=_MASTER_SAFE,
-                    reuse_multisig=True,
+                    new_wallet_salt=None,
                 )
 
 
@@ -2031,7 +2018,10 @@ class TestGnosisSafeTransactionSettle:
         settler.tx_hash = "0xdeadbeef"
 
         with patch("operate.services.protocol.TxSettler", mock_txsettler_cls):
-            with pytest.raises(ChainInteractionError, match="reverted on-chain"):
+            with pytest.raises(
+                ChainInteractionError,
+                match="^Safe transaction 0xdeadbeef reverted on-chain.$",
+            ):
                 gst.settle()
 
     def test_settle_gas_error_raises_insufficient_funds(self) -> None:

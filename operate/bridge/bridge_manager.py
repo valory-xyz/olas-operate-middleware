@@ -52,6 +52,8 @@ from operate.constants import ZERO_ADDRESS
 from operate.exceptions import InsufficientFundsException
 from operate.operate_types import Chain, ChainAmounts
 from operate.resource import LocalResource
+from operate.serialization import BigInt
+from operate.utils import is_one_of
 from operate.utils.gnosis import get_assets_balances
 from operate.wallet.master import MasterWalletManager
 
@@ -119,13 +121,6 @@ PREFERRED_ROUTES = {
         for chain, token_out in BALANCER_POOLS
     },
 }
-
-
-def _is_one_of(address: t.Optional[str], *candidates: t.Optional[str]) -> bool:
-    """Whether ``address`` is one of ``candidates``, ignoring letter case."""
-    if address is None:
-        return False
-    return address.lower() in {c.lower() for c in candidates if c is not None}
 
 
 @dataclass
@@ -332,7 +327,10 @@ class BridgeManager:
         return chain
 
     def _get_updated_bundle(
-        self, requests_params: t.List[t.Dict], force_update: bool
+        self,
+        requests_params: t.List[t.Dict],
+        force_update: bool,
+        shown_to_user: bool = True,
     ) -> ProviderRequestBundle:
         """Ensures to return a valid (non expired) bundle for the given inputs."""
 
@@ -348,11 +346,11 @@ class BridgeManager:
             create_new_bundle = True
         elif force_update:
             self.logger.info("[BRIDGE MANAGER] Force bundle update.")
-            self.quote_bundle(bundle)
+            self.quote_bundle(bundle, shown_to_user=shown_to_user)
             self._store_data()
         elif now > bundle.timestamp + self.bundle_validity_period:
             self.logger.info("[BRIDGE MANAGER] Bundle expired.")
-            self.quote_bundle(bundle)
+            self.quote_bundle(bundle, shown_to_user=shown_to_user)
             self._store_data()
 
         if not bundle or create_new_bundle:
@@ -362,26 +360,31 @@ class BridgeManager:
 
         return bundle
 
-    def quote_requests(self, requests_params: t.List[t.Dict]) -> ProviderRequestBundle:
-        """Create and quote a bundle without caching it.
-
-        Unlike ``bridge_refill_requirements``, this never touches
-        ``last_requested_bundle``, so callers with their own persistence (the
-        funding run) do not overwrite a bundle the Transak/bridge flow is
-        waiting to execute.
-        """
+    def quote_requests(
+        self,
+        requests_params: t.List[t.Dict],
+        max_from_amounts: t.Optional[t.Sequence[t.Optional[BigInt]]] = None,
+    ) -> ProviderRequestBundle:
+        """Create and quote a bundle without caching it; each request spends at most its `max_from_amounts`, if given."""
         self._sanitize(requests_params)
         self._raise_if_invalid(requests_params)
-        return self._create_quoted_bundle(requests_params)
+        return self._create_quoted_bundle(requests_params, max_from_amounts)
 
     def _create_quoted_bundle(
-        self, requests_params: t.List[t.Dict]
+        self,
+        requests_params: t.List[t.Dict],
+        max_from_amounts: t.Optional[t.Sequence[t.Optional[BigInt]]] = None,
     ) -> ProviderRequestBundle:
         """Create a bundle for already-sanitized params and quote it."""
         self.logger.info("[BRIDGE MANAGER] Creating new bridge request bundle.")
 
         provider_requests = []
-        for params in requests_params:
+        limits = (
+            [None] * len(requests_params)
+            if max_from_amounts is None
+            else max_from_amounts
+        )
+        for params, max_from_amount in zip(requests_params, limits, strict=True):
             provider_chain = self._build_provider_chain(params)
             primary_id = provider_chain[0]
             fallback_ids = provider_chain[1:] if len(provider_chain) > 1 else None
@@ -390,6 +393,7 @@ class BridgeManager:
                 params=params,
                 fallback_provider_ids=fallback_ids,
             )
+            request.max_from_amount = max_from_amount
             provider_requests.append(request)
 
         bundle = ProviderRequestBundle(
@@ -431,7 +435,7 @@ class BridgeManager:
             from_address = params["from"]["address"]
 
             wallet = self.wallet_manager.load(Chain(from_chain).ledger_type)
-            if not _is_one_of(
+            if not is_one_of(
                 from_address, wallet.address, wallet.safes.get(Chain(from_chain))
             ):
                 raise ValueError(
@@ -441,7 +445,7 @@ class BridgeManager:
             to_chain = params["to"]["chain"]
             to_address = params["to"]["address"]
             to_wallet = self.wallet_manager.load(Chain(to_chain).ledger_type)
-            if not _is_one_of(
+            if not is_one_of(
                 to_address, to_wallet.address, to_wallet.safes.get(Chain(to_chain))
             ):
                 raise ValueError(
@@ -449,7 +453,10 @@ class BridgeManager:
                 )
 
     def bridge_refill_requirements(
-        self, requests_params: t.List[t.Dict], force_update: bool = False
+        self,
+        requests_params: t.List[t.Dict],
+        force_update: bool = False,
+        shown_to_user: bool = True,
     ) -> t.Dict:
         """Get bridge refill requirements."""
         self._sanitize(requests_params)
@@ -458,7 +465,7 @@ class BridgeManager:
             f"[BRIDGE MANAGER] Quote requests count: {len(requests_params)}."
         )
 
-        bundle = self._get_updated_bundle(requests_params, force_update)
+        bundle = self._get_updated_bundle(requests_params, force_update, shown_to_user)
 
         balances = ChainAmounts()
         for chain in bundle.get_from_chains():
@@ -509,7 +516,9 @@ class BridgeManager:
                 f"Quote bundle id {bundle_id} does not match last requested bundle id {bundle.id}."
             )
 
-        requirements = self.bridge_refill_requirements(bundle.requests_params)
+        requirements = self.bridge_refill_requirements(
+            bundle.requests_params, shown_to_user=False
+        )
         self.data.last_requested_bundle = None
         self.data.last_executed_bundle_id = bundle_id
         bundle_path = self.path / EXECUTED_BUNDLES_PATH / f"{bundle.id}.json"
@@ -583,8 +592,12 @@ class BridgeManager:
 
         return ChainAmounts.add(*requirements)
 
-    def quote_bundle(self, bundle: ProviderRequestBundle) -> None:
+    def quote_bundle(
+        self, bundle: ProviderRequestBundle, shown_to_user: bool = False
+    ) -> None:
         """Update the bundle with the quotes.
+
+        ``shown_to_user``: see ``Provider.quote``.
 
         If a provider fails at quote time (QUOTE_FAILED) and the request
         has fallback_provider_ids, rotate to the next fallback provider.
@@ -593,7 +606,9 @@ class BridgeManager:
         """
         for i, provider_request in enumerate(bundle.provider_requests):
             provider = self._providers[provider_request.provider_id]
-            provider.quote(provider_request)
+            if not shown_to_user and provider.fail_unseen(provider_request):
+                continue
+            provider.quote(provider_request, shown_to_user=shown_to_user)
 
             # Fallback rotation: if quote failed and fallbacks are available
             if (
@@ -619,7 +634,10 @@ class BridgeManager:
                             remaining_fallbacks if remaining_fallbacks else None
                         ),
                     )
-                    fallback_provider.quote(fallback_request)
+                    fallback_request.max_from_amount = provider_request.max_from_amount
+                    fallback_provider.quote(
+                        fallback_request, shown_to_user=shown_to_user
+                    )
 
                     bundle.provider_requests[i] = fallback_request
                     provider_request = fallback_request

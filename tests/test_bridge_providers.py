@@ -656,6 +656,7 @@ class TestNativeBridgeProvider:
         )
         expected_request.quote_data = expected_quote_data
         expected_request.status = ProviderRequestStatus.QUOTE_DONE
+        expected_request.max_from_amount = BigInt(1_000_000_000_000_000_000)
 
         for _ in range(2):
             provider.quote(provider_request=provider_request)
@@ -1271,7 +1272,7 @@ class TestProvider:
         expected_request.status = ProviderRequestStatus.QUOTE_DONE
 
         for _ in range(2):
-            provider.quote(provider_request=provider_request)
+            provider.quote(provider_request=provider_request, shown_to_user=True)
             skip_if_relay_rate_limited(provider_request)
             assert provider_request.quote_data is not None, "Wrong request."
             assert provider_request.quote_data.eta is not None, "Wrong quote data."
@@ -1284,6 +1285,11 @@ class TestProvider:
                 provider_request.quote_data.provider_data
             )
             expected_quote_data.timestamp = provider_request.quote_data.timestamp
+            assert provider_request.max_from_amount is not None, "Wrong request."
+            assert (
+                provider_request.max_from_amount >= 1_000_000_000_000_000_000
+            ), "Wrong request."
+            expected_request.max_from_amount = provider_request.max_from_amount
             assert provider_request == expected_request, "Wrong request."
             sj = provider.status_json(provider_request)
             expected_sj = {

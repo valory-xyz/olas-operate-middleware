@@ -36,7 +36,7 @@ from operate.ledger.profiles import DEFAULT_EOA_TOPUPS, USDC, WRAPPED_NATIVE_ASS
 from operate.operate_types import Chain, ChainAmounts
 from operate.serialization import BigInt
 from operate.services.funding_manager import FundingInProgressError, FundingManager
-from operate.utils.gnosis import BatchResult
+from operate.utils.gnosis import BatchResult, Transfer
 
 
 def _mirror_batch(**kwargs):  # type: ignore[no-untyped-def]
@@ -472,12 +472,13 @@ class TestFundService:
         mock_service.service_config_id = service_id
         mock_service.agent_addresses = [EOA_ADDR]
         chain_data_mock = MagicMock()
+        chain_data_mock.chain_data.initial_funding_due = None
         chain_data_mock.chain_data.multisig = SAFE_ADDR
         mock_service.chain_configs = {"gnosis": chain_data_mock}
 
         amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
 
-        with patch.object(manager, "fund_chain_amounts"):
+        with patch.object(manager, "fund_chain_amounts", return_value=ChainAmounts()):
             manager.fund_service(mock_service, amounts)
 
         assert manager._funding_in_progress.get(service_id) is False
@@ -559,24 +560,8 @@ class TestFundChainAmounts:
         manager.logger.warning.assert_called_once()  # type: ignore[attr-defined]
         mock_wallet.transfer.assert_not_called()
 
-    def test_require_all_raises_on_partial_execution(self) -> None:
-        """fund_chain_amounts(require_all=True) raises ValueError when batch drops transfers."""
-        mock_wallet = MagicMock()
-        mock_wallet.safes = {Chain.GNOSIS: SAFE_ADDR}
-        mock_result = MagicMock()
-        mock_result.sent = []  # batch dropped all transfers (e.g. insufficient balance)
-        mock_wallet.transfer_batch.return_value = mock_result
-        mock_wallet_manager = MagicMock()
-        mock_wallet_manager.load.return_value = mock_wallet
-
-        manager = _make_manager(wallet_manager=mock_wallet_manager)
-        amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
-
-        with pytest.raises(ValueError, match="Failed to fund from Master Safe"):
-            manager.fund_chain_amounts(amounts, require_all=True)
-
-    def test_require_all_false_does_not_raise_on_partial_execution(self) -> None:
-        """fund_chain_amounts(require_all=False) silently accepts partial batch execution."""
+    def test_transfers_that_were_not_sent_are_returned(self) -> None:
+        """fund_chain_amounts returns what the batch dropped."""
         mock_wallet = MagicMock()
         mock_wallet.safes = {Chain.GNOSIS: SAFE_ADDR}
         mock_result = MagicMock()
@@ -588,12 +573,13 @@ class TestFundChainAmounts:
         manager = _make_manager(wallet_manager=mock_wallet_manager)
         amounts = ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}})
 
-        # Should not raise
-        manager.fund_chain_amounts(amounts, require_all=False)
+        assert manager.fund_chain_amounts(amounts) == amounts
+        mock_result.sent = [Transfer(EOA_ADDR.upper(), ZERO_ADDRESS, 100)]
+        assert manager.fund_chain_amounts(amounts) == {}
 
 
 # ---------------------------------------------------------------------------
-# compute_service_initial_shortfalls / fund_service_initial / topup_service_initial
+# compute_service_initial_shortfalls / topup_service_initial
 # ---------------------------------------------------------------------------
 
 
@@ -614,20 +600,6 @@ class TestDelegatingMethods:
         result = manager.compute_service_initial_shortfalls(mock_service)
         # balance 50 < threshold 200 → shortfall = max(200 - 50, 0) = 150
         assert result["gnosis"][EOA_ADDR][ZERO_ADDRESS] == BigInt(150)
-
-    def test_fund_service_initial_calls_fund_chain_amounts(self) -> None:
-        """Test fund_service_initial calls fund_chain_amounts with initial amounts."""
-        manager = _make_manager()
-        mock_service = MagicMock()
-        initial_amounts = ChainAmounts(
-            {"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(100)}}}
-        )
-        mock_service.get_initial_funding_amounts.return_value = initial_amounts
-
-        with patch.object(manager, "fund_chain_amounts") as mock_fund:
-            manager.fund_service_initial(mock_service)
-
-        mock_fund.assert_called_once_with(initial_amounts)
 
     def test_topup_service_initial_calls_fund_chain_amounts(self) -> None:
         """Test topup_service_initial computes shortfalls then calls fund_chain_amounts."""
@@ -1872,15 +1844,20 @@ class TestMasterEoaLock:
     def test_fund_service_holds_lock(self) -> None:
         """Service funding transfers run under master_eoa_lock."""
         manager = _make_manager()
-        service = MagicMock()
+        service = MagicMock(chain_configs={"gnosis": MagicMock()})
         service.service_config_id = "sc-1"
+        service.agent_addresses = [EOA_ADDR]
+        service.chain_configs["gnosis"].chain_data.initial_funding_due = None
         seen: t.List[bool] = []
-        with patch.object(
-            manager,
-            "fund_chain_amounts",
-            side_effect=lambda *_a, **_k: seen.append(manager.master_eoa_lock.locked()),
-        ):
-            manager.fund_service(service, ChainAmounts())
+
+        def _fund(_: ChainAmounts) -> ChainAmounts:
+            seen.append(manager.master_eoa_lock.locked())
+            return ChainAmounts()
+
+        with patch.object(manager, "fund_chain_amounts", side_effect=_fund):
+            manager.fund_service(
+                service, ChainAmounts({"gnosis": {EOA_ADDR: {ZERO_ADDRESS: BigInt(1)}}})
+            )
         assert seen == [True]
 
 

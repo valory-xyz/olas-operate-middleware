@@ -31,8 +31,10 @@ from dataclasses import dataclass
 from logging import Logger
 
 import requests
+from eth_account.messages import encode_typed_data
 from web3 import Web3
 
+from operate.exceptions import ReplyRefusedError
 from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import (
     BUNDLER_URL_TEMPLATE,
@@ -81,6 +83,18 @@ USER_OPERATION_EVENT_TOPIC = Web3.to_hex(
 )
 LOG_BLOCK_CHUNK_SIZE = 5000
 
+ENTRYPOINT_DOMAIN = {"name": "ERC4337", "version": "1"}
+_PACKED_USER_OPERATION = [
+    {"name": "sender", "type": "address"},
+    {"name": "nonce", "type": "uint256"},
+    {"name": "initCode", "type": "bytes"},
+    {"name": "callData", "type": "bytes"},
+    {"name": "accountGasLimits", "type": "bytes32"},
+    {"name": "preVerificationGas", "type": "uint256"},
+    {"name": "gasFees", "type": "bytes32"},
+    {"name": "paymasterAndData", "type": "bytes"},
+]
+
 _ENTRYPOINT_ABI = [
     {
         "name": "getNonce",
@@ -101,14 +115,7 @@ _ENTRYPOINT_ABI = [
                 "name": "userOp",
                 "type": "tuple",
                 "components": [
-                    {"name": "sender", "type": "address"},
-                    {"name": "nonce", "type": "uint256"},
-                    {"name": "initCode", "type": "bytes"},
-                    {"name": "callData", "type": "bytes"},
-                    {"name": "accountGasLimits", "type": "bytes32"},
-                    {"name": "preVerificationGas", "type": "uint256"},
-                    {"name": "gasFees", "type": "bytes32"},
-                    {"name": "paymasterAndData", "type": "bytes"},
+                    *_PACKED_USER_OPERATION,
                     {"name": "signature", "type": "bytes"},
                 ],
             }
@@ -336,27 +343,58 @@ class GasAbstractedSender:
             b"",
         )
 
+    @classmethod
+    def local_user_op_hash(cls, chain: Chain, user_op: t.Dict[str, t.Any]) -> bytes:
+        """The hash that EntryPoint v0.8 gives a UserOp."""
+        values = cls.pack_user_operation(user_op)
+        message = {f["name"]: v for f, v in zip(_PACKED_USER_OPERATION, values)}
+        if message["initCode"]:
+            # The marker stands for the delegate in the sender's code.
+            message["initCode"] = bytes.fromhex(EIP7702_DELEGATE[2:])
+        signable = encode_typed_data(
+            domain_data={
+                **ENTRYPOINT_DOMAIN,
+                "chainId": chain.id,
+                "verifyingContract": ERC4337_ENTRYPOINT,
+            },
+            message_types={"PackedUserOperation": _PACKED_USER_OPERATION},
+            message_data=message,
+        )
+        return bytes(Web3.keccak(b"\x19\x01" + signable.header + signable.body))
+
     def user_op_hash(
         self, chain: Chain, user_op: t.Dict[str, t.Any], delegated: bool
     ) -> bytes:
-        """Ask the EntryPoint for the UserOp hash rather than re-encoding it.
+        """Work out the UserOp hash, and refuse it if the EntryPoint's differs.
 
         Before the first delegation lands, the EntryPoint cannot read the
         delegate from the sender's code, so the call overrides that code
         with the delegation the bundler is about to install.
         """
+        local = self.local_user_op_hash(chain, user_op)
         w3 = self._w3(chain)
         entrypoint = w3.eth.contract(address=ERC4337_ENTRYPOINT, abi=_ENTRYPOINT_ABI)
         call = entrypoint.functions.getUserOpHash(self.pack_user_operation(user_op))
-        if delegated:
-            return bytes(call.call())
-        state_override = {
-            self.wallet.address: {
-                "code": "0x"
-                + (DELEGATION_PREFIX + bytes.fromhex(EIP7702_DELEGATE[2:])).hex()
+        kwargs: t.Dict[str, t.Any] = {}
+        if not delegated:
+            code = DELEGATION_PREFIX + bytes.fromhex(EIP7702_DELEGATE[2:])
+            kwargs["state_override"] = {
+                self.wallet.address: {"code": "0x" + code.hex()}
             }
-        }
-        return bytes(call.call(state_override=state_override))
+        try:
+            reported = bytes(call.call(**kwargs))
+        except Exception as e:  # pylint: disable=broad-except
+            self.logger.error(
+                f"[GAS ABSTRACTION] No UserOperation hash on {chain.value}: {e!r}"
+            )
+            raise GasAbstractionError(
+                f"No UserOperation hash from the EntryPoint: {e}"
+            ) from e
+        if reported != local:
+            raise ReplyRefusedError(
+                f"The EntryPoint's UserOperation hash 0x{reported.hex()} is not 0x{local.hex()}."
+            )
+        return local
 
     # --- bundler -----------------------------------------------------------
 

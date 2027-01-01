@@ -88,6 +88,18 @@ def create_backup(path: Path) -> Path:
 NestedDict = t.Union[int, t.Dict[str, "NestedDict"]]
 
 
+def same_address(first: str, second: str) -> bool:
+    """Whether two addresses are equal, ignoring letter case."""
+    return first.lower() == second.lower()
+
+
+def is_one_of(address: t.Optional[str], *candidates: t.Optional[str]) -> bool:
+    """Whether ``address`` is one of ``candidates``, ignoring letter case."""
+    if address is None:
+        return False
+    return address.lower() in {c.lower() for c in candidates if c is not None}
+
+
 def merge_sum_dicts(*dicts: t.Dict[str, NestedDict]) -> t.Dict[str, NestedDict]:
     """
     Merge a list of nested dicts by summing all innermost `int` values.

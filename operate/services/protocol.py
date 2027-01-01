@@ -27,6 +27,7 @@ import logging
 import os
 import tempfile
 import typing as t
+from copy import deepcopy
 from enum import Enum
 from functools import cache, cached_property
 from pathlib import Path
@@ -39,7 +40,6 @@ from autonomy.chain.base import registry_contracts
 from autonomy.chain.config import ChainConfigs, ChainType, ContractConfigs
 from autonomy.chain.constants import (
     MULTISEND_CONTRACT,
-    POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT,
     RECOVERY_MODULE_CONTRACT,
     SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT,
 )
@@ -47,8 +47,6 @@ from autonomy.chain.exceptions import ChainInteractionError
 from autonomy.chain.metadata import publish_metadata
 from autonomy.chain.service import (
     get_agent_instances,
-    get_deployment_with_recovery_payload,
-    get_poly_safe_deployment_payload,
     get_service_info,
     get_token_deposit_amount,
 )
@@ -57,7 +55,7 @@ from autonomy.cli.helpers.chain import MintHelper, OnChainHelper
 from autonomy.cli.helpers.chain import ServiceHelper as ServiceManager
 from eth_utils import to_bytes
 from web3.contract import Contract
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
+from web3.exceptions import ContractLogicError
 from web3.types import TxReceipt
 
 from operate.constants import (
@@ -70,28 +68,33 @@ from operate.constants import (
 from operate.data import DATA_DIR
 from operate.data.contracts.dual_staking_token.contract import DualStakingTokenContract
 from operate.data.contracts.staking_token.contract import StakingTokenContract
-from operate.exceptions import SafeTransactionWouldRevertError
+from operate.exceptions import ReplyRefusedError, SafeTransactionWouldRevertError
 from operate.ledger import (
     get_default_ledger_api,
     make_chain_ledger_api,
     update_tx_with_gas_estimate,
     update_tx_with_gas_pricing,
 )
-from operate.ledger.profiles import CONTRACTS, STAKING
+from operate.ledger.profiles import CONTRACTS, SERVICE_MANAGERS, STAKING
 from operate.operate_types import Chain as OperateChain
 from operate.operate_types import ContractAddresses
 from operate.services.service import NON_EXISTENT_TOKEN
-from operate.utils import concurrent_execute
+from operate.utils import concurrent_execute, same_address
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     MultiSendOperation,
     MultiSendSubTx,
+    NATIVE_TRANSFER_GAS,
+    NO_SUCH_FUNCTION_ERRORS,
     SafeOperation,
     hash_payload_to_hex,
+    is_rpc_error,
     normalize_multisend_sub_tx,
     normalize_tx_data_to_bytes,
+    settled,
     skill_input_hex_to_payload,
 )
+from operate.utils.safe_address import agent_wallet_payload
 from operate.wallet.master import MasterWallet
 
 ETHEREUM_ERC20 = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
@@ -199,7 +202,7 @@ class GnosisSafeTransaction:
         # gasleft() behavior from 63/64 forwarding across nested Safe calls),
         # gas ends up below the EIP intrinsic minimum. Apply caller-provided
         # fallback so the tx is still submitted with a workable gas limit.
-        if tx.get("gas", 0) < 21_000 and self._gas_fallback > 0:
+        if tx.get("gas", 0) < NATIVE_TRANSFER_GAS and self._gas_fallback > 0:
             tx["gas"] = self._gas_fallback
             # Estimation also fails on a real revert: raise rather than pay gas for it.
             try:
@@ -207,19 +210,15 @@ class GnosisSafeTransaction:
                     {k: tx[k] for k in ("from", "to", "data", "gas") if k in tx}
                 )
             except ContractLogicError as e:
+                if is_rpc_error(e):
+                    raise
                 raise SafeTransactionWouldRevertError(
                     f"Safe transaction would revert, so it was not sent: {e}"
                 ) from e
         return t.cast(t.Dict, tx)
 
     def settle(self) -> TxReceipt:
-        """Settle the transaction.
-
-        Raises ``ChainInteractionError`` if the transaction is mined but
-        reverts (status 0): ``TxSettler`` does not raise on a reverted receipt,
-        so without this guard a silently-reverted Safe tx would be returned as
-        a success and callers would proceed believing on-chain state changed.
-        """
+        """Settle the transaction; raises ``ChainInteractionError`` if it reverts."""
         with wrap_gas_spike_as_insufficient_funds(
             self.chain_type.value,
             "settle Safe transaction",
@@ -227,7 +226,7 @@ class GnosisSafeTransaction:
             signer_address=self.crypto.address,
         ):
             try:
-                settler = (
+                receipt = settled(
                     TxSettler(
                         ledger_api=self.ledger_api,
                         crypto=self.crypto,
@@ -236,10 +235,9 @@ class GnosisSafeTransaction:
                         timeout=ON_CHAIN_INTERACT_TIMEOUT,
                         retries=ON_CHAIN_INTERACT_RETRIES,
                         sleep=ON_CHAIN_INTERACT_SLEEP,
-                    )
-                    .transact()
-                    .settle()
-                )
+                    ),
+                    name="Safe transaction",
+                ).tx_receipt
             except ChainInteractionError as e:
                 # TxSettler wraps a builder error in a plain ChainInteractionError.
                 cause = e.__cause__
@@ -247,11 +245,6 @@ class GnosisSafeTransaction:
                     raise cause from None  # pylint: disable=raising-non-exception
                 raise
 
-        receipt = settler.tx_receipt
-        if receipt is not None and receipt.get("status") == 0:
-            raise ChainInteractionError(
-                f"Safe transaction {settler.tx_hash} reverted on-chain."
-            )
         return t.cast(TxReceipt, receipt)
 
 
@@ -397,12 +390,20 @@ class StakingManager:
         }
         return output
 
+    @staticmethod
+    def forget_staking_params() -> None:
+        """Read the staking params from the RPC again the next time."""
+        StakingManager._get_staking_params.cache_clear()
+
     def get_staking_params(self, staking_contract: str) -> t.Dict:
         """Get staking params"""
-        return StakingManager._get_staking_params(
-            chain=self.chain,
-            staking_contract=staking_contract,
-            rpc=self._rpc,
+        # A copy, as callers may change what they get.
+        return deepcopy(
+            StakingManager._get_staking_params(
+                chain=self.chain,
+                staking_contract=staking_contract,
+                rpc=self._rpc,
+            )
         )
 
     def staking_state(
@@ -797,11 +798,10 @@ class StakingManager:
         except json.JSONDecodeError:
             # A ValueError, but a malformed RPC response, not an answer.
             raise
-        except (ContractLogicError, BadFunctionCallOutput, ValueError):
-            # The owner is not a staking contract: it reverts, has no code
-            # (an EOA returns empty data) or returns no valid state. RPC
-            # failures are not caught, so callers never read them as
-            # "not staked".
+        except (*NO_SUCH_FUNCTION_ERRORS, ValueError) as e:
+            if is_rpc_error(e):
+                raise
+            # The owner is no staking contract: it reverts, has no code or returns no valid state.
             return None
 
         if state == StakingState.UNSTAKED:
@@ -924,10 +924,23 @@ class _ChainUtil:
             rpc=self.rpc,
         )
 
+    def check_service_manager(self) -> None:
+        """Refuse a service manager that isn't the expected one."""
+        contracts = ContractConfigs.service_manager.contracts
+        reported = contracts[self.chain_type]
+        expected = SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
+        if not same_address(reported, expected):
+            contracts.pop(self.chain_type, None)  # so the next check reads it again
+            raise ReplyRefusedError(
+                f"The service manager on {self.chain_type.value} is reported at "
+                f"{reported}, not at {expected}."
+            )
+
     @cached_property
     def service_manager_address(self) -> str:
         """Get service manager contract address."""
-        return ContractConfigs.service_manager.contracts[self.chain_type]
+        self.check_service_manager()
+        return SERVICE_MANAGERS[OperateChain(self.chain_type.value)]
 
     @property
     def service_manager_instance(self) -> Contract:  # pragma: no cover
@@ -1579,17 +1592,16 @@ class EthSafeTxBuilder(_ChainUtil):
         self,
         service_id: int,
         master_safe: str,
-        reuse_multisig: bool = False,
-        use_poly_safe: bool = False,
-        agent_eoa_crypto: t.Optional[Crypto] = None,
+        new_wallet_salt: t.Optional[int],
         skip_owner_check: bool = False,
     ) -> t.List[t.Dict[str, t.Any]]:
         """Get the deploy data instructions for a safe.
 
         Every deploy goes through the recovery module: a reused Safe must have it
-        enabled, and a new Safe is created with it.
+        enabled, and a new Safe is created with it. `new_wallet_salt` sets the
+        address of a new Safe; None reuses the current one.
         """
-        if reuse_multisig:
+        if new_wallet_salt is None:
             (
                 _deployment_payload,
                 error,
@@ -1604,17 +1616,8 @@ class EthSafeTxBuilder(_ChainUtil):
                 raise ValueError(error)
             deployment_payload = _deployment_payload
             wrapper_contract = RECOVERY_MODULE_CONTRACT
-        elif use_poly_safe:
-            if not agent_eoa_crypto:
-                raise ValueError("Crypto object must be provided for Poly Safe.")
-            deployment_payload = get_poly_safe_deployment_payload(
-                ledger_api=self.ledger_api,
-                chain_type=self.chain_type,
-                crypto=agent_eoa_crypto,
-            )
-            wrapper_contract = POLY_SAFE_CREATOR_WITH_RECOVERY_MODULE_CONTRACT
         else:
-            deployment_payload = get_deployment_with_recovery_payload()
+            deployment_payload = agent_wallet_payload(new_wallet_salt)
             wrapper_contract = SAFE_MULTISIG_WITH_RECOVERY_MODULE_CONTRACT
 
         gnosis_safe_multisig = ContractConfigs.get(wrapper_contract.name).contracts[

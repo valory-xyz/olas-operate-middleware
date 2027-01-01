@@ -1009,6 +1009,8 @@ class TestRunServiceRefusesBeforeFunding:
         ):
             run_service(operate=operate, config_path=str(config_path))
 
+        kwargs = operate.service_manager.call_args.kwargs
+        assert kwargs["allow_custom_staking"] is True
         refuse.assert_called_once_with(reloaded_manager, "sc-1")
         assert calls == ["refuse", "fund"]
         deploy.assert_called_once_with(reloaded_manager, "sc-1")

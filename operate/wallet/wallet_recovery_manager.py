@@ -38,12 +38,15 @@ from operate.constants import (
 from operate.keys import KeysManager
 from operate.ledger import get_default_ledger_api
 from operate.ledger.profiles import DEFAULT_RECOVERY_TOPUPS
-from operate.operate_types import ChainAmounts
+from operate.operate_types import Chain, ChainAmounts
 from operate.resource import LocalResource
 from operate.serialization import BigInt
 from operate.services.manage import ServiceManager
-from operate.utils.gnosis import get_asset_balance, get_owners
-from operate.wallet.master import MasterWalletManager
+from operate.utils.gnosis import (
+    get_asset_balance,
+    read_pearl_wallet_owners,
+)
+from operate.wallet.master import MasterWallet, MasterWalletManager
 
 RECOVERY_BUNDLE_PREFIX = "eb-"
 RECOVERY_NEW_OBJECTS_DIR = "new"
@@ -77,6 +80,19 @@ class WalletRecoveryManagerData(LocalResource):
     new_agent_keys: t.Dict[str, t.Dict[str, str]] = field(default_factory=dict)
 
     _file = "wallet_recovery.json"
+
+
+def _read_owners(
+    chain: Chain, safe: str, wallet: MasterWallet, *new_addresses: str
+) -> t.List[str]:
+    """Owners of a Pearl Wallet; other than its keys and backup owner, they are logged."""
+    return read_pearl_wallet_owners(
+        get_default_ledger_api(chain),
+        chain,
+        safe,
+        [wallet.address, *new_addresses],
+        wallet.canonical_backup_owner,
+    )
 
 
 class WalletRecoveryManager:
@@ -122,10 +138,10 @@ class WalletRecoveryManager:
         if not new_password:
             raise ValueError("'new_password' must be a non-empty string.")
 
+        prepared_addresses = self._prepared_addresses()
         for wallet in self.wallet_manager:
             for chain, safe in wallet.safes.items():
-                ledger_api = get_default_ledger_api(chain)
-                owners = get_owners(ledger_api=ledger_api, safe=safe)
+                owners = _read_owners(chain, safe, wallet, *prepared_addresses)
 
                 if wallet.address not in owners:
                     self.logger.warning(
@@ -156,10 +172,7 @@ class WalletRecoveryManager:
         new_root.mkdir(parents=True, exist_ok=False)
         UserAccount.new(new_password, new_root / USER_JSON)
 
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(
-            path=new_wallets_path, password=new_password
-        )
+        new_wallet_manager = self._new_wallets(bundle_id, new_password)
         new_wallet_manager.setup()
 
         for wallet in self.wallet_manager:
@@ -188,6 +201,22 @@ class WalletRecoveryManager:
         )
         return self._load_bundle(bundle_id=bundle_id, new_password=new_password)
 
+    def _prepared_addresses(self) -> t.List[str]:
+        """Master EOAs of the last prepared bundle; an interrupted recovery may have added them."""
+        bundle_id = self.data.last_prepared_bundle_id
+        if bundle_id is None:
+            return []
+        return [wallet.address for wallet in self._new_wallets(bundle_id)]
+
+    def _new_wallets(
+        self, bundle_id: str, password: t.Optional[str] = None
+    ) -> MasterWalletManager:
+        """The new Master Wallets of a bundle."""
+        return MasterWalletManager(
+            path=self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR / WALLETS_DIR,
+            password=password,
+        )
+
     def _load_bundle(  # pylint: disable=too-many-locals
         self, bundle_id: str, new_password: t.Optional[str] = None
     ) -> t.Dict:
@@ -199,10 +228,7 @@ class WalletRecoveryManager:
         ):
             raise ValueError(MSG_INVALID_PASSWORD)
 
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(
-            path=new_wallets_path, password=new_password
-        )
+        new_wallet_manager = self._new_wallets(bundle_id, new_password)
 
         num_safes = 0
         num_safes_with_new_wallet = 0
@@ -223,8 +249,7 @@ class WalletRecoveryManager:
 
             for chain, safe in wallet.safes.items():
                 chain_str = chain.value
-                ledger_api = get_default_ledger_api(chain)
-                owners = get_owners(ledger_api=ledger_api, safe=safe)
+                owners = _read_owners(chain, safe, wallet, new_wallet.address)
                 backup_owners = list(set(owners) - {wallet.address, new_wallet.address})
                 backup_owner_sets.add(frozenset(backup_owners))
 
@@ -299,9 +324,7 @@ class WalletRecoveryManager:
         requirements = ChainAmounts()
         pending_backup_owner_swaps: t.Dict = {}
 
-        new_root = self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR
-        new_wallets_path = new_root / WALLETS_DIR
-        new_wallet_manager = MasterWalletManager(path=new_wallets_path, password=None)
+        new_wallet_manager = self._new_wallets(bundle_id)
 
         for wallet in self.wallet_manager:
             new_wallet = next(
@@ -312,8 +335,7 @@ class WalletRecoveryManager:
                 balances.setdefault(chain_str, {})
                 requirements.setdefault(chain_str, {})
 
-                ledger_api = get_default_ledger_api(chain)
-                owners = get_owners(ledger_api=ledger_api, safe=safe)
+                owners = _read_owners(chain, safe, wallet, new_wallet.address)
                 backup_owners = set(owners) - {wallet.address} - {new_wallet.address}
 
                 if len(backup_owners) != 1:
@@ -324,7 +346,7 @@ class WalletRecoveryManager:
                 for backup_owner in backup_owners:
                     balances[chain_str].setdefault(backup_owner, {})
                     balances[chain_str][backup_owner][ZERO_ADDRESS] = get_asset_balance(
-                        ledger_api=ledger_api,
+                        ledger_api=get_default_ledger_api(chain),
                         asset_address=ZERO_ADDRESS,
                         address=backup_owner,
                         raise_on_invalid_address=False,
@@ -365,8 +387,7 @@ class WalletRecoveryManager:
             backup_owner_sets = set()
             for wallet in self.wallet_manager:
                 for chain, safe in wallet.safes.items():
-                    ledger_api = get_default_ledger_api(chain)
-                    owners = get_owners(ledger_api=ledger_api, safe=safe)
+                    owners = _read_owners(chain, safe, wallet)
                     backup_owners = list(set(owners) - {wallet.address})
                     backup_owner_sets.add(frozenset(backup_owners))
 
@@ -421,7 +442,6 @@ class WalletRecoveryManager:
         root = self.path.parent  # .operate root
         wallets_path = root / WALLETS_DIR
         new_root = self.path / bundle_id / RECOVERY_NEW_OBJECTS_DIR
-        new_wallets_path = new_root / WALLETS_DIR
         new_keys_path = new_root / KEYS_DIR
         old_root = self.path / bundle_id / RECOVERY_OLD_OBJECTS_DIR
 
@@ -433,7 +453,7 @@ class WalletRecoveryManager:
                 f"Recovery bundle {bundle_id} has been executed already."
             )
 
-        new_wallet_manager = MasterWalletManager(path=new_wallets_path, password=None)
+        new_wallet_manager = self._new_wallets(bundle_id)
 
         ledger_types = {item.ledger_type for item in self.wallet_manager}
         new_ledger_types = {item.ledger_type for item in new_wallet_manager}
@@ -450,8 +470,7 @@ class WalletRecoveryManager:
 
             all_backup_owners = set()
             for chain, safe in wallet.safes.items():
-                ledger_api = get_default_ledger_api(chain)
-                owners = get_owners(ledger_api=ledger_api, safe=safe)
+                owners = _read_owners(chain, safe, wallet, new_wallet.address)
                 if new_wallet.address not in owners:
                     raise WalletRecoveryError(
                         f"Incorrect owners. Wallet {new_wallet.address} is not an owner of Safe {safe} on {chain}."
@@ -484,9 +503,7 @@ class WalletRecoveryManager:
             for file in root.glob(f"{USER_JSON}*"):
                 shutil.move(file, old_root / file.name)
 
-            shutil.copytree(
-                new_wallets_path, root / new_wallets_path.name, dirs_exist_ok=True
-            )
+            shutil.copytree(new_wallet_manager.path, wallets_path, dirs_exist_ok=True)
             for file in new_root.glob(f"{USER_JSON}*"):
                 shutil.copy2(file, root / file.name)
             for file in new_keys_path.iterdir():

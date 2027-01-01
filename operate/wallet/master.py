@@ -56,9 +56,11 @@ from operate.constants import (
 )
 from operate.exceptions import (
     BackupOwnerCheckFailedError,
+    BackupOwnerError,
     BackupOwnerInvalidError,
     BackupOwnerNotLinkedError,
     InsufficientFundsException,
+    ReplyRefusedError,
 )
 from operate.ledger import (
     DEFAULT_GAS_ESTIMATE_MULTIPLIER,
@@ -80,21 +82,25 @@ from operate.operate_types import Chain, EncryptedData, LedgerType
 from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.utils import create_backup, subtract_dicts
+from operate.utils import create_backup, same_address, subtract_dicts
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     BatchResult,
     Transfer,
     add_owner,
+    check_owners,
 )
 from operate.utils.gnosis import create_safe as create_gnosis_safe
 from operate.utils.gnosis import (
+    drainable_amount,
     estimate_transfer_tx_fee,
     gas_fees_spent_in_tx,
     get_asset_balance,
     get_assets_balances,
     get_owners,
+    read_pearl_wallet_owners,
     remove_owner,
+    settled_tx_hash,
     swap_owner,
 )
 from operate.utils.gnosis import transfer as transfer_from_safe
@@ -102,6 +108,7 @@ from operate.utils.gnosis import (
     transfer_batch_from_safe,
     transfer_erc20_from_safe,
 )
+from operate.utils.safe_address import expected_pearl_wallet, pearl_wallet_salt
 
 logger = setup_logger(name="master_wallet")
 
@@ -145,6 +152,13 @@ class CreateSafeResult(t.TypedDict):
     message: str
 
 
+class DrainResult(t.NamedTuple):
+    """Balance drained per asset (native of an EOA includes its gas), and the assets left behind, except native below its own gas."""
+
+    moved: t.Dict[str, int]
+    left: t.List[str]
+
+
 class MasterWallet(LocalResource):
     """Master wallet."""
 
@@ -154,6 +168,7 @@ class MasterWallet(LocalResource):
     safe_chains: t.List[Chain]
     ledger_type: LedgerType
     safe_nonce: t.Optional[int] = None
+    canonical_backup_owner: t.Optional[str] = None
 
     _key: str
     _crypto: t.Optional[Crypto] = None
@@ -252,11 +267,8 @@ class MasterWallet(LocalResource):
         chain: Chain,
         from_safe: bool = True,
         rpc: t.Optional[str] = None,
-    ) -> t.Dict[str, int]:
-        """Drain all erc20/native assets to the given account.
-
-        Returns a mapping of asset address to amount transferred.
-        """
+    ) -> DrainResult:
+        """Drain all erc20/native assets to the given account."""
         raise NotImplementedError()
 
     @classmethod
@@ -438,7 +450,7 @@ class EthereumMasterWallet(
             fresh_fee = estimate_transfer_tx_fee(
                 chain=chain, sender_address=self.address, to=to
             )
-            drain_amount = int(balance - fresh_fee * multiplier)
+            drain_amount = drainable_amount(balance, fresh_fee, multiplier)
             if drain_amount <= 0:
                 raise InsufficientFundsException(
                     f"Cannot drain EOA {self.address} on {chain.name}: "
@@ -478,7 +490,7 @@ class EthereumMasterWallet(
                 return tx
 
             try:
-                return (
+                return settled_tx_hash(
                     TxSettler(
                         ledger_api=ledger_api,
                         crypto=self.crypto,
@@ -488,9 +500,6 @@ class EthereumMasterWallet(
                         sleep=ON_CHAIN_INTERACT_SLEEP,
                         tx_builder=_build_drain_tx,
                     )
-                    .transact()
-                    .settle()
-                    .tx_hash
                 )
             except (ValueError, ChainInteractionError) as exc:
                 last_exc = exc
@@ -560,7 +569,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -570,9 +579,6 @@ class EthereumMasterWallet(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
 
     def _transfer_from_safe(
@@ -654,7 +660,7 @@ class EthereumMasterWallet(
             ledger_api=ledger_api,
             signer_address=self.crypto.address,
         ):
-            return (
+            return settled_tx_hash(
                 TxSettler(
                     ledger_api=ledger_api,
                     crypto=self.crypto,
@@ -664,9 +670,6 @@ class EthereumMasterWallet(
                     sleep=ON_CHAIN_INTERACT_SLEEP,
                     tx_builder=_build_transfer_tx,
                 )
-                .transact()
-                .settle()
-                .tx_hash
             )
 
     def transfer(  # pylint: disable=too-many-arguments
@@ -884,9 +887,7 @@ class EthereumMasterWallet(
         if safe_leg:
             batch = self.transfer_batch(chain=chain, transfers=safe_leg, rpc=rpc)
             if batch.tx_hash is None or len(batch.sent) != len(safe_leg):
-                # The aggregate funds check passed, so any pre-filtered
-                # entry means an infrastructure failure or a balance race —
-                # fail loudly instead of silently skipping Safe transfers.
+                # Funds were checked above, so a dropped entry means a revert or a balance race.
                 raise RuntimeError(
                     f"Safe batch transfer on chain {chain.name} executed "
                     f"{len(batch.sent)} of {len(safe_leg)} due transfer(s) "
@@ -943,19 +944,10 @@ class EthereumMasterWallet(
         chain: Chain,
         from_safe: bool = True,
         rpc: t.Optional[str] = None,
-    ) -> t.Dict[str, int]:
-        """Drain all erc20/native assets to the given account.
-
-        Returns a mapping of asset address to amount transferred.
-
-        With ``from_safe=True`` all assets move in one batched Safe tx whose
-        pre-filter may drop individual entries; the returned amounts are the
-        batch's executed transfers. With ``from_safe=False`` assets move in
-        per-asset EOA txs and the snapshot amount is recorded, which can
-        overstate the native amount by the gas the drain itself burned.
-        """
+    ) -> DrainResult:
+        """Drain all erc20/native assets to the given account; a failed Safe batch raises."""
         assets = erc20_tokens_excluding_native_face(chain) + [ZERO_ADDRESS]
-        moved: t.Dict[str, int] = {}
+        result = DrainResult(moved={}, left=[])
         balances: t.Dict[str, int] = {}
         for asset in assets:
             balance = self.get_balance(
@@ -969,32 +961,38 @@ class EthereumMasterWallet(
             # drop individual entries, so what actually moved is taken from
             # the batch's executed transfers instead of assumed.
             if not balances:
-                return moved
-            try:
-                batch = self.transfer_batch(
-                    chain=chain,
-                    transfers=[
-                        Transfer(to=withdrawal_address, asset=asset, amount=balance)
-                        for asset, balance in balances.items()
-                    ],
-                    rpc=rpc,
-                )
-            except InsufficientFundsException:
-                # preserve the standardized error contract for callers
-                raise
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    "Failed to drain Master Safe on chain %s: %s",
-                    chain,
-                    str(exc),
-                )
-                return moved
+                return result
+            batch = self.transfer_batch(
+                chain=chain,
+                transfers=[
+                    Transfer(to=withdrawal_address, asset=asset, amount=balance)
+                    for asset, balance in balances.items()
+                ],
+                rpc=rpc,
+            )
             for _, asset, amount in batch.sent:
-                moved[asset] = moved.get(asset, 0) + amount
-            return moved
+                result.moved[asset] = amount
+            result.left.extend(asset for asset in balances if asset not in result.moved)
+            return result
 
         for asset, balance in balances.items():
             try:
+                if asset == ZERO_ADDRESS:
+                    # Read again, as the ERC20 transfers paid their gas from it.
+                    balance = int(
+                        self.get_balance(
+                            chain=chain, asset=asset, from_safe=False, rpc=rpc
+                        )
+                    )
+                    fee = estimate_transfer_tx_fee(
+                        chain=chain, sender_address=self.address, to=withdrawal_address
+                    )
+                    if drainable_amount(balance, fee) <= 0:
+                        logger.warning(
+                            f"{balance} native units of {self.address} on {chain.value} "
+                            f"stay: they don't cover their transfer fee of {fee}"
+                        )
+                        continue
                 self.transfer(
                     to=withdrawal_address,
                     amount=balance,
@@ -1003,8 +1001,9 @@ class EthereumMasterWallet(
                     from_safe=False,
                     rpc=rpc,
                 )
-                moved[asset] = balance
+                result.moved[asset] = balance
             except Exception as exc:  # pylint: disable=broad-except
+                result.left.append(asset)
                 logger.warning(
                     "Failed to transfer asset %s on chain %s: %s",
                     asset,
@@ -1012,7 +1011,7 @@ class EthereumMasterWallet(
                     str(exc),
                 )
 
-        return moved
+        return result
 
     @classmethod
     def new(
@@ -1278,20 +1277,17 @@ class EthereumMasterWallet(
         if self.safes is None:
             self.safes = {}
 
-        if chain not in self.safe_chains and chain not in self.safes:
-            safe, self.safe_nonce, tx_hash = create_gnosis_safe(
-                ledger_api=ledger_api,
-                crypto=self.crypto,
-                salt_nonce=self.safe_nonce,
-            )
-            self.safe_chains.append(chain)
-            self.safes[chain] = safe
-            self.store()
-
         # Prefer explicitly provided backup_owner; fall back to canonical
         effective_backup_owner = (
             backup_owner if backup_owner is not None else self.canonical_backup_owner
         )
+        if chain not in self.safe_chains and chain not in self.safes:
+            tx_hash, has_backup_owner = self._create_verified_safe(
+                chain, ledger_api, effective_backup_owner
+            )
+            if has_backup_owner:
+                return tx_hash
+
         if effective_backup_owner is not None:
             add_owner(
                 ledger_api=ledger_api,
@@ -1302,7 +1298,94 @@ class EthereumMasterWallet(
 
         return tx_hash
 
-    def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals
+    def _create_verified_safe(
+        self, chain: Chain, ledger_api: LedgerApi, backup_owner: t.Optional[str]
+    ) -> t.Tuple[t.Optional[str], bool]:
+        """Save the Safe at the expected address once its owners are checked, creating it if needed."""
+        salt = self.safe_nonce
+        if salt is None:
+            salt = pearl_wallet_salt(self.address)
+        expected = expected_pearl_wallet(chain, self.address, salt)
+
+        tx_hash = None
+        allowed = [[self.address]]
+        if ledger_api.api.eth.get_code(expected):
+            logger.info(f"Safe {expected} already exists on {chain.value}.")
+            if backup_owner is not None:
+                allowed.append([self.address, backup_owner])
+        else:
+            safe, tx_hash = create_gnosis_safe(
+                ledger_api=ledger_api, crypto=self.crypto, salt_nonce=salt
+            )
+            if not same_address(safe, expected):
+                raise ReplyRefusedError(
+                    f"The new Safe on {chain.value} is reported at {safe}, not at {expected}."
+                )
+        owners = get_owners(ledger_api=ledger_api, safe=expected)
+        check_owners(chain, expected, owners, allowed)
+
+        self.safe_nonce = salt
+        self.safe_chains.append(chain)
+        self.safes[chain] = expected
+        self.store()
+        return tx_hash, backup_owner is not None and len(owners) == 2
+
+    def _owners_on(
+        self, chain: Chain, ledger_api: t.Optional[LedgerApi] = None
+    ) -> t.List[str]:
+        """Owners of the Safe on `chain`; unexpected ones are logged."""
+        return read_pearl_wallet_owners(
+            ledger_api or self.ledger_api(chain=chain),
+            chain,
+            self.safes[chain],
+            [self.address],
+            self.canonical_backup_owner,
+        )
+
+    @staticmethod
+    def _safe_creation_failed(chain: Chain, error: Exception) -> CreateSafeResult:
+        """The result for a Safe that isn't ready to be funded."""
+        logger.error(
+            f"Safe on {chain.value} is not ready to be funded: {error}", exc_info=error
+        )
+        return {
+            "status": CreateSafeStatus.SAFE_CREATION_FAILED,
+            "safe": None,
+            "create_tx": None,
+            "transfer_txs": {},
+            "transfer_errors": {},
+            "message": MSG_SAFE_CREATION_FAILED,
+        }
+
+    def _lacks_backup_owner(self, chain: Chain, ledger_api: LedgerApi) -> bool:
+        """Whether the Master EOA is the only owner of the Safe on `chain`."""
+        owners = self._owners_on(chain, ledger_api)
+        if not owners:
+            raise RuntimeError(f"Read no owners for Safe {self.safes[chain]}.")
+        return len(owners) == 1 and same_address(owners[0], self.address)
+
+    def _missing_backup_owner(
+        self, chain: Chain, ledger_api: LedgerApi, backup_owner: t.Optional[str]
+    ) -> t.Optional[str]:
+        """The backup owner that the saved Safe on `chain` still has to get, if any."""
+        known = backup_owner or self.canonical_backup_owner
+        if not known and len(self.safes) == 1:  # no other Safe can show one
+            return None
+        if not self._lacks_backup_owner(chain, ledger_api):
+            return None
+        if known:
+            return known
+        shared = _shared_backup_owner(
+            Web3.to_checksum_address(self.address), self._safe_owners(without=chain)
+        )
+        if shared is None:
+            logger.warning(
+                f"Safe {self.safes[chain]} on {chain.value} stays without a backup "
+                "owner: none is linked, and the other Safes don't share one."
+            )
+        return shared
+
+    def create_safe_and_transfer_excess(  # pylint: disable=too-many-locals,too-many-statements
         self,
         chain: Chain,
         backup_owner: t.Optional[str] = None,
@@ -1317,21 +1400,24 @@ class EthereumMasterWallet(
         ledger_api = self.ledger_api(chain=chain)
         create_tx = None
 
-        if self.safes is None or chain not in self.safes:
+        is_incomplete = self.safes is None or chain not in self.safes
+        if not is_incomplete:
+            # An earlier run may have stopped before it added the backup owner.
+            try:
+                missing = self._missing_backup_owner(chain, ledger_api, backup_owner)
+            except BackupOwnerError:
+                raise
+            except Exception as e:  # pylint: disable=broad-except
+                return self._safe_creation_failed(chain, e)
+            if missing is not None:
+                is_incomplete, backup_owner = True, missing
+        if is_incomplete:
             # Outside the try below: a refused backup owner is not a failed creation.
             backup_owner = self.resolve_new_safe_backup_owner(backup_owner)
             try:
                 create_tx = self.create_safe(chain=chain, backup_owner=backup_owner)
             except Exception as e:  # pylint: disable=broad-except
-                logger.error(f"Safe creation failed: {e}\n{traceback.format_exc()}")
-                return {
-                    "status": CreateSafeStatus.SAFE_CREATION_FAILED,
-                    "safe": None,
-                    "create_tx": None,
-                    "transfer_txs": {},
-                    "transfer_errors": {},
-                    "message": MSG_SAFE_CREATION_FAILED,
-                }
+                return self._safe_creation_failed(chain, e)
         safe_address = self.safes[chain]
 
         # A default nonzero balance might be required on the Safe after creation.
@@ -1378,13 +1464,12 @@ class EthereumMasterWallet(
             else:  # If there are no transfer_txs, the Safe is sufficiently funded.
                 status = CreateSafeStatus.SAFE_CREATED_TRANSFER_COMPLETED
                 message = MSG_SAFE_CREATED_TRANSFER_COMPLETED
+        elif transfer_errors:
+            status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED
+            message = MSG_SAFE_EXISTS_TRANSFER_FAILED
         elif transfer_txs:
-            if transfer_errors:
-                status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_FAILED
-                message = MSG_SAFE_EXISTS_TRANSFER_FAILED
-            else:
-                status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_COMPLETED
-                message = MSG_SAFE_EXISTS_TRANSFER_COMPLETED
+            status = CreateSafeStatus.SAFE_EXISTS_TRANSFER_COMPLETED
+            message = MSG_SAFE_EXISTS_TRANSFER_COMPLETED
         else:
             status = CreateSafeStatus.SAFE_EXISTS_ALREADY_FUNDED
             message = MSG_SAFE_EXISTS_AND_FUNDED
@@ -1498,7 +1583,7 @@ class EthereumMasterWallet(
         if chain not in self.safes:
             raise ValueError(f"Wallet does not have a Safe on chain {chain}.")
         safe = t.cast(str, self.safes[chain])
-        owners = get_owners(ledger_api=ledger_api, safe=safe)
+        owners = self._owners_on(chain, ledger_api)
 
         if len(owners) > 2:
             raise RuntimeError(
@@ -1567,9 +1652,8 @@ class EthereumMasterWallet(
 
         results = []
         all_succeeded = True
-        for chain, safe in self.safes.items():
-            ledger_api = self.ledger_api(chain=chain)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+        for chain in self.safes:
+            owners = self._owners_on(chain)
             current_owners = [o for o in owners if o != self.address]
 
             if self.canonical_backup_owner in current_owners:
@@ -1619,16 +1703,15 @@ class EthereumMasterWallet(
             raise BackupOwnerInvalidError("The Master EOA cannot be a backup owner.")
         return checksummed
 
-    def _safe_owners(self) -> t.List[t.List[str]]:
-        """Checksummed owners of each existing Safe; raise if any cannot be read."""
+    def _safe_owners(self, without: t.Optional[Chain] = None) -> t.List[t.List[str]]:
+        """Checksummed owners of each Safe but the one on `without`; raise if any cannot be read."""
         safe_owners = []
         for chain, safe in (self.safes or {}).items():
+            if chain == without:
+                continue
             try:
                 owners = [
-                    Web3.to_checksum_address(owner)
-                    for owner in get_owners(
-                        ledger_api=self.ledger_api(chain=chain), safe=safe
-                    )
+                    Web3.to_checksum_address(owner) for owner in self._owners_on(chain)
                 ]
             except Exception as e:  # pylint: disable=broad-except
                 raise BackupOwnerCheckFailedError(
@@ -1696,8 +1779,7 @@ class EthereumMasterWallet(
                 continue
 
             safe = self.safes[chain]
-            ledger_api = self.ledger_api(chain=chain)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+            owners = self._owners_on(chain)
             backup_owners = [o for o in owners if o != self.address]
             current_backup = backup_owners[0] if backup_owners else None
 
@@ -1730,15 +1812,13 @@ class EthereumMasterWallet(
     @property
     def extended_json(self) -> t.Dict:
         """Get JSON representation with extended information (e.g., safe owners)."""
-        rpc = None
         wallet_json = self.json
 
         balances: t.Dict[str, t.Dict[str, t.Dict[str, BigInt]]] = {}
         owner_sets = set()
         for chain, safe in self.safes.items():
             chain_str = chain.value
-            ledger_api = self.ledger_api(chain=chain, rpc=rpc)
-            owners = get_owners(ledger_api=ledger_api, safe=safe)
+            owners = self._owners_on(chain)
 
             if self.address in owners:
                 owners.remove(self.address)
@@ -1792,7 +1872,13 @@ class EthereumMasterWallet(
     def _infer_canonical_backup_owner(cls, data: t.Dict) -> t.Optional[str]:
         """Infer a shared backup owner when every Safe matches the same topology."""
         safe_owners = [
-            get_owners(ledger_api=get_default_ledger_api(chain=Chain(chain)), safe=safe)
+            read_pearl_wallet_owners(
+                get_default_ledger_api(chain=Chain(chain)),
+                Chain(chain),
+                safe,
+                [data["address"]],
+                None,
+            )
             for chain, safe in data["safes"].items()
         ]
         return _shared_backup_owner(data["address"], safe_owners)

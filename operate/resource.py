@@ -70,6 +70,11 @@ class LocalResource:
             obj[pname] = serialize(self.__dict__[pname])
         return obj
 
+    @property
+    def _stored_json(self) -> t.Dict:
+        """What `store` writes."""
+        return self.json
+
     @classmethod
     def from_json(cls, obj: t.Dict) -> "LocalResource":
         """Load LocalResource from json."""
@@ -136,7 +141,7 @@ class LocalResource:
 
         tmp_path.write_text(
             json.dumps(
-                self.json,
+                self._stored_json,
                 indent=2,
             ),
             encoding="utf-8",
@@ -166,5 +171,6 @@ class LocalResource:
     def store_confirmed(self) -> None:
         """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
         self.store()
-        if type(self).load(t.cast(Path, self.path)).json != self.json:
+        stored = type(self).load(t.cast(Path, self.path))
+        if stored._stored_json != self._stored_json:  # pylint: disable=protected-access
             raise OSError(f"{self.path} was not written.")

@@ -137,6 +137,9 @@ class FundingRun(LocalResource):  # pylint: disable=too-many-instance-attributes
     swap_requests: t.List[ProviderRequest] = field(default_factory=list)
     # to.amount of the swept native leg before the sweep; a retry quotes it again.
     unswept_to_amount: t.Optional[BigInt] = None
+    unswept_max_from_amount: t.Optional[BigInt] = None
+    # Set on a native run that was swept without the limit above: most for the leg and its gas.
+    unswept_max_with_gas: t.Optional[BigInt] = None
     required_amount: t.Optional[BigInt] = None
     # Part of required_amount that is buffer; see FUNDING_RUN_BUFFER_BPS.
     buffer_amount: t.Optional[BigInt] = None

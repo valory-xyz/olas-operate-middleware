@@ -18,8 +18,11 @@
 # ------------------------------------------------------------------------------
 """Unit tests for operate/services/manage.py."""
 
+import json
 import logging
 import typing as t
+from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
@@ -28,7 +31,11 @@ from autonomy.chain.config import ChainType
 from autonomy.chain.exceptions import ChainInteractionError
 from hexbytes import HexBytes
 from web3 import Web3
-from web3.exceptions import Web3RPCError
+from web3.exceptions import (
+    BadFunctionCallOutput,
+    ContractLogicError,
+    Web3RPCError,
+)
 
 from operate.constants import (
     NO_STAKING_PROGRAM_ID,
@@ -39,19 +46,26 @@ from operate.exceptions import (
     AgentCouldNotEnableRecoveryModuleError,
     InsufficientFundsException,
     RecoveryModuleNotEnabledError,
+    ReplyRefusedError,
     RetiredStakingProgramError,
 )
 from operate.ledger import CHAINS
+from operate.ledger.profiles import CONTRACTS, DEFAULT_PRIORITY_MECH, OLAS, STAKING
+from operate.ledger.staking_terms import DIRECT_MECH, get_staking_terms
 from operate.operate_types import (
     Chain,
     DeploymentStatus,
     LedgerConfig,
+    MechMarketplaceConfig,
     OnChainState,
     OnChainUserParams,
+    ServiceEnvProvisionType,
     StakeFlowOutcome,
     StakingEvictionState,
     StakingReconcileOutcome,
 )
+from operate.serialization import BigInt
+from operate.services.agent_wallet import NewAgentWallet
 from operate.services.manage import (
     ServiceManager,
     _SwapPlan,
@@ -65,7 +79,10 @@ from operate.services.service import (
     NON_EXISTENT_TOKEN,
     SERVICE_CONFIG_PREFIX,
     SERVICE_CONFIG_VERSION,
+    Service,
 )
+
+from tests.service_files import make_service
 
 _CHAIN = "gnosis"
 _RPC = "http://localhost:8545"
@@ -598,8 +615,6 @@ class TestGetMechConfigs:
 
     def test_returns_default_when_no_staking_contract(self, tmp_path: Path) -> None:
         """Returns default MechMarketplaceConfig when staking contract is None."""
-        from operate.operate_types import MechMarketplaceConfig
-
         manager = _make_manager(tmp_path)
 
         mock_sftxb = MagicMock()
@@ -620,146 +635,219 @@ class TestGetMechConfigs:
         assert result.priority_mech_address == ZERO_ADDRESS
         assert result.priority_mech_service_id == 0
 
-    def test_mech_activity_contract_success(self, tmp_path: Path) -> None:
-        """Returns use_mech_marketplace=False when MechActivityContract succeeds."""
-        from operate.operate_types import MechMarketplaceConfig
-
+    def test_mech_comes_from_table(self, tmp_path: Path) -> None:
+        """A program of the table gets its mech without any RPC call."""
         manager = _make_manager(tmp_path)
+        ledger_api = MagicMock()
 
-        mock_sftxb = MagicMock()
-        mock_sftxb.get_staking_params.return_value = {
-            "activity_checker": "0xActivityChecker"
+        with patch.object(manager, "get_eth_safe_tx_builder") as builder:
+            configs = {
+                program: manager.get_mech_configs(
+                    chain=_CHAIN, ledger_api=ledger_api, staking_program_id=program
+                )
+                for program in ("omenstrat_viii", "pearl_beta_2")
+            }
+
+        builder.assert_not_called()
+        assert ledger_api.mock_calls == []
+        marketplace = "0x735FAAb1c4Ec41128c367AFb5c3baC73509f70bB"
+        mech, service_id = DEFAULT_PRIORITY_MECH[marketplace]
+        assert configs == {
+            "omenstrat_viii": MechMarketplaceConfig(
+                use_mech_marketplace=True,
+                mech_marketplace_address=marketplace,
+                priority_mech_address=mech,
+                priority_mech_service_id=service_id,
+            ),
+            "pearl_beta_2": MechMarketplaceConfig(
+                use_mech_marketplace=False,
+                mech_marketplace_address=ZERO_ADDRESS,
+                priority_mech_address=DIRECT_MECH.mech,
+                priority_mech_service_id=0,
+            ),
         }
 
-        mech_address = "0xMechAddress"
-        mock_mech_instance = MagicMock()
-        mock_mech_instance.functions.agentMech.return_value.call.return_value = (
-            mech_address
-        )
-
-        mock_mech_contract = MagicMock()
-        mock_mech_contract.get_instance.return_value = mock_mech_instance
-
-        with (
-            patch.object(manager, "get_eth_safe_tx_builder", return_value=mock_sftxb),
-            patch(
-                "operate.services.manage.get_staking_contract",
-                return_value="0xStakingContract",
-            ),
-            patch(
-                "operate.services.manage.MechActivityContract.from_dir",
-                return_value=mock_mech_contract,
-            ),
-        ):
-            result = manager.get_mech_configs(
-                chain=_CHAIN,
-                ledger_api=self._make_ledger_api(),
-                staking_program_id="staking_v1",
-            )
-
-        assert isinstance(result, MechMarketplaceConfig)
-        assert result.use_mech_marketplace is False
-        assert result.priority_mech_address == mech_address
-
-    def test_fallback_to_requester_activity_checker(self, tmp_path: Path) -> None:
-        """Falls back to RequesterActivityChecker when MechActivityContract fails."""
-        from operate.operate_types import MechMarketplaceConfig
-
+    def _custom_contract_mech(
+        self, tmp_path: Path, agent_mech: t.Any, marketplace: t.Any
+    ) -> MechMarketplaceConfig:
+        """Mech of a contract outside the table; an exception means no such call."""
         manager = _make_manager(tmp_path)
-
-        mock_sftxb = MagicMock()
-        mock_sftxb.get_staking_params.return_value = {
-            "activity_checker": "0xActivityChecker"
-        }
-
-        mech_marketplace_addr = "0xMechMarket"
-        mock_requester_instance = MagicMock()
-        mock_requester_instance.functions.mechMarketplace.return_value.call.return_value = (
-            mech_marketplace_addr
-        )
-
-        mock_requester_contract = MagicMock()
-        mock_requester_contract.get_instance.return_value = mock_requester_instance
-
-        priority_mech = "0xPriorityMech"
-        priority_service_id = 123
-
+        activity, requester = MagicMock(), MagicMock()
+        activity.get_instance.return_value.functions.agentMech.return_value.call.side_effect = [
+            agent_mech
+        ]
+        requester.get_instance.return_value.functions.mechMarketplace.return_value.call.side_effect = [
+            marketplace
+        ]
+        sftxb = MagicMock()
+        sftxb.get_staking_params.return_value = {"activity_checker": "0xchecker"}
         with (
-            patch.object(manager, "get_eth_safe_tx_builder", return_value=mock_sftxb),
-            patch(
-                "operate.services.manage.get_staking_contract",
-                return_value="0xStakingContract",
-            ),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
             patch(
                 "operate.services.manage.MechActivityContract.from_dir",
-                side_effect=Exception("mech contract failed"),
+                return_value=activity,
             ),
             patch(
                 "operate.services.manage.RequesterActivityCheckerContract.from_dir",
-                return_value=mock_requester_contract,
-            ),
-            patch(
-                "operate.services.manage.DEFAULT_PRIORITY_MECH",
-                {mech_marketplace_addr: (priority_mech, priority_service_id)},
+                return_value=requester,
             ),
         ):
             result = manager.get_mech_configs(
                 chain=_CHAIN,
                 ledger_api=self._make_ledger_api(),
-                staking_program_id="staking_v1",
+                staking_program_id="0x5a4e000000000000000000000000000000000004",
             )
+        for call in sftxb.get_staking_params.call_args_list:
+            assert call.kwargs["staking_contract"].endswith("4")
+        asked = [
+            *activity.get_instance.call_args_list,
+            *requester.get_instance.call_args_list,
+        ]
+        assert {call.kwargs["contract_address"] for call in asked} == {"0xchecker"}
+        return result
 
-        assert isinstance(result, MechMarketplaceConfig)
-        assert result.use_mech_marketplace is True
-        assert result.priority_mech_address == priority_mech
-        assert result.mech_marketplace_address == mech_marketplace_addr
-        assert result.priority_mech_service_id == priority_service_id
+    def test_custom_contract_known_mech_is_used(self, tmp_path: Path) -> None:
+        """A contract outside the table gets the mech or marketplace it names, if known."""
+        marketplace, (mech, service_id) = next(iter(DEFAULT_PRIORITY_MECH.items()))
+        no_call = ContractLogicError("execution reverted")
 
-    def test_both_contracts_fail_uses_defaults(self, tmp_path: Path) -> None:
-        """When both contracts fail, returns default mech address."""
-        from operate.operate_types import MechMarketplaceConfig
+        direct = self._custom_contract_mech(tmp_path, mech, no_call)
+        assert not direct.use_mech_marketplace
+        assert direct.priority_mech_address == mech
 
-        manager = _make_manager(tmp_path)
+        through_marketplace = self._custom_contract_mech(tmp_path, no_call, marketplace)
+        assert through_marketplace.use_mech_marketplace
+        assert through_marketplace.mech_marketplace_address == marketplace
+        assert through_marketplace.priority_mech_address == mech
+        assert through_marketplace.priority_mech_service_id == service_id
 
-        mock_sftxb = MagicMock()
-        mock_sftxb.get_staking_params.return_value = {
-            "activity_checker": "0xActivityChecker"
-        }
-
-        with (
-            patch.object(manager, "get_eth_safe_tx_builder", return_value=mock_sftxb),
-            patch(
-                "operate.services.manage.get_staking_contract",
-                return_value="0xStakingContract",
+    @pytest.mark.parametrize(
+        ("agent_mech", "marketplace", "reason"),
+        [
+            (
+                "0x5a4e000000000000000000000000000000000005",
+                BadFunctionCallOutput(),
+                "unknown mech 0x5a4e000000000000000000000000000000000005",
             ),
-            patch(
-                "operate.services.manage.MechActivityContract.from_dir",
-                side_effect=Exception("mech failed"),
+            (
+                ContractLogicError("execution reverted"),
+                "0x5a4e000000000000000000000000000000000006",
+                "KeyError for marketplace='0x5a4e000000000000000000000000000000000006'",
             ),
-            patch(
-                "operate.services.manage.RequesterActivityCheckerContract.from_dir",
-                side_effect=Exception("requester failed"),
+            (
+                BadFunctionCallOutput(),
+                ContractLogicError("execution reverted"),
+                "ContractLogicError for marketplace=None",
             ),
-        ):
-            result = manager.get_mech_configs(
-                chain=_CHAIN,
-                ledger_api=self._make_ledger_api(),
-                staking_program_id="staking_v1",
-            )
-
-        assert isinstance(result, MechMarketplaceConfig)
-        assert result.use_mech_marketplace is False
-        # Uses the hardcoded default address
-        assert (
-            result.priority_mech_address == "0x77af31De935740567Cf4fF1986D04B2c964A786a"
+        ],
+        ids=["unknown-mech", "unknown-marketplace", "none-named"],
+    )
+    def test_custom_contract_unknown_mech_uses_default(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        agent_mech: t.Any,
+        marketplace: t.Any,
+        reason: str,
+    ) -> None:
+        """A mech or marketplace Pearl doesn't know is replaced by the default mech."""
+        result = self._custom_contract_mech(tmp_path, agent_mech, marketplace)
+        (warning,) = [
+            record.getMessage()
+            for record in caplog.records
+            if "No known mech" in record.getMessage()
+        ]
+        assert warning == (
+            "No known mech for the activity checker 0xchecker on gnosis, "
+            f"using the default one: {reason}"
         )
+
+        assert not result.use_mech_marketplace
+        assert result.mech_marketplace_address == ZERO_ADDRESS
+        assert result.priority_mech_address == DIRECT_MECH.mech
+
+    @pytest.mark.parametrize(
+        ("agent_mech", "marketplace"),
+        [
+            (ConnectionError("rpc down"), next(iter(DEFAULT_PRIORITY_MECH))),
+            (ContractLogicError("execution reverted"), ConnectionError("rpc down")),
+            (
+                ContractLogicError("rate limit exceeded"),
+                next(iter(DEFAULT_PRIORITY_MECH)),
+            ),
+            (BadFunctionCallOutput(), ContractLogicError("rate limit exceeded")),
+        ],
+        ids=["mech", "marketplace", "mech-with-data", "marketplace-with-data"],
+    )
+    def test_custom_contract_mech_needs_an_answer(
+        self, tmp_path: Path, agent_mech: t.Any, marketplace: t.Any
+    ) -> None:
+        """A failed read stops the deployment instead of choosing the default mech."""
+        with pytest.raises(
+            (ConnectionError, ContractLogicError), match="rpc down|rate limit"
+        ):
+            self._custom_contract_mech(tmp_path, agent_mech, marketplace)
 
 
 _SERVICE_SAFE = "0x5afe000000000000000000000000000000000001"
 _OLAS_TOKEN = "0x01a5000000000000000000000000000000000001"  # nosec
 _MASTER_SAFE = "0xd5afe00000000000000000000000000000000002"
 _AGENT = "0xaaaa"
+_NEW_SAFE = "0x5afe000000000000000000000000000000000002"
+_INITIAL_FUNDING = {_AGENT: {ZERO_ADDRESS: 5}}
+_STAKING_CONTRACT = STAKING[Chain.GNOSIS]["omenstrat_viii"]
+_CURRENT_STAKING_CONTRACT = STAKING[Chain.GNOSIS]["pearl_beta_2"]
+_STAKE = 50 * 10**18
+_STAKING_PARAMS: t.Dict[str, t.Any] = {
+    "staking_contract": _STAKING_CONTRACT,
+    "agent_ids": [25],
+    "service_registry": CONTRACTS[Chain.GNOSIS]["service_registry"],
+    "service_registry_token_utility": CONTRACTS[Chain.GNOSIS][
+        "service_registry_token_utility"
+    ],
+    "staking_token": OLAS[Chain.GNOSIS],
+    "min_staking_deposit": _STAKE,
+    "activity_checker": ZERO_ADDRESS,
+    "additional_staking_tokens": {},
+}
 _RECOVERY_MODULE = "0x7ec0000000000000000000000000000000000003"
+
+
+@contextmanager
+def _patch_wallet_and_staking(
+    staking_contract: t.Optional[str], wallet: str, owners: t.Sequence[str]
+) -> t.Iterator[None]:
+    """Set the target staking contract, the next new Agent Wallet and the owners of `wallet`."""
+
+    def _new_wallet(
+        chain: Chain, agent: str, service_id: int, **_: t.Any
+    ) -> NewAgentWallet:
+        assert (chain, agent) == (Chain.GNOSIS, _AGENT)
+        return NewAgentWallet(salt=service_id, address=_NEW_SAFE)
+
+    def _staking_contract(
+        chain: t.Union[Chain, str], staking_program_id: str
+    ) -> t.Optional[str]:
+        return {
+            (Chain.GNOSIS, "current_program"): _CURRENT_STAKING_CONTRACT,
+            (Chain.GNOSIS, "target_program"): staking_contract,
+        }[Chain(chain), staking_program_id]
+
+    with (
+        patch(
+            "operate.services.manage.get_staking_contract",
+            side_effect=_staking_contract,
+        ),
+        patch("operate.services.manage.get_asset_balance", return_value=10**30),
+        patch("operate.services.manage.new_agent_wallet", side_effect=_new_wallet),
+        patch(
+            "operate.services.agent_wallet.get_owners",
+            side_effect=lambda ledger_api, safe: (
+                list(owners) if safe == wallet else ["0xother"]
+            ),
+        ),
+    ):
+        yield
 
 
 def _patch_recovery_module_address() -> t.Any:
@@ -770,6 +858,7 @@ def _patch_recovery_module_address() -> t.Any:
     )
 
 
+_AS_REPORTED = "as reported"
 _NFT_HASH = "bafybeig64atqaladigoc3ds4arltdu63wkdrk3gesjfvnfdmz35amv7faq"
 # One case per failure _try_enable_recovery_module keeps (manage._ENABLE_ERRORS).
 _each_kept_enable_error = pytest.mark.parametrize(
@@ -783,13 +872,22 @@ _each_kept_enable_error = pytest.mark.parametrize(
 
 
 def _make_manager_with_service(
-    tmp_path: Path, token: int = 7, **service_kwargs: t.Any
+    tmp_path: Path,
+    token: int = 7,
+    multisig: t.Optional[str] = _SERVICE_SAFE,
+    **service_kwargs: t.Any,
 ) -> t.Tuple[ServiceManager, MagicMock, MagicMock]:
     """A manager with one Gnosis service minted as ``token``, and the Master Safe."""
     manager = _make_manager(tmp_path)
     service = _make_mock_service(**service_kwargs)
     chain_config = MagicMock()
     chain_config.chain_data.token = token
+    chain_config.chain_data.multisig = multisig
+    chain_config.chain_data.initial_funding_due = None
+    service.get_initial_funding_amounts.return_value = {_CHAIN: _INITIAL_FUNDING}
+    service.set_wallet_to_fund.side_effect = partial(
+        Service.set_wallet_to_fund, service
+    )
     chain_config.ledger_config = _make_ledger_config()
     service.chain_configs = {_CHAIN: chain_config}
     manager.wallet_manager.load.return_value.safes = {  # type: ignore
@@ -832,13 +930,16 @@ class TestEnableRecoveryModule:
         module_enabled: bool = False,
         token: int = 7,
         multisig: str = _SERVICE_SAFE,
+        saved_multisig: t.Optional[str] = None,
         agent_settle_error: t.Optional[Exception] = None,
         master_settle_error: t.Optional[Exception] = None,
         exec_messages_error: t.Optional[Exception] = None,
         key_load_error: t.Optional[Exception] = None,
     ) -> t.Dict[str, t.Any]:
         """Run _enable_recovery_module against mocked chain state."""
-        manager, service, _ = _make_manager_with_service(tmp_path, token=token)
+        manager, service, _ = _make_manager_with_service(
+            tmp_path, token=token, multisig=saved_multisig or multisig
+        )
         service.agent_addresses = [_AGENT]
         manager.keys_manager.get_crypto_instance.side_effect = key_load_error
 
@@ -907,6 +1008,14 @@ class TestEnableRecoveryModule:
         )
 
         assert result["error"] is None
+        result["new_agent_tx"].assert_not_called()
+        result["sftxb"].new_tx.assert_not_called()
+
+    def test_another_wallet_than_the_saved_one_is_refused(self, tmp_path: Path) -> None:
+        """The module is not enabled on an Agent Wallet other than the saved one."""
+        result = self._run(tmp_path, owners=[_AGENT], saved_multisig=_NEW_SAFE)
+
+        assert isinstance(result["error"], ReplyRefusedError)
         result["new_agent_tx"].assert_not_called()
         result["sftxb"].new_tx.assert_not_called()
 
@@ -1043,53 +1152,15 @@ class TestEnableRecoveryModule:
 class TestDeployRecoveryModuleGate:
     """Tests for the reuse gate of _deploy_service_onchain_from_safe()."""
 
-    def _run_deploy_until_staking_read(
-        self, tmp_path: Path, service_state: OnChainState, error: Exception
-    ) -> t.Tuple[t.Optional[BaseException], MagicMock]:
-        """Run the deploy with a failing enable; stop it at the staking-program read."""
-
-        class _ReachedStakingRead(Exception):
-            """Raised by the first call after the early reuse gate."""
-
-        manager, service, _ = _make_manager_with_service(tmp_path)
-        sftxb = MagicMock()
-        sftxb.info.return_value = {
-            "service_state": service_state.value,
-            "instances": [_AGENT],
-            "multisig": _SERVICE_SAFE,
-            "canonical_agents": [25],
-        }
-        sftxb.get_staking_params.side_effect = _ReachedStakingRead
-
-        raised: t.Optional[BaseException] = None
-        with (
-            patch.object(manager, "load", return_value=service),
-            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
-            patch.object(manager, "_enable_recovery_module", side_effect=error),
-            patch.object(manager, "_get_current_staking_program", return_value=None),
-            patch.dict("os.environ", {}),
-        ):
-            try:
-                manager._deploy_service_onchain_from_safe(
-                    service_config_id="sc-test-id", chain=_CHAIN
-                )
-            except Exception as e:  # pylint: disable=broad-except
-                raised = e
-        assert raised is not None
-        if isinstance(raised, _ReachedStakingRead):
-            raised = None
-        return raised, sftxb
-
     @_each_kept_enable_error
     def test_deploy_continues_when_module_cannot_be_enabled(
         self, tmp_path: Path, error: Exception
     ) -> None:
         """A running service still restarts when the enable fails: it reuses no Safe."""
-        raised, _ = self._run_deploy_until_staking_read(
-            tmp_path, OnChainState.DEPLOYED, error
-        )
+        run = self._run_deployed_update(tmp_path, None, error, is_update=False)
 
-        assert raised is None
+        run["enable"].assert_called_once()
+        assert run["raised"] is None
 
     @pytest.mark.parametrize(
         "service_state",
@@ -1105,15 +1176,12 @@ class TestDeployRecoveryModuleGate:
         self, tmp_path: Path, service_state: OnChainState, error: Exception
     ) -> None:
         """A deploy that will reuse the Safe stops before activate or register is sent."""
-        raised, sftxb = self._run_deploy_until_staking_read(
-            tmp_path, service_state, error
+        run = self._run_deployed_update(
+            tmp_path, None, error, is_update=False, service_state=service_state
         )
 
-        assert raised is error
-        sftxb.new_tx.assert_not_called()
-        sftxb.get_activate_data.assert_not_called()
-        sftxb.get_register_instances_data.assert_not_called()
-        sftxb.get_deploy_data_from_safe.assert_not_called()
+        assert run["raised"] is error
+        run["sftxb"].new_tx.assert_not_called()
 
     def _run_deployed_update(  # pylint: disable=too-many-locals
         self,
@@ -1134,6 +1202,14 @@ class TestDeployRecoveryModuleGate:
         staking_params: t.Optional[t.Callable[..., t.Dict]] = None,
         user_agent_id: int = 25,
         period_over: bool = False,
+        saved_multisig: t.Optional[str] = _AS_REPORTED,
+        multisig_after: t.Optional[str] = None,
+        owners: t.Sequence[str] = (_AGENT,),
+        staking_contract: t.Optional[str] = None,
+        allow_custom_staking: bool = False,
+        funding_due: t.Optional[t.Dict[str, t.Dict[str, int]]] = None,
+        funding_error: t.Optional[Exception] = None,
+        service_manager_error: t.Optional[Exception] = None,
     ) -> t.Dict[str, t.Any]:
         """Run an update of a service (DEPLOYED by default), ``enable_effect`` driving each enable.
 
@@ -1152,25 +1228,46 @@ class TestDeployRecoveryModuleGate:
             """Raised where the deploy data would be built."""
 
         manager, service, chain_config = _make_manager_with_service(
-            tmp_path, token=token, home_chain=home_chain
+            tmp_path,
+            token=token,
+            multisig=multisig if saved_multisig == _AS_REPORTED else saved_multisig,
+            home_chain=home_chain,
         )
+        chain_data = chain_config.chain_data
+        chain_data.initial_funding_due = funding_due
+        stored: t.List[t.Tuple[t.Any, t.Any]] = []
+        service.store.side_effect = lambda: stored.append(
+            (chain_data.multisig, chain_data.initial_funding_due)
+        )
+        funding = t.cast(MagicMock, manager.funding_manager)
+        funding.fund_service_initial.side_effect = funding_error
+        manager.allow_custom_staking = allow_custom_staking
         service.path = tmp_path
         service.description = "new description"
         service.service_public_id.return_value = "valory/trader:0.1.0"
-        chain_config.chain_data.user_params.use_staking = False
+        chain_config.chain_data.user_params.use_staking = staking_contract is not None
         chain_config.chain_data.user_params.nft = _NFT_HASH
         chain_config.chain_data.user_params.staking_program_id = "target_program"
         # The on-chain agent: only the description decides whether this is an update.
         chain_config.chain_data.user_params.agent_id = user_agent_id
         sftxb = MagicMock()
+        sftxb.check_service_manager.side_effect = service_manager_error
         staking_manager = MagicMock()
         staking_manager.has_served_minimum_staking_duration.return_value = period_over
-        sftxb.info.return_value = {
-            "service_state": service_state.value,
-            "instances": [_AGENT],
-            "multisig": multisig,
-            "canonical_agents": [25],
-        }
+        if multisig_after is None:
+            multisig_after = _NEW_SAFE if multisig == ZERO_ADDRESS else multisig
+
+        def _info(**_: t.Any) -> t.Dict[str, t.Any]:
+            deployed = sftxb.get_deploy_data_from_safe.called
+            return {
+                "service_state": service_state.value,
+                "instances": [_AGENT],
+                "multisig": multisig_after if deployed else multisig,
+                "canonical_agents": [25],
+            }
+
+        sftxb.info.side_effect = _info
+        sftxb.get_agent_bond.return_value = _STAKE
         if deploy_goes_through:
             sftxb.get_deploy_data_from_safe.return_value = []
         else:
@@ -1253,7 +1350,7 @@ class TestDeployRecoveryModuleGate:
                 "operate.services.manage.registry_contracts.service_registry.process_receipt",
                 return_value={"events": [{"args": {"serviceId": minted_token}}]},
             ),
-            patch("operate.services.manage.get_staking_contract", return_value=None),
+            _patch_wallet_and_staking(staking_contract, multisig_after, owners),
             patch.dict("os.environ", {}),
         ):
             try:
@@ -1273,6 +1370,8 @@ class TestDeployRecoveryModuleGate:
             "unstake": unstake,
             "manager": manager,
             "service": service,
+            "chain_data": chain_config.chain_data,
+            "stored": stored,
             "build_prefix": build_prefix,
             "reached_teardown": isinstance(raised, _ReachedTeardown),
             "reached_deploy": isinstance(raised, _ReachedDeploy),
@@ -1299,7 +1398,7 @@ class TestDeployRecoveryModuleGate:
         )
 
         kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
-        assert kwargs["reuse_multisig"] is (not funded)
+        assert (kwargs["new_wallet_salt"] is not None) is funded
         assert run["manager"].funding_manager.fund_service_initial.called is funded
 
     @staticmethod
@@ -1442,7 +1541,7 @@ class TestDeployRecoveryModuleGate:
         if module_turns_on:
             assert run["reached_deploy"]
             kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
-            assert kwargs["reuse_multisig"] is True
+            assert kwargs["new_wallet_salt"] is None
         else:
             assert isinstance(run["raised"], RecoveryModuleNotEnabledError)
             run["sftxb"].get_deploy_data_from_safe.assert_not_called()
@@ -1548,8 +1647,8 @@ class TestDeployRecoveryModuleGate:
         # Deploy start (agent-owned, fails), then _resolve_safe_reuse after the swap.
         assert enable_calls == [False, True]
         assert (
-            run["sftxb"].get_deploy_data_from_safe.call_args.kwargs["reuse_multisig"]
-            is True
+            run["sftxb"].get_deploy_data_from_safe.call_args.kwargs["new_wallet_salt"]
+            is None
         )
 
     def test_deployed_update_reports_a_failed_agent_funding_after_the_teardown(
@@ -1595,9 +1694,440 @@ class TestDeployRecoveryModuleGate:
         )
 
         kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
-        assert kwargs["reuse_multisig"] is True
+        assert kwargs["new_wallet_salt"] is None
         run["terminate"].assert_not_called()
         run["manager"].funding_manager.fund_service_initial.assert_not_called()
+
+    # The registry state decides the path: one batch, or step by step.
+    _both_paths = pytest.mark.parametrize(
+        "service_state",
+        [OnChainState.PRE_REGISTRATION, OnChainState.FINISHED_REGISTRATION],
+        ids=["batch", "stepwise"],
+    )
+
+    @_both_paths
+    @pytest.mark.parametrize(
+        ("multisig_after", "owners", "accepted"),
+        [
+            (_NEW_SAFE, [_AGENT], True),
+            (_SERVICE_SAFE, [_AGENT], False),
+            (ZERO_ADDRESS, [_AGENT], False),
+            (_NEW_SAFE, [_MASTER_SAFE], False),
+            (_NEW_SAFE, [_AGENT, _MASTER_SAFE], False),
+            (_NEW_SAFE, [], False),
+        ],
+        ids=["expected", "other", "none", "other-owner", "extra-owner", "no-owner"],
+    )
+    def test_new_agent_wallet_is_verified(
+        self,
+        tmp_path: Path,
+        service_state: OnChainState,
+        multisig_after: str,
+        owners: t.List[str],
+        accepted: bool,
+    ) -> None:
+        """A new Agent Wallet is saved and funded only at its address and with its owner."""
+        run = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=False,
+            service_state=service_state,
+            multisig=ZERO_ADDRESS,
+            multisig_after=multisig_after,
+            owners=owners,
+            deploy_goes_through=True,
+        )
+
+        kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
+        assert kwargs["new_wallet_salt"] == 7  # worked out for service 7
+        fund = run["manager"].funding_manager.fund_service_initial
+        if accepted:
+            assert run["raised"] is None
+            assert run["chain_data"].multisig == _NEW_SAFE
+            fund.assert_called_once_with(run["service"], Chain.GNOSIS, retry=False)
+            assert run["stored"][-1] == (_NEW_SAFE, _INITIAL_FUNDING)
+        else:
+            assert isinstance(run["raised"], ReplyRefusedError)
+            assert run["chain_data"].multisig == ZERO_ADDRESS
+            fund.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("owners", "accepted"), [([_AGENT], True), ([_MASTER_SAFE], False)]
+    )
+    def test_reused_agent_wallet_checks_current_owner(
+        self, tmp_path: Path, owners: t.List[str], accepted: bool
+    ) -> None:
+        """A reused Agent Wallet is accepted once the agent's current key owns it."""
+        run = self._run_deployed_update(
+            tmp_path,
+            [({"to": "0x1"}, "unstake")],
+            None,
+            owners=owners,
+            deploy_goes_through=True,
+        )
+
+        assert run["sftxb"].new_tx.return_value.settle.called
+        assert (run["raised"] is None) is accepted
+        if not accepted:
+            assert isinstance(run["raised"], ReplyRefusedError)
+
+    @pytest.mark.parametrize("reported", [_NEW_SAFE, ZERO_ADDRESS])
+    def test_saved_agent_wallet_mismatch_is_refused(
+        self, tmp_path: Path, reported: str
+    ) -> None:
+        """Another Agent Wallet than the saved one stops the setup before any transaction."""
+        run = self._run_deployed_update(
+            tmp_path, None, None, multisig=reported, saved_multisig=_SERVICE_SAFE
+        )
+
+        assert isinstance(run["raised"], ReplyRefusedError)
+        assert run["chain_data"].multisig == _SERVICE_SAFE
+        run["enable"].assert_not_called()
+        run["sftxb"].new_tx.assert_not_called()
+
+    @pytest.mark.parametrize("saved", [ZERO_ADDRESS, NON_EXISTENT_MULTISIG])
+    def test_unsaved_agent_wallet_is_checked_before_it_is_saved(
+        self, tmp_path: Path, saved: t.Optional[str]
+    ) -> None:
+        """With none saved, the reported Agent Wallet is checked before any transaction."""
+        with patch(
+            "operate.services.manage.check_unsaved_wallet",
+            side_effect=ReplyRefusedError("no creation"),
+        ) as check:
+            run = self._run_deployed_update(tmp_path, None, None, saved_multisig=saved)
+
+        assert isinstance(run["raised"], ReplyRefusedError)
+        assert check.call_args.kwargs["reported"] == _SERVICE_SAFE
+        assert check.call_args.kwargs["service_id"] == 7
+        assert check.call_args.kwargs["chain"] == Chain.GNOSIS
+        assert check.call_args.kwargs["agent"] == _AGENT
+        assert check.call_args.kwargs["master_safe"] == _MASTER_SAFE
+        assert run["chain_data"].multisig == saved
+        run["sftxb"].new_tx.assert_not_called()
+
+    def test_unsaved_agent_wallet_is_funded_after_an_interrupted_run(
+        self, tmp_path: Path
+    ) -> None:
+        """A wallet that an earlier run created but did not save is saved and topped up."""
+        with patch("operate.services.manage.check_unsaved_wallet"):
+            run = self._run_deployed_update(
+                tmp_path,
+                None,
+                None,
+                is_update=False,
+                deploy_goes_through=True,
+                saved_multisig=ZERO_ADDRESS,
+            )
+
+        assert run["raised"] is None
+        assert run["chain_data"].multisig == _SERVICE_SAFE
+        run["manager"].funding_manager.fund_service_initial.assert_called_once_with(
+            run["service"], Chain.GNOSIS, retry=True
+        )
+
+    def test_unsaved_agent_wallet_is_saved_before_an_update_tears_down(
+        self, tmp_path: Path
+    ) -> None:
+        """An update needs the address for the teardown, and the funding still follows."""
+        with patch("operate.services.manage.check_unsaved_wallet"):
+            run = self._run_deployed_update(
+                tmp_path, None, None, saved_multisig=NON_EXISTENT_MULTISIG
+            )
+
+        assert run["reached_teardown"]
+        chain_data = run["build_prefix"].call_args.kwargs["chain_data"]
+        assert chain_data.multisig == _SERVICE_SAFE
+        assert chain_data.initial_funding_due == _INITIAL_FUNDING
+        assert run["stored"][0] == (_SERVICE_SAFE, _INITIAL_FUNDING)
+
+    def test_another_agent_wallet_after_the_deployment_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """The wallet accepted at the start is still the one compared at the end."""
+        with patch("operate.services.manage.check_unsaved_wallet"):
+            run = self._run_deployed_update(
+                tmp_path,
+                [({"to": "0x1"}, "unstake")],
+                None,
+                saved_multisig=NON_EXISTENT_MULTISIG,
+                multisig_after=_NEW_SAFE,
+                deploy_goes_through=True,
+            )
+
+        assert isinstance(run["raised"], ReplyRefusedError)
+        assert run["chain_data"].multisig == _SERVICE_SAFE
+
+    def test_failed_initial_funding_is_repeated(self, tmp_path: Path) -> None:
+        """The initial funding stays due if it fails, and the next deployment sends it."""
+        error = RuntimeError("rpc down")
+        first = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=False,
+            service_state=OnChainState.FINISHED_REGISTRATION,
+            multisig=ZERO_ADDRESS,
+            deploy_goes_through=True,
+            funding_error=error,
+        )
+
+        assert first["raised"] is error
+        assert first["stored"][-1] == (_NEW_SAFE, _INITIAL_FUNDING)
+
+        retry = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=False,
+            multisig=_NEW_SAFE,
+            funding_due=_INITIAL_FUNDING,
+        )
+
+        assert retry["raised"] is None
+        retry["manager"].funding_manager.fund_service_initial.assert_called_once_with(
+            retry["service"], Chain.GNOSIS, retry=True
+        )
+
+    @pytest.mark.parametrize(
+        ("is_update", "accepted"),
+        [(False, False), (True, True)],
+        ids=["retry", "locked"],
+    )
+    def test_owners_of_a_deployed_service_are_checked_again(
+        self, tmp_path: Path, is_update: bool, accepted: bool
+    ) -> None:
+        """A Retry repeats the check; an update that waits for its staking period doesn't."""
+        run = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=is_update,
+            cannot_unstake=True,
+            terminate_effect=lambda **_: None,
+            terminate_tears_down=False,
+            owners=[_MASTER_SAFE],
+        )
+
+        assert (run["raised"] is None) is accepted
+        if not accepted:
+            assert isinstance(run["raised"], ReplyRefusedError)
+
+    @pytest.mark.parametrize(
+        ("service_state", "is_update", "refused"),
+        [
+            (OnChainState.PRE_REGISTRATION, False, True),
+            (OnChainState.FINISHED_REGISTRATION, False, True),
+            (OnChainState.DEPLOYED, True, True),
+            (OnChainState.DEPLOYED, False, False),
+        ],
+        ids=["batch", "stepwise", "update", "restart"],
+    )
+    def test_other_service_manager_is_refused_before_any_transaction(
+        self,
+        tmp_path: Path,
+        service_state: OnChainState,
+        is_update: bool,
+        refused: bool,
+    ) -> None:
+        """Another service manager stops every deployment, but not a restart."""
+        error = ReplyRefusedError("other service manager")
+        run = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=is_update,
+            service_state=service_state,
+            service_manager_error=error,
+        )
+
+        assert run["raised"] is (error if refused else None)
+        assert run["enable"].called is not refused
+        run["terminate"].assert_not_called()
+        run["sftxb"].new_tx.assert_not_called()
+
+    @pytest.mark.parametrize("recovers", [True, False])
+    def test_owner_check_is_skipped_only_after_a_recovery_in_the_batch(
+        self, tmp_path: Path, recovers: bool
+    ) -> None:
+        """The deploy skips the owner check when the batch first recovers the Safe."""
+        run = self._run_deployed_update(
+            tmp_path,
+            [({"to": "0x1"}, "recover_access" if recovers else "unstake")],
+            None,
+            deploy_goes_through=True,
+        )
+
+        kwargs = run["sftxb"].get_deploy_data_from_safe.call_args.kwargs
+        assert kwargs["skip_owner_check"] is recovers
+
+    def _run_staked_deploy(
+        self,
+        tmp_path: Path,
+        service_state: OnChainState,
+        params: t.Dict[str, t.Any],
+        **kwargs: t.Any,
+    ) -> t.Dict[str, t.Any]:
+        """Deploy into a staking contract that answers with ``params``."""
+        return self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            is_update=False,
+            service_state=service_state,
+            deploy_goes_through=True,
+            staking_params=lambda **_: dict(params),
+            **{"staking_contract": _STAKING_CONTRACT, **kwargs},
+        )
+
+    @pytest.mark.parametrize(
+        ("service_state", "approvals"),
+        [
+            (OnChainState.PRE_REGISTRATION, 2),
+            (OnChainState.ACTIVE_REGISTRATION, 1),
+        ],
+        ids=["batch", "stepwise"],
+    )
+    def test_stake_uses_table_values(
+        self, tmp_path: Path, service_state: OnChainState, approvals: int
+    ) -> None:
+        """The bond approvals carry the stake, token and spender of the tables."""
+        run = self._run_staked_deploy(tmp_path, service_state, _STAKING_PARAMS)
+
+        assert run["raised"] is None
+        assert [
+            call.kwargs for call in run["sftxb"].get_erc20_approval_data.mock_calls
+        ] == [
+            {
+                "spender": CONTRACTS[Chain.GNOSIS]["service_registry_token_utility"],
+                "amount": _STAKE,
+                "erc20_contract": OLAS[Chain.GNOSIS],
+            }
+        ] * approvals
+
+    @pytest.mark.parametrize(
+        ("service_state", "in_batch"),
+        [(OnChainState.PRE_REGISTRATION, True), (OnChainState.NON_EXISTENT, False)],
+        ids=["batch", "mint"],
+    )
+    def test_a_switch_of_programs_stakes_in_the_new_one(
+        self, tmp_path: Path, service_state: OnChainState, in_batch: bool
+    ) -> None:
+        """The checks, the slots, the rewards and the stake all use the target program."""
+        run = self._run_staked_deploy(tmp_path, service_state, _STAKING_PARAMS)
+
+        assert run["raised"] is None
+        sftxb = run["sftxb"]
+        contracts = [
+            call.kwargs["staking_contract"]
+            for call in sftxb.get_staking_params.mock_calls
+        ]
+        assert contracts[0] == _STAKING_CONTRACT  # checked before anything else
+        assert _CURRENT_STAKING_CONTRACT in contracts
+        slots = sftxb.staking_slots_available
+        assert slots.called
+        for call in slots.call_args_list:
+            assert call.kwargs == {"staking_contract": _STAKING_CONTRACT}
+        if in_batch:
+            sftxb.staking_rewards_available.assert_called_once_with(_STAKING_CONTRACT)
+            for build in (sftxb.get_staking_approval_data, sftxb.get_staking_data):
+                assert build.call_args.kwargs["staking_contract"] == _STAKING_CONTRACT
+
+    @_both_paths
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            {"staking_token": _OLAS_TOKEN},
+            {"min_staking_deposit": _STAKE + 1},
+            {"service_registry_token_utility": _RECOVERY_MODULE},
+            {"service_registry": _RECOVERY_MODULE},
+            {"additional_staking_tokens": {_OLAS_TOKEN: 1}},
+            {"agent_ids": [999]},
+        ],
+        ids=lambda changed: next(iter(changed)),
+    )
+    def test_stake_refuses_mismatch(
+        self, tmp_path: Path, service_state: OnChainState, changed: t.Dict[str, t.Any]
+    ) -> None:
+        """Staking values other than the tables' are refused before anything is signed."""
+        run = self._run_staked_deploy(
+            tmp_path, service_state, {**_STAKING_PARAMS, **changed}
+        )
+
+        assert isinstance(run["raised"], ReplyRefusedError)
+        assert next(iter(changed)) in str(run["raised"])
+        run["enable"].assert_not_called()
+        run["sftxb"].new_tx.assert_not_called()
+
+    @_both_paths
+    def test_pearl_refuses_unknown_staking_contract(
+        self, tmp_path: Path, service_state: OnChainState
+    ) -> None:
+        """A staking contract outside the table is refused before anything is signed."""
+        run = self._run_staked_deploy(
+            tmp_path, service_state, _STAKING_PARAMS, staking_contract=_NEW_SAFE
+        )
+
+        assert isinstance(run["raised"], ReplyRefusedError)
+        run["enable"].assert_not_called()
+        run["sftxb"].new_tx.assert_not_called()
+
+    def test_quickstart_accepts_custom_staking_contract(self, tmp_path: Path) -> None:
+        """With custom contracts allowed, the stake and tokens come from the contract."""
+        run = self._run_staked_deploy(
+            tmp_path,
+            OnChainState.PRE_REGISTRATION,
+            {
+                **_STAKING_PARAMS,
+                "staking_token": _OLAS_TOKEN,
+                "additional_staking_tokens": {_RECOVERY_MODULE: 3},
+            },
+            staking_contract=_NEW_SAFE,
+            allow_custom_staking=True,
+        )
+
+        assert run["raised"] is None
+        approvals = run["sftxb"].get_erc20_approval_data.mock_calls
+        assert [call.kwargs["erc20_contract"] for call in approvals] == [
+            _OLAS_TOKEN,
+            _OLAS_TOKEN,
+            _RECOVERY_MODULE,
+        ]
+        assert approvals[-1].kwargs["spender"] == _NEW_SAFE
+
+    @pytest.mark.parametrize("chosen_by_user", [True, False])
+    def test_user_mech_is_kept(self, tmp_path: Path, chosen_by_user: bool) -> None:
+        """A mech the user chose replaces the one of the table."""
+        env_variables = {
+            name: {"provision_type": ServiceEnvProvisionType.USER, "value": value}
+            for name, value in (
+                ("PRIORITY_MECH_ADDRESS", _NEW_SAFE),
+                ("PRIORITY_MECH_SERVICE_ID", 99),
+            )
+        }
+        service = _make_mock_service()
+        service.env_variables = env_variables if chosen_by_user else {}
+        with patch(f"{__name__}._make_mock_service", return_value=service):
+            run = self._run_staked_deploy(
+                tmp_path, OnChainState.PRE_REGISTRATION, _STAKING_PARAMS
+            )
+
+        config = next(
+            json.loads(call.args[0]["MECH_MARKETPLACE_CONFIG"])
+            for call in run["service"].update_env_variables_values.call_args_list
+            if "MECH_MARKETPLACE_CONFIG" in call.args[0]
+        )
+        terms = get_staking_terms(Chain.GNOSIS, _STAKING_CONTRACT)
+        assert terms is not None
+        assert config["mech_marketplace_address"] == terms.mech.marketplace
+        assert (
+            config["priority_mech_address"],
+            config["priority_mech_service_id"],
+        ) == (
+            (_NEW_SAFE, 99)
+            if chosen_by_user
+            else (terms.mech.mech, terms.mech.service_id)
+        )
 
 
 class TestExecuteRecoveryModuleFlowFromSafe:
@@ -1985,10 +2515,17 @@ class TestRefuseRetiredStakingPrograms:
     ) -> None:
         """The deploy refuses a retired program before its first transaction."""
 
-        class _ReachedModuleEnable(Exception):
-            """Raised by the first transaction step, past the guard."""
+        class _PastTheGuard(Exception):
+            """Raised by the read that follows the guard."""
 
         manager, service, _ = _make_manager_with_service(tmp_path)
+        sftxb = MagicMock()
+        sftxb.info.return_value = {
+            "service_state": OnChainState.DEPLOYED.value,
+            "instances": [_AGENT],
+            "multisig": _SERVICE_SAFE,
+            "canonical_agents": [25],
+        }
         # Real user params, so `use_staking` is derived as in production.
         service.chain_configs[_CHAIN].chain_data.user_params = OnChainUserParams(
             staking_program_id=target,
@@ -1997,16 +2534,14 @@ class TestRefuseRetiredStakingPrograms:
             cost_of_bond=1,
             fund_requirements={},
         )
-        manager._try_enable_recovery_module = MagicMock(  # type: ignore[method-assign]
-            side_effect=_ReachedModuleEnable
-        )
+        sftxb.get_staking_params.side_effect = _PastTheGuard
 
         with (
             patch.object(manager, "load", return_value=service),
-            patch.object(manager, "get_eth_safe_tx_builder"),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
             patch.object(manager, "_get_current_staking_program", return_value=current),
             pytest.raises(
-                RetiredStakingProgramError if refused else _ReachedModuleEnable
+                RetiredStakingProgramError if refused else _PastTheGuard
             ) as exc_info,
         ):
             manager._deploy_service_onchain_from_safe(
@@ -2323,6 +2858,7 @@ class TestResolveSafeReuse:
                     service_config_id="sc-test-id",
                     chain=_CHAIN,
                     token_id=42,
+                    saved=None,
                 )
                 sftxb.info.assert_called_once_with(token_id=42)
             except Exception as e:  # pylint: disable=broad-except
@@ -2336,6 +2872,25 @@ class TestResolveSafeReuse:
 
         assert result["reuse"] is False
         result["enable"].assert_not_called()
+
+    @pytest.mark.parametrize("reported", [ZERO_ADDRESS, _NEW_SAFE])
+    def test_another_wallet_than_the_saved_one_stops_the_deploy(
+        self, tmp_path: Path, reported: str
+    ) -> None:
+        """A saved Agent Wallet stays when the registry reports none or another one."""
+        manager, service, _ = _make_manager_with_service(tmp_path)
+        sftxb = MagicMock()
+        sftxb.info.return_value = {"multisig": reported}
+
+        with (
+            patch("operate.services.manage.new_agent_wallet") as new_wallet,
+            patch.object(manager, "_is_recovery_module_enabled", return_value=True),
+            pytest.raises(ReplyRefusedError, match=f"not at {_SERVICE_SAFE}"),
+        ):
+            manager._get_deploy_messages(sftxb, service, _CHAIN, _MASTER_SAFE)
+
+        new_wallet.assert_not_called()
+        sftxb.get_deploy_data_from_safe.assert_not_called()
 
     def test_safe_with_module_is_reused(self, tmp_path: Path) -> None:
         """A Safe that already has the module is reused as is."""
@@ -2737,6 +3292,7 @@ class TestDrain:
         """Calls both drain_service_safe and drain_agents_eoas."""
         manager = _make_manager(tmp_path)
         mock_service = _make_mock_service()
+        mock_service.chain_configs = {_CHAIN: MagicMock()}
 
         with patch.object(manager, "load", return_value=mock_service):
             manager.drain(
@@ -2756,6 +3312,103 @@ class TestDrain:
             chain=Chain.GNOSIS,
         )
 
+    @pytest.mark.parametrize(
+        "failing", [None, "drain_service_safe", "drain_agents_eoas"]
+    )
+    def test_withdrawal_clears_what_is_due_on_its_chain(
+        self, tmp_path: Path, failing: t.Optional[str]
+    ) -> None:
+        """Only after everything was withdrawn, and only on the chain it was withdrawn from."""
+        manager = _make_manager(tmp_path)
+        service = _make_mock_service()
+        service.chain_configs = {_CHAIN: MagicMock(), "base": MagicMock()}
+        for config in service.chain_configs.values():
+            config.chain_data.initial_funding_due = _INITIAL_FUNDING
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        stored: t.List[t.Any] = []
+        service.store_confirmed.side_effect = lambda: stored.append(
+            chain_data.initial_funding_due
+        )
+        if failing is not None:
+            getattr(manager.funding_manager, failing).side_effect = RuntimeError("no")
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            pytest.raises(RuntimeError) if failing else nullcontext(),
+        ):
+            manager.drain("sc-1", _CHAIN, "0xWithdrawal")
+
+        assert stored == ([] if failing else [None])
+        on_base = service.chain_configs["base"].chain_data
+        assert on_base.initial_funding_due == _INITIAL_FUNDING
+
+    @staticmethod
+    def _service_with_funding_due(tmp_path: Path) -> Service:
+        """A saved service whose Agent Wallet is still due some of its initial funding."""
+        service = make_service(tmp_path)
+        chain_data = service.chain_configs[_CHAIN].chain_data
+        chain_data.initial_funding_due = {_NEW_SAFE: {ZERO_ADDRESS: BigInt(5)}}
+        service.store_confirmed()
+        return service
+
+    def test_a_withdrawal_keeps_what_was_saved_during_it(self, tmp_path: Path) -> None:
+        """Only what is due on the chain changes in the service file."""
+        manager = _make_manager(tmp_path)
+        service = self._service_with_funding_due(tmp_path)
+
+        def _other_writer(**_: t.Any) -> None:
+            other = Service.load(service.path)
+            other.name = "New name"
+            other.chain_configs[_CHAIN].chain_data.token = 42
+            other.store_confirmed()
+
+        drain_eoas = t.cast(MagicMock, manager.funding_manager).drain_agents_eoas
+        drain_eoas.side_effect = _other_writer
+        with patch.object(
+            manager, "load", side_effect=lambda **_: Service.load(service.path)
+        ):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        saved = Service.load(service.path)
+        assert saved.name == "New name"
+        assert saved.chain_configs[_CHAIN].chain_data.token == 42
+        assert saved.chain_configs[_CHAIN].chain_data.initial_funding_due is None
+
+    def test_a_withdrawal_that_was_not_written_is_logged(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Everything was withdrawn, so it isn't reported as failed."""
+        manager = _make_manager(tmp_path)
+        service = self._service_with_funding_due(tmp_path)
+
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        ):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        saved = Service.load(service.path).chain_configs[_CHAIN].chain_data
+        assert saved.initial_funding_due == {_NEW_SAFE: {ZERO_ADDRESS: 5}}
+        (message,) = [
+            record.getMessage()
+            for record in caplog.records
+            if "couldn't save" in record.getMessage()
+        ]
+        assert f"{service.service_config_id} on {_CHAIN}" in message
+        assert _NEW_SAFE in message
+
+    def test_a_withdrawal_whose_service_cannot_be_read_again_is_logged(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Everything was withdrawn, so any error afterwards is only logged."""
+        manager = _make_manager(tmp_path)
+        service = self._service_with_funding_due(tmp_path)
+
+        with patch.object(manager, "load", side_effect=[service, ValueError("json")]):
+            manager.drain(service.service_config_id, _CHAIN, "0xWithdrawal")
+
+        assert "couldn't save" in caplog.text
+
     def test_drain_acquires_withdrawal_lock(self, tmp_path: Path) -> None:
         """drain() holds the per-(service, chain) withdrawal lock while draining.
 
@@ -2765,6 +3418,7 @@ class TestDrain:
         """
         manager = _make_manager(tmp_path)
         mock_service = _make_mock_service()
+        mock_service.chain_configs = {_CHAIN: MagicMock()}
         lock = MagicMock()
         manager.funding_manager.get_withdrawal_lock.return_value = lock  # type: ignore
 
@@ -2787,6 +3441,7 @@ class TestDrain:
         """_drain_unlocked() drains without touching the lock (caller holds it)."""
         manager = _make_manager(tmp_path)
         mock_service = _make_mock_service()
+        mock_service.chain_configs = {_CHAIN: MagicMock()}
 
         with patch.object(manager, "load", return_value=mock_service):
             manager._drain_unlocked(  # pylint: disable=protected-access
@@ -3429,6 +4084,28 @@ class TestTerminateBatching:
         sftxb.get_unbond_data.assert_called_once()
         tx.settle.assert_called_once()
 
+    def test_other_service_manager_stops_before_the_claim(self, tmp_path: Path) -> None:
+        """Another service manager is refused before the rewards are claimed."""
+        manager, service, sftxb = self._setup_manager(tmp_path)
+        sftxb.check_service_manager.side_effect = ReplyRefusedError(
+            "other service manager"
+        )
+        with (
+            patch.object(manager, "load", return_value=service),
+            patch.object(manager, "get_eth_safe_tx_builder", return_value=sftxb),
+            patch.object(
+                manager, "_get_current_staking_program", return_value="pearl_beta"
+            ),
+            patch.object(manager, "claim_on_chain_from_safe") as claim,
+            pytest.raises(ReplyRefusedError),
+        ):
+            manager.terminate_service_on_chain_from_safe(
+                service_config_id="sc-test", chain=_CHAIN, staking_locked=False
+            )
+
+        claim.assert_not_called()
+        sftxb.new_tx.assert_not_called()
+
     def test_terminate_goes_on_after_a_failed_claim(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -3664,13 +4341,23 @@ class TestTerminateBatching:
 class TestStakeBatching:
     """Tests for batched approve+stake in stake_service_on_chain_from_safe."""
 
-    def test_approvals_and_stake_in_one_tx(self, tmp_path: Path) -> None:
-        """NFT approve + additional token approves + stake in one tx."""
+    @staticmethod
+    def _stake(
+        tmp_path: Path,
+        params: t.Dict[str, t.Any],
+        staking_contract: str = _STAKING_CONTRACT,
+        allow_custom_staking: bool = False,
+        current_program: t.Optional[str] = None,
+        use_staking: bool = True,
+    ) -> t.Tuple[MagicMock, t.Optional[Exception]]:
+        """Stake a deployed service into a contract that answers with ``params``."""
+        raised: t.Optional[Exception] = None
         manager = _make_manager(tmp_path)
+        manager.allow_custom_staking = allow_custom_staking
         service = MagicMock()
         chain_data = MagicMock()
         chain_data.token = 42
-        chain_data.user_params.use_staking = True
+        chain_data.user_params.use_staking = use_staking
         chain_data.user_params.staking_program_id = "omenstrat_viii"
         chain_config = MagicMock()
         chain_config.chain_data = chain_data
@@ -3688,10 +4375,8 @@ class TestStakeBatching:
         sftxb.staking_status.return_value = StakingState.UNSTAKED
         sftxb.staking_rewards_available.return_value = True
         sftxb.staking_slots_available.return_value = True
-        sftxb.can_unstake.return_value = False
-        sftxb.get_staking_params.return_value = {
-            "additional_staking_tokens": {"0xOLAS": 1000},
-        }
+        sftxb.can_unstake.return_value = current_program is not None
+        sftxb.get_staking_params.return_value = params
         sftxb.get_staking_approval_data.return_value = {"to": "0xR", "data": "a"}
         sftxb.get_erc20_approval_data.return_value = {"to": "0xO", "data": "b"}
         sftxb.get_staking_data.return_value = {"to": "0xS", "data": "c"}
@@ -3707,22 +4392,110 @@ class TestStakeBatching:
             patch.object(
                 manager,
                 "_get_current_staking_program",
-                return_value=None,
+                return_value=current_program,
             ),
             patch(
                 "operate.services.manage.get_staking_contract",
-                return_value="0xStakingContract",
+                return_value=staking_contract,
             ),
         ):
-            manager.stake_service_on_chain_from_safe(
-                service_config_id="sc-test", chain=_CHAIN
-            )
+            try:
+                manager.stake_service_on_chain_from_safe(
+                    service_config_id="sc-test", chain=_CHAIN
+                )
+            except ReplyRefusedError as e:
+                raised = e
+        return sftxb, raised
 
+    def test_approvals_and_stake_in_one_tx(self, tmp_path: Path) -> None:
+        """NFT approve + additional token approves + stake in one tx."""
+        sftxb, raised = self._stake(
+            tmp_path,
+            {**_STAKING_PARAMS, "additional_staking_tokens": {_OLAS_TOKEN: 1000}},
+            staking_contract=_NEW_SAFE,
+            allow_custom_staking=True,
+        )
+
+        assert raised is None
         # Single tx with NFT approve + token approve + stake = 3 adds
         sftxb.new_tx.assert_called_once()
         tx = sftxb.new_tx.return_value
         assert tx.add.call_count == 3
         tx.settle.assert_called_once()
+        sftxb.get_erc20_approval_data.assert_called_once_with(
+            spender=_NEW_SAFE, amount=1000, erc20_contract=_OLAS_TOKEN
+        )
+
+    @pytest.mark.parametrize(
+        ("changed", "staking_contract"),
+        [
+            ({"staking_token": _OLAS_TOKEN}, _STAKING_CONTRACT),
+            ({"additional_staking_tokens": {_OLAS_TOKEN: 1}}, _STAKING_CONTRACT),
+            ({}, _NEW_SAFE),
+        ],
+        ids=["other-token", "other-second-token", "unknown-contract"],
+    )
+    def test_refused_stake_builds_no_transaction(
+        self, tmp_path: Path, changed: t.Dict[str, t.Any], staking_contract: str
+    ) -> None:
+        """A target that isn't as expected is refused before the current contract is left."""
+        sftxb, raised = self._stake(
+            tmp_path,
+            {**_STAKING_PARAMS, **changed},
+            staking_contract,
+            current_program="omenstrat_i",
+        )
+
+        assert raised is not None
+        sftxb.new_tx.assert_not_called()
+
+    def test_without_staking_no_staking_contract_is_checked(
+        self, tmp_path: Path
+    ) -> None:
+        """A service that doesn't stake has no contract to compare with the table."""
+        sftxb, raised = self._stake(
+            tmp_path, {}, staking_contract=_NEW_SAFE, use_staking=False
+        )
+
+        assert raised is None
+        sftxb.get_staking_params.assert_not_called()
+
+    def test_refused_staking_params_are_read_again(self, tmp_path: Path) -> None:
+        """A wrong answer is refused once; the next attempt asks the RPC again."""
+        answers = [{**_STAKING_PARAMS, "min_staking_deposit": 1}, _STAKING_PARAMS]
+        manager = _make_manager(tmp_path)
+        sftxb = StakingManager(chain=Chain.GNOSIS)
+        StakingManager.forget_staking_params()
+        check = partial(
+            manager._get_checked_staking_params, sftxb, _CHAIN, _STAKING_CONTRACT
+        )
+        with (
+            patch("operate.services.protocol.get_default_ledger_api"),
+            patch.object(StakingManager, "dual_staking_ctr"),
+            patch.object(StakingManager, "staking_ctr"),
+            patch(
+                "operate.services.protocol.concurrent_execute",
+                side_effect=[
+                    (
+                        answer["agent_ids"],
+                        answer["service_registry"],
+                        answer["staking_token"],
+                        answer["service_registry_token_utility"],
+                        answer["min_staking_deposit"],
+                        answer["activity_checker"],
+                        None,
+                        None,
+                    )
+                    for answer in answers
+                ],
+            ),
+        ):
+            with pytest.raises(ReplyRefusedError):
+                check()
+            check()["agent_ids"].append(999)
+            # Accepted ones are kept, and callers can't change them.
+            assert check() == _STAKING_PARAMS
+        StakingManager.forget_staking_params()
 
     def test_does_not_stake_on_a_retired_target(self, tmp_path: Path) -> None:
         """An evicted re-stake must not put the service back on a retired program."""

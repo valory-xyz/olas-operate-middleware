@@ -307,6 +307,8 @@ class OnChainData(LocalResource):
     token: int
     multisig: str
     user_params: OnChainUserParams
+    # Initial funding still to be sent, by address and asset. Not part of the HTTP API.
+    initial_funding_due: t.Optional[t.Dict[str, t.Dict[str, BigInt]]] = None
 
 
 @dataclass

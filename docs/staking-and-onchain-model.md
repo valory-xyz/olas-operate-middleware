@@ -117,6 +117,15 @@ The durable architectural point is:
 
 This is why the middleware includes dedicated claim, terminate, unstake, and reset behaviors instead of treating staking as a simple preference flip.
 
+## Staking terms and contracts
+
+`operate/ledger/staking_terms.py` holds the token, stake, second token, agent IDs and mech of every contract in `STAKING`, and `SERVICE_MANAGERS` in `operate/ledger/profiles.py` the service manager of each chain. A new staking program needs an entry in both `STAKING` and the terms.
+
+- Before a staked deploy or a stake, the values the RPC reports must equal the tables, and the registry and the token spender those in `CONTRACTS`. Otherwise nothing is signed, and the next attempt asks the RPC again. The service manager must equal the table before a deploy or a termination sends anything; restarting a deployed service doesn't use it.
+- A contract outside the table is refused, except in Quickstart (`allow_custom_staking`), where the stake and tokens come from the contract. Claiming from such a contract and leaving it are always possible.
+- The mech comes from the table without an RPC call. A contract outside the table gets the mech it names if Pearl knows it, else the default one; if the RPC fails, the deploy stops. A mech the user set is kept.
+- `test_tables_match_chain` (integration) compares the tables with the chain.
+
 ## Retired staking programs
 
 `RETIRED_STAKING_PROGRAMS` in `operate/ledger/profiles.py` lists the programs Pearl no longer stakes on. The Pearl app's CI fails when a program both it and this list know is retired on one side only, checked against the middleware version the app pins.

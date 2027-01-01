@@ -28,6 +28,7 @@ import requests
 from eth_account import Account
 
 from operate.constants import ZERO_ADDRESS
+from operate.exceptions import ReplyRefusedError
 from operate.ledger.profiles import (
     CIRCLE_PAYMASTER,
     EIP7702_DELEGATE,
@@ -54,6 +55,11 @@ from operate.wallet.master import EthereumMasterWallet
 MODULE = "operate.wallet.gas_abstraction"
 USER_OP_HASH = "0x" + "ab" * 32
 HANDLE_OPS_TX = "0x" + "cd" * 32
+
+
+def _local_hash(*_: t.Any) -> bytes:
+    """Stand-in for the local hash, equal to what the mocked EntryPoint gives."""
+    return bytes.fromhex(USER_OP_HASH[2:])
 
 
 def _wallet(tmp_path: Path) -> t.Tuple[EthereumMasterWallet, t.Any]:
@@ -323,6 +329,110 @@ class TestUsdcGasCap:
         assert cap == GAS_ABSTRACTION_USDC_CAP[Chain.ARBITRUM_ONE]
 
 
+def _user_op(chain: Chain, delegated: bool) -> t.Dict[str, t.Any]:
+    return {
+        "sender": "0x" + "11" * 20,
+        "nonce": "0x5",
+        "factory": None if delegated else EIP7702_INITCODE_MARKER,
+        "callData": "0xdeadbeef",
+        "callGasLimit": "0x186a0",
+        "verificationGasLimit": "0x30d40",
+        "preVerificationGas": "0xc350",
+        "maxFeePerGas": "0x3b9aca00",
+        "maxPriorityFeePerGas": "0xf4240",
+        "paymaster": CIRCLE_PAYMASTER[chain],
+        "paymasterVerificationGasLimit": "0x30d40",
+        "paymasterPostOpGasLimit": "0x88b8",
+        "paymasterData": "0x" + "22" * 118,
+    }
+
+
+class TestUserOpHash:
+    """The UserOp hash is worked out locally and compared with the EntryPoint's."""
+
+    # `getUserOpHash` of the EntryPoint on each chain for `_user_op`.
+    ENTRYPOINT_HASHES = {
+        (Chain.BASE, False): (
+            "a78e33fef172f9cc536803275ccaa809b1c245740a68d59cd27484dea947a0d5"
+        ),
+        (Chain.BASE, True): (
+            "dd91494316cd7e94d230eb7545ef85b5010bcd66da41f5d8a69d3c0bb0bb41ba"
+        ),
+        (Chain.POLYGON, False): (
+            "35e7d5379ae35f7c7aaf255a62bd1adec3a1f0b8da42d0b73ce756718949b600"
+        ),
+        (Chain.POLYGON, True): (
+            "a7205166c646fe1e2bad8b52991977b1b49ba8fe05498d4643241ef9cc68a7b1"
+        ),
+    }
+
+    @staticmethod
+    def _entrypoint(**call: t.Any) -> t.Any:
+        w3 = MagicMock()
+        w3.eth.contract.return_value.functions.getUserOpHash.return_value.call = (
+            MagicMock(**call)
+        )
+        return patch.object(GasAbstractedSender, "_w3", return_value=w3)
+
+    @pytest.mark.parametrize(("chain", "delegated"), list(ENTRYPOINT_HASHES))
+    def test_user_op_hash_matches_entrypoint(
+        self, tmp_path: Path, chain: Chain, delegated: bool
+    ) -> None:
+        """The local hash equals the EntryPoint's, before and after the first delegation."""
+        sender, _ = _sender(tmp_path)
+        expected = bytes.fromhex(self.ENTRYPOINT_HASHES[(chain, delegated)])
+
+        user_op = _user_op(chain, delegated)
+
+        with self._entrypoint(return_value=expected) as w3_of:
+            result = sender.user_op_hash(chain, user_op, delegated)
+
+        assert result == expected
+        w3_of.assert_called_once_with(chain)
+        contract = w3_of.return_value.eth.contract
+        assert contract.call_args.kwargs["address"] == ERC4337_ENTRYPOINT
+        contract.return_value.functions.getUserOpHash.assert_called_once_with(
+            sender.pack_user_operation(user_op)
+        )
+
+    def test_user_op_hash_mismatch_is_refused(self, tmp_path: Path) -> None:
+        """Another hash than the local one is not signed."""
+        sender, _ = _sender(tmp_path)
+        user_op = _user_op(Chain.BASE, True)
+
+        with (
+            self._entrypoint(return_value=b"\x01" * 32),
+            patch.object(
+                sender, "build_user_operation", return_value=(user_op, True, None)
+            ),
+            patch.object(EthereumMasterWallet, "unsafe_sign_hash") as sign,
+            pytest.raises(ReplyRefusedError, match="0x" + "01" * 32),
+        ):
+            sender.prepare_batch(Chain.BASE, [])
+
+        sign.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "call",
+        [{"side_effect": ConnectionError("rpc down")}, {"return_value": None}],
+        ids=["error", "nothing"],
+    )
+    def test_user_op_hash_unavailable_is_refused(
+        self, tmp_path: Path, call: t.Dict
+    ) -> None:
+        """Without the EntryPoint's hash the operation fails, and can be retried."""
+        sender, _ = _sender(tmp_path)
+
+        with (
+            self._entrypoint(**call),
+            pytest.raises(GasAbstractionError, match="No UserOperation hash"),
+        ):
+            sender.user_op_hash(Chain.BASE, _user_op(Chain.BASE, True), True)
+
+        error = "ConnectionError('rpc down')" if "side_effect" in call else "TypeError"
+        assert error in sender.logger.error.call_args.args[0]  # type: ignore
+
+
 class TestSendBatch:
     """End-to-end UserOperation build/sign/submit with mocked RPCs."""
 
@@ -366,6 +476,7 @@ class TestSendBatch:
 
         with (
             patch.object(GasAbstractedSender, "_w3", return_value=w3),
+            patch.object(GasAbstractedSender, "local_user_op_hash", _local_hash),
             patch(f"{MODULE}.get_default_ledger_api", return_value=ledger_api),
             patch.object(
                 GasAbstractedSender,
@@ -577,6 +688,7 @@ class TestPrepareBatch:
 
         with (
             patch.object(GasAbstractedSender, "_w3", return_value=w3),
+            patch.object(GasAbstractedSender, "local_user_op_hash", _local_hash),
             patch(f"{MODULE}.get_default_ledger_api", return_value=ledger_api),
             patch.object(GasAbstractedSender, "permit_typed_data") as mock_permit,
             patch.object(

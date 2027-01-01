@@ -865,21 +865,107 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _reset_requests(self, run: FundingRun, old: t.List[ProviderRequest]) -> None:
         """Replace `old` requests with freshly quoted ones; others are untouched."""
+        self._save_unswept_limits(run)
+        limits = [self._unswept_limit(run, r) for r in old]
+        unseen = [
+            r.id
+            for r, limit in zip(old, limits)
+            if limit is None and not self.bridge_manager.provider_for(r).is_zero(r)
+        ]
+        if unseen:
+            reason = f"the amount shown for {', '.join(unseen)} isn't known."
+            self.logger.error(f"[FUNDING RUN] {run.id} isn't quoted again: {reason}")
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried: {reason}"
+            )
         fresh = self.bridge_manager.quote_requests(
-            [self._unswept_params(run, r) for r in old]
+            [self._unswept_params(run, r) for r in old], limits
         )
+        failed = [
+            f"{r.id}: {r.quote_data.message if r.quote_data else None}"
+            for r in fresh.provider_requests
+            if r.status != ProviderRequestStatus.QUOTE_DONE
+        ]
+        if failed and any(self._limit_depends_on_gas(run, r) for r in old):
+            # Later retries couldn't read the gas of requests without a quote.
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried now: no quote for "
+                f"{'; '.join(failed)}"
+            )
         self._replace_requests(
             run, {o.id: n for o, n in zip(old, fresh.provider_requests)}
         )
 
     @staticmethod
-    def _unswept_params(run: FundingRun, request: ProviderRequest) -> t.Dict:
+    def _was_swept(run: FundingRun, request: ProviderRequest) -> bool:
+        return "amount" in request.params["from"] and run.unswept_to_amount is not None
+
+    @staticmethod
+    def _delivers_native(run: FundingRun, request: ProviderRequest) -> bool:
+        """Whether it is the source request that a sweep adds the leftover to."""
+        to = request.params["to"]
+        return to["chain"] == run.destination_chain and to["token"] == NATIVE
+
+    def _unswept_params(self, run: FundingRun, request: ProviderRequest) -> t.Dict:
         """Params as quoted before the sweep, so a retry sweeps the current balance."""
         params = copy.deepcopy(request.params)
-        if "amount" in params["from"] and run.unswept_to_amount is not None:
+        if self._was_swept(run, request):
             del params["from"]["amount"]
-            params["to"]["amount"] = int(run.unswept_to_amount)
+            params["to"]["amount"] = int(t.cast(BigInt, run.unswept_to_amount))
+            params["to"].pop("min_amount", None)
         return params
+
+    def _limit_depends_on_gas(self, run: FundingRun, request: ProviderRequest) -> bool:
+        """Whether the limit is worked out with today's gas, as none was saved at the sweep."""
+        return run.unswept_max_with_gas is not None and self._delivers_native(
+            run, request
+        )
+
+    def _save_unswept_limits(self, run: FundingRun) -> None:
+        """Work out the limit of a leg swept before runs saved it: what the quote left for it."""
+        leg = next((r for r in run.source_requests if self._was_swept(run, r)), None)
+        if leg is None or run.unswept_max_from_amount is not None:
+            return
+        others = sum(
+            int(self.bridge_manager.provider_for(r).shown_limit(r) or 0)
+            for r in run.source_requests
+            if r.id != leg.id
+        )
+        left = (
+            self._raw_required(run)
+            - others
+            - int(run.usdc_gas_cap or 0)
+            - self._kept_amount(run)
+        )
+        shown = self.bridge_manager.provider_for(leg).shown_limit(leg)
+        run.unswept_max_from_amount = BigInt(
+            left if shown is None else min(left, shown)
+        )
+        if run.source_token == NATIVE:
+            run.unswept_max_with_gas = BigInt(left)
+
+    def _unswept_limit(
+        self, run: FundingRun, request: ProviderRequest
+    ) -> t.Optional[BigInt]:
+        """Most the user was shown for the request, before the sweep added the leftover."""
+        if self._limit_depends_on_gas(run, request):
+            return self._limit_with_current_gas(run)
+        if self._was_swept(run, request):
+            return run.unswept_max_from_amount
+        return self.bridge_manager.provider_for(request).shown_limit(request)
+
+    def _limit_with_current_gas(self, run: FundingRun) -> BigInt:
+        """Limit that keeps the native leg and its gas together within what was shown."""
+        try:
+            gas = self._native_gas(run)
+        except _QuoteError as e:
+            raise FundingRunConflictError(
+                f"Funding run {run.id} can't be retried now: {e}"
+            ) from e
+        with_gas = int(t.cast(BigInt, run.unswept_max_with_gas))
+        return BigInt(
+            min(with_gas - gas, int(t.cast(BigInt, run.unswept_max_from_amount)))
+        )
 
     def _replace_requests(
         self, run: FundingRun, mapping: t.Dict[str, ProviderRequest]
@@ -972,6 +1058,17 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         reserve = int(DEFAULT_EOA_TOPUPS[destination][NATIVE])
         return gas * self._native_price(destination) + max(0, reserve - balance)
 
+    def _reread_source_amount(self, request: ProviderRequest, token: str) -> int:
+        """Source amount of a request that is in use, which a failed read leaves as it was."""
+        reread = copy.deepcopy(request)
+        try:
+            amount = self._source_amount(reread, token)
+        except Exception as e:  # pylint: disable=broad-except
+            raise _QuoteError(f"Couldn't read what {request.id} needs: {e!r}") from e
+        if reread.status == ProviderRequestStatus.QUOTE_FAILED:
+            raise _QuoteError(f"Couldn't read what {request.id} needs.")
+        return amount
+
     def _source_amount(self, request: ProviderRequest, token: str) -> int:
         requirements = self.bridge_manager.provider_for(request).requirements(request)
         chain = request.params["from"]["chain"]
@@ -1044,6 +1141,7 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         # requirements() marks a request whose txs cannot be built as failed.
         if self._quote_failed(run, swaps):
             return
+        self._allow_swap_buffer(swaps)
 
         if swaps or native_needed or carrier_needed:
             native_needed += self._destination_overhead(run, len(targets) + 1)
@@ -1162,6 +1260,15 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
         run.received_amount = BigInt(self._received(run))
         if run.status == FundingRunStatus.QUOTE_FAILED:
             run.status = FundingRunStatus.AWAITING_DEPOSIT
+
+    def _allow_swap_buffer(self, swaps: t.List[ProviderRequest]) -> None:
+        """Let a later swap quote use the swap buffer, which the user deposits too."""
+        for request in swaps:
+            if request.max_from_amount is not None:
+                quoted = int(request.max_from_amount)
+                request.max_from_amount = BigInt(
+                    quoted + self._buffer(quoted, [], swaps)
+                )
 
     @staticmethod
     def _buffer(
@@ -1327,13 +1434,18 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             self._store(run)
             return
 
+        shown = run.required_amount
+        was_covered = self._deposit_covered(run)
         if stale and not run.exact:
             self._quote(run)
         if self._deposit_covered(run):
+            was_covered = True
             if not run.exact:
                 # The buffer absorbs a rise; the raw quote decides.
                 self._quote(run)
-            if self._deposit_covered(run):
+            # A quote above what was shown is stored, so that it is shown first.
+            was_shown = shown is not None and self._raw_required(run) <= int(shown)
+            if was_shown and self._deposit_covered(run):
                 receive = run.step(STEP_RECEIVE)
                 receive.status = FundingStepStatus.DONE
                 receive.started_at = receive.started_at or run.created_at
@@ -1343,6 +1455,12 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 self.logger.info(
                     f"[FUNDING RUN] {run.id} deposit received; processing."
                 )
+        if was_covered and run.status == FundingRunStatus.AWAITING_DEPOSIT:
+            self.logger.info(
+                f"[FUNDING RUN] {run.id} keeps waiting: the last quote is "
+                f"{self._raw_required(run)}, with {shown} shown before and "
+                f"{run.received_amount} received."
+            )
         self._store(run)
 
     @staticmethod
@@ -1546,45 +1664,50 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
 
     def _sweep_leftover(self, run: FundingRun) -> None:
         """Have the leg delivering destination native spend everything received."""
-        destination = Chain(run.destination_chain)
         token = run.source_token
         leg = next(
-            (
-                r
-                for r in run.source_requests
-                if r.params["to"]["chain"] == destination.value
-                and r.params["to"]["token"] == NATIVE
-            ),
-            None,
+            (r for r in run.source_requests if self._delivers_native(run, r)), None
         )
         # A leg that already carries from.amount was swept before a retry.
         if leg is None or "amount" in leg.params["from"]:
             return
-        # Funds held before the run only ever pay for the raw quote.
-        surplus = self._received(run) - max(
-            self._raw_required(run), int(run.prior_received or 0)
-        )
-        if token == NATIVE:
-            # Leaves the quoted gas once more, in case gas costs more at send time.
-            surplus -= sum(
-                self._source_amount(r, NATIVE) - self._leg_input(r, NATIVE)
-                for r in run.source_requests
+        leg_input = self.bridge_manager.provider_for(leg).saved_amount(leg)
+        if leg_input is None:
+            self.logger.warning(f"[FUNDING RUN] {run.id} not swept: no saved quote")
+            return
+        try:
+            # Funds held before the run only ever pay for the raw quote.
+            surplus = self._received(run) - max(
+                self._raw_required(run),
+                self._source_leg_required(run),  # may differ after a retry
+                int(run.prior_received or 0),
             )
+            if token == NATIVE:
+                # Leaves the gas once more, in case it costs more at send time.
+                surplus -= self._native_gas(run)
+        except _QuoteError as e:
+            self.logger.warning(f"[FUNDING RUN] {run.id} leftover not swept: {e}")
+            return
         if surplus <= 0:
             return
         params = copy.deepcopy(leg.params)
-        params["from"]["amount"] = self._leg_input(leg, token) + surplus
+        promised = int(leg.params["to"]["amount"])
+        params["from"]["amount"] = leg_input + surplus
+        params["to"]["min_amount"] = promised
         if token == NATIVE:
             # A 1:1 native bridge sends to.amount; Relay ignores it on exact input.
             params["to"]["amount"] = params["from"]["amount"]
-        (fresh,) = self.bridge_manager.quote_requests([params]).provider_requests
-        promised = int(leg.params["to"]["amount"])
+        (fresh,) = self.bridge_manager.quote_requests(
+            [params], [BigInt(params["from"]["amount"])]
+        ).provider_requests
         if fresh.status != ProviderRequestStatus.QUOTE_DONE:
             reason = fresh.quote_data.message if fresh.quote_data else "quote failed"
         elif self.bridge_manager.provider_for(fresh).min_output(fresh) < promised:
             reason = f"it would deliver less than {promised}"
         else:
             run.unswept_to_amount = BigInt(promised)
+            if run.unswept_max_with_gas is None:
+                run.unswept_max_from_amount = self._unswept_limit(run, leg)
             self._replace_requests(run, {leg.id: fresh})
             return
         # The requested tokens still arrive; the leftover stays behind.
@@ -1592,12 +1715,40 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
             f"[FUNDING RUN] {run.id} leftover of {surplus} not swept: {reason}"
         )
 
-    def _leg_input(self, request: ProviderRequest, token: str) -> int:
-        """Source-token amount a request spends, without the gas it pays."""
-        if token != NATIVE:
-            return self._source_amount(request, token)
-        txs = self.bridge_manager.provider_for(request).get_txs(request)
-        return sum(int(tx.get("value", 0)) for _, tx in txs)
+    def _source_leg_required(self, run: FundingRun) -> int:
+        """Source-token amount that the current source requests and what is kept need."""
+        return (
+            int(run.usdc_gas_cap or 0)
+            + self._kept_amount(run, with_swap_buffer=True)
+            + sum(
+                self._reread_source_amount(r, run.source_token)
+                for r in run.source_requests
+            )
+        )
+
+    def _kept_amount(self, run: FundingRun, with_swap_buffer: bool = False) -> int:
+        """Source-token amount a same-chain run needs as it is, for its targets and swaps."""
+        if run.source_chain != run.destination_chain:
+            return 0
+        kept = int(run.net_targets.get(run.source_token, 0))
+        for request in run.swap_requests:
+            if request.params["from"]["token"] != run.source_token:
+                continue
+            # Not requirements(): its RPC calls can turn a good quote into a failed one.
+            provider = self.bridge_manager.provider_for(request)
+            amount = int(provider.saved_amount(request) or 0)
+            if with_swap_buffer:
+                amount = max(amount, int(provider.shown_limit(request) or 0))
+            kept += amount
+        return kept
+
+    def _native_gas(self, run: FundingRun) -> int:
+        """Gas that the source requests of a native run pay on top of their input."""
+        gas = 0
+        for request in run.source_requests:
+            saved = self.bridge_manager.provider_for(request).saved_amount(request)
+            gas += self._reread_source_amount(request, NATIVE) - int(saved or 0)
+        return gas
 
     def _send_user_op(self, run: FundingRun, requests: t.List[ProviderRequest]) -> None:
         source = Chain(run.source_chain)
@@ -1715,7 +1866,8 @@ class FundingRunManager:  # pylint: disable=too-many-instance-attributes,too-man
                 or _now()
                 > request.quote_data.timestamp + DEFAULT_BUNDLE_VALIDITY_PERIOD
             ):
-                provider.quote(request)
+                if not provider.fail_unseen(request):
+                    provider.quote(request)
             if request.status == ProviderRequestStatus.QUOTE_FAILED:
                 step.status = FundingStepStatus.FAILED
                 step.message = (

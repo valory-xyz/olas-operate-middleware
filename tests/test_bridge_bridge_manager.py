@@ -553,7 +553,8 @@ class TestBridgeManager:
         RUNNING_IN_CI and system() != "Linux",
         reason="Live on-chain RPC calls via Web3.HTTPProvider bypass VCR cassette interception on macOS/Windows CI runners.",
     )
-    @pytest.mark.vcr
+    # The quote check and the requirements build the same transactions.
+    @pytest.mark.vcr(allow_playback_repeats=True)
     @pytest.mark.parametrize(
         ("to_chain_enum", "expected_provider_cls", "expected_contract_adaptor_cls"),
         [
@@ -887,6 +888,8 @@ def _make_bare_manager(
     mgr._providers[MAYAN_PROVIDER_ID] = MagicMock(
         provider_id=MAYAN_PROVIDER_ID,
     )
+    for provider in mgr._providers.values():
+        t.cast(MagicMock, provider).fail_unseen.return_value = False
     return mgr
 
 
@@ -1014,7 +1017,7 @@ class TestQuoteBundleFallback:
         mgr = _make_bare_manager()
 
         # Primary relay provider fails
-        def relay_quote(req: ProviderRequest) -> None:
+        def relay_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1026,7 +1029,7 @@ class TestQuoteBundleFallback:
             status=ProviderRequestStatus.CREATED,
         )
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=60,
@@ -1060,7 +1063,7 @@ class TestQuoteBundleFallback:
         """A Relay ``RATE_LIMITED`` quote skips the live test even after Mayan answers."""
         mgr = _make_bare_manager()
 
-        def relay_quote(req: ProviderRequest) -> None:
+        def relay_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
             req.quote_data = QuoteData(
                 eta=None,
@@ -1074,7 +1077,7 @@ class TestQuoteBundleFallback:
 
         mgr._providers[RELAY_PROVIDER_ID].quote.side_effect = relay_quote
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
 
         mayan_mock = mgr._providers[MAYAN_PROVIDER_ID]
@@ -1107,7 +1110,7 @@ class TestQuoteBundleFallback:
         """Primary and all fallbacks fail → final status is QUOTE_FAILED."""
         mgr = _make_bare_manager()
 
-        def always_fail(req: ProviderRequest) -> None:
+        def always_fail(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1138,7 +1141,7 @@ class TestQuoteBundleFallback:
         """Primary fails, no fallback_provider_ids → stays QUOTE_FAILED."""
         mgr = _make_bare_manager()
 
-        def fail_quote(req: ProviderRequest) -> None:
+        def fail_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
         relay_mock = mgr._providers[RELAY_PROVIDER_ID]
@@ -1163,7 +1166,7 @@ class TestQuoteBundleFallback:
         """Primary succeeds → fallback providers never called."""
         mgr = _make_bare_manager()
 
-        def succeed_quote(req: ProviderRequest) -> None:
+        def succeed_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=60,
@@ -1234,7 +1237,7 @@ class TestQuoteBundleFallbackMultiRequest:
 
         call_count = {"relay": 0}
 
-        def relay_quote_alternating(req: ProviderRequest) -> None:
+        def relay_quote_alternating(req: ProviderRequest, **_: t.Any) -> None:
             call_count["relay"] += 1
             if call_count["relay"] == 1:
                 # req[0] succeeds
@@ -1259,7 +1262,7 @@ class TestQuoteBundleFallbackMultiRequest:
             status=ProviderRequestStatus.CREATED,
         )
 
-        def mayan_quote(req: ProviderRequest) -> None:
+        def mayan_quote(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=90,
@@ -1304,12 +1307,13 @@ class TestQuoteBundleFallbackMultiRequest:
         # Add a third mock provider for the 3-deep chain
         native_mock = MagicMock()
         native_mock.provider_id = "native-ethereum-to-base"
+        native_mock.fail_unseen.return_value = False
         mgr._providers["native-ethereum-to-base"] = native_mock
 
-        def always_fail(req: ProviderRequest) -> None:
+        def always_fail(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_FAILED
 
-        def mayan_succeed(req: ProviderRequest) -> None:
+        def mayan_succeed(req: ProviderRequest, **_: t.Any) -> None:
             req.status = ProviderRequestStatus.QUOTE_DONE
             req.quote_data = QuoteData(
                 eta=120,
