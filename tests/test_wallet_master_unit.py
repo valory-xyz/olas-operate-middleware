@@ -869,6 +869,31 @@ class TestCreateSafe:
         assert Chain.GNOSIS in wallet.safes
         assert wallet.safes[Chain.GNOSIS] == SAFE_ADDR
 
+    def test_safe_that_cannot_be_saved_is_not_funded(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """It is on-chain already, so the log keeps its address."""
+        wallet = _make_wallet(tmp_path)
+        wallet.store()
+        wallet._crypto = MagicMock()  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "ledger_api"),
+            patch.object(wallet, "resolve_new_safe_backup_owner"),
+            patch.object(wallet, "transfer") as transfer,
+            patch(
+                "operate.wallet.master.create_gnosis_safe",
+                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+            ),
+            patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
+        ):
+            result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+        assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+        transfer.assert_not_called()
+        assert (
+            f"Created the Master Safe {SAFE_ADDR} on gnosis in 0xtxhash" in caplog.text
+        )
+        assert EthereumMasterWallet.load(tmp_path).safes == {}
+
     def test_backup_owner_triggers_add_owner(self, tmp_path: Path) -> None:
         """Test that providing backup_owner calls add_owner."""
         wallet = _make_wallet(

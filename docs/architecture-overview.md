@@ -54,11 +54,12 @@ This is why the middleware is best understood as a coordinator rather than as a 
 | an agent's `deployment.json` | newest | defaults | defaults |
 
 - A file from a newer version is never damaged and never replaced: a shared one stops the start, an agent's one only makes that agent unusable.
-- A file that may not be read is never replaced.
+- A file that may not be read is never replaced. A backup that may not be read is not passed over for an older one or for defaults: it counts as a good backup that cannot be put in place.
 - A good backup that cannot be put in place stops the start for a shared file; an agent's `config.json` makes the agent unreadable.
 - An unreadable agent is not upgraded.
 - With no usable backup, the damaged file and its backups stay as they are, except for files that start from defaults.
 - The copy made at an upgrade holds `user.json`, `settings.json`, `pearl_store.json`, quickstart configs, `wallets/`, `keys/`, `wallet_recovery/`, `funding_runs/` and each agent's `config.json`, not the agents' own data. If it fails, the start goes on without it; links, special files (sockets, pipes, devices) and a quickstart or agent config that cannot be read are only left out.
+- The copy is made for a new major or minor version, not for a patch release.
 - An `operate.version` that may not be read is left alone, and no copy is made.
 
 ## Core system domains

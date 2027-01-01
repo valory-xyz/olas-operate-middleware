@@ -309,7 +309,6 @@ class ServiceManager:
         usable = []
         for service in self.get_all_services()[0]:
             try:
-                # Without the file, reading the deployment would write one
                 if Deployment.exists_at(service.path):
                     service.deployment  # pylint: disable=pointless-statement
                 usable.append(service)

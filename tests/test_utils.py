@@ -240,6 +240,34 @@ class TestReplaceFile:
         assert not path.is_symlink()
         assert target.read_text() == "old"
 
+    @pytest.mark.parametrize("operation", ["os.replace", "Path.unlink"])
+    def test_short_windows_lock_does_not_lose_the_write(
+        self, tmp_path: Path, operation: str
+    ) -> None:
+        """The replace, and the removal of a stale temporary file, are tried again."""
+        path = tmp_path / "file"
+        for file in (path, tmp_path / ".file.tmp"):
+            file.write_text("old")
+        original: t.Callable = os.replace if operation == "os.replace" else Path.unlink
+        tries: t.List[t.Any] = []
+
+        def _locked_once(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            tries.append(args)
+            if len(tries) == 1:
+                raise PermissionError("in use")
+            return original(*args, **kwargs)
+
+        with (
+            patch("operate.utils.platform.system", return_value="Windows"),
+            patch("operate.utils.time.sleep"),
+            patch(f"operate.utils.{operation}", _locked_once),
+        ):
+            replace_file_text(path, "new")
+
+        assert len(tries) == 2
+        assert path.read_text() == "new"
+        assert list(tmp_path.iterdir()) == [path]
+
     def test_is_disk_full(self) -> None:
         """Also for a wrapped error and for the errors copytree collects."""
         cause = OSError(errno.EDQUOT, "Quota exceeded")

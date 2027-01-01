@@ -183,6 +183,27 @@ def test_store_leaves_no_temporary_file(
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+def test_refused_replace_raises_for_a_resource_that_must_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The caller learns of it, the old content stays, and no backup is rotated."""
+    monkeypatch.setattr(Key, "_must_be_saved", True)
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
+    key.path = tmp_path / "key.json"
+    key.store()
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    key.private_key = "0xnew"
+
+    with (
+        patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
+        pytest.raises(PermissionError, match="in use"),
+    ):
+        key.store()
+
+    assert f"Could not replace {key.path}; it was not saved." in caplog.text
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
 def test_annotations_fallback_when_inspect_get_annotations_fails() -> None:
     """Test LocalResource._annotations falls back to __annotations__ when inspect fails."""
     expected = dict(getattr(Key, "__annotations__", {}))

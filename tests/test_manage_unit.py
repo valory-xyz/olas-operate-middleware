@@ -67,6 +67,15 @@ from operate.services.service import (
     SERVICE_CONFIG_VERSION,
 )
 
+from tests.stored_files import (
+    DEPLOYMENT,
+    DEPLOYMENT_FILE,
+    SERVICE_ID,
+    forbid_reads,
+    write_agent,
+    write_file,
+)
+
 _CHAIN = "gnosis"
 _RPC = "http://localhost:8545"
 
@@ -300,6 +309,34 @@ class TestValidateServicesAndJsonProperty:
             result = manager.json
 
         assert result == [{"name": "test"}]
+
+
+class TestStoredDeployment:
+    """An agent whose deployment file cannot be read, or is not there yet."""
+
+    @pytest.fixture
+    def manager(self, tmp_path: Path) -> ServiceManager:
+        """A manager over one stored agent without a deployment file."""
+        write_agent(tmp_path)
+        return _make_manager(tmp_path)
+
+    def test_json_lists_an_agent_with_a_forbidden_deployment(
+        self, tmp_path: Path, manager: ServiceManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Quickstart would create a second agent otherwise."""
+        write_file(tmp_path, DEPLOYMENT_FILE, DEPLOYMENT)
+        forbid_reads(monkeypatch, tmp_path / DEPLOYMENT_FILE)
+        assert manager.get_usable_services() == []
+        assert [service["service_config_id"] for service in manager.json] == [
+            SERVICE_ID
+        ]
+
+    def test_validity_of_an_agent_never_built_writes_nothing(
+        self, tmp_path: Path, manager: ServiceManager
+    ) -> None:
+        """It can be read on a full disk."""
+        assert manager.get_services_validity() == {SERVICE_ID: True}
+        assert not (tmp_path / DEPLOYMENT_FILE).exists()
 
 
 class TestExists:
@@ -3251,8 +3288,41 @@ class TestServiceMaintenance:
         drain_mock.assert_not_called()
         lock.release.assert_called_once_with()
 
+    # ── Section E: Lifecycle batching ────────────────────────────
 
-# ── Section E: Lifecycle batching ────────────────────────────
+    def test_skips_an_agent_with_a_forbidden_deployment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other agents are still looked at."""
+        chain_configs = {
+            "gnosis": {
+                "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
+                "chain_data": {
+                    "instances": [],
+                    "token": 1,  # nosec B105
+                    "multisig": "0x" + "3" * 40,
+                    "user_params": {
+                        "staking_program_id": "no_staking",
+                        "nft": "nft",
+                        "agent_id": 1,
+                        "cost_of_bond": "1",
+                        "fund_requirements": {},
+                    },
+                },
+            }
+        }
+        for service_id in (SERVICE_ID, "sc-2"):
+            write_agent(tmp_path, service_id, chain_configs=chain_configs)
+        write_file(tmp_path, DEPLOYMENT_FILE, DEPLOYMENT)
+        forbid_reads(monkeypatch, tmp_path / DEPLOYMENT_FILE)
+        manager = _make_manager(tmp_path)
+        manager.wallet_manager.load.return_value.safes = {}
+        # Without a Safe on the chain, an agent that was looked at is skipped.
+        assert manager.service_maintenance() == {
+            "processed": [],
+            "skipped": ["sc-2:gnosis"],
+            "failed": [],
+        }
 
 
 class TestTerminateAndUnbond:

@@ -243,7 +243,14 @@ def _state_of(path: Path, rule: _FileRule) -> _FileState:
         logger.error(
             f"{path} is damaged: not valid JSON at line {e.lineno} column {e.colno}."
         )
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ) as e:
         # Only the type: the message can hold what the file says.
         logger.error(f"{path} is damaged: {type(e).__name__}.")
     return _FileState.DAMAGED
@@ -341,6 +348,9 @@ class StartupFilesCheck:
         backups = _backups_of(path)
         for backup in backups if rule.any_backup else backups[:1]:
             backup_state = _state_of(backup, rule)
+            if backup_state is _FileState.FORBIDDEN:
+                # It may be good, so neither an older one nor the defaults take its place.
+                return _FileState.NOT_RESTORED
             if backup_state not in (_FileState.READABLE, _FileState.NEWER):
                 continue
             try:
@@ -409,7 +419,7 @@ def _not_regular(folder: str, names: t.List[str]) -> t.Set[str]:
 
 
 def make_upgrade_copy(home: Path, target: Path) -> None:
-    """Copy the files a user cannot do without to ``target``, all or nothing; only links, special files and an agent's or quickstart's config that cannot be read are left out."""
+    """Make the upgrade copy of ``home`` at ``target``; docs/architecture-overview.md lists what it holds and leaves out."""
     partial = target.with_name(f"{target.name}.tmp")
     try:
         shutil.rmtree(partial, ignore_errors=True)

@@ -80,6 +80,13 @@ from operate.wallet.master import (
 from operate.wallet.wallet_recovery_manager import WalletRecoveryError
 
 from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+from tests.stored_files import (
+    DEPLOYMENT,
+    DEPLOYMENT_FILE,
+    forbid_reads,
+    write_agent,
+    write_file,
+)
 from tests.test_deployment_runner_unit2 import _free_tcp_port, _spawn_listener
 
 # Test-only password fixtures. These are not credentials; they are arbitrary
@@ -302,10 +309,29 @@ class TestOperateAppMissingCoverage:
         assert result["version"] == __version__
         assert result["home"] == str(obj._path)
 
+    # ═══════════════════════════════════════════════════════════════════════════════
+    # 3. create_app() infrastructure — nested functions & middleware
+    # ═══════════════════════════════════════════════════════════════════════════════
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# 3. create_app() infrastructure — nested functions & middleware
-# ═══════════════════════════════════════════════════════════════════════════════
+    def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its keys are discarded too, so it needs new ones."""
+        home = tmp_path / OPERATE
+        config = write_agent(home, agent_addresses=["0xold"])
+        write_file(home, DEPLOYMENT_FILE, DEPLOYMENT)
+        app = OperateApp(home=home)
+        forbid_reads(monkeypatch, home / DEPLOYMENT_FILE)
+        with (
+            patch.object(
+                type(app.wallet_manager), "is_mnemonic_valid", return_value=True
+            ),
+            patch.object(type(app.wallet_manager), "update_password_with_mnemonic"),
+            patch.object(OperateApp, "user_account", new_callable=PropertyMock),
+        ):
+            app.update_password_with_mnemonic("a phrase", "new-password")
+        (address,) = json.loads(config.read_text())["agent_addresses"]
+        assert (home / "keys" / address).exists()
 
 
 class TestCreateAppInfra:

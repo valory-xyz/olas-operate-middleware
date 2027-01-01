@@ -378,6 +378,7 @@ class EthereumMasterWallet(
 
     _file = ledger_type.config_file
     _key = ledger_type.key_file
+    _must_be_saved = True  # It holds the addresses of the Safes.
     _crypto_cls = EthereumCrypto
     # Wallets are loaded afresh per request, so the writers of the mnemonic file share a class-level lock.
     _mnemonic_file_lock = threading.Lock()
@@ -1028,9 +1029,10 @@ class EthereumMasterWallet(
             raise FileExistsError(f"Wallet file already exists at {eoa_wallet_path}.")
 
         # It holds the Safes, and may be there without its key.
-        if (path / cls._file).exists():
+        wallet_config_path = path / cls._file
+        if wallet_config_path.exists():
             raise FileExistsError(
-                f"Wallet config already exists at {path / cls._file}."
+                f"Wallet config already exists at {wallet_config_path}."
             )
 
         if eoa_mnemonic_path.exists():
@@ -1292,7 +1294,13 @@ class EthereumMasterWallet(
             )
             self.safe_chains.append(chain)
             self.safes[chain] = safe
-            self.store()
+            try:
+                self.store()
+            except Exception:
+                logger.error(
+                    f"Created the Master Safe {safe} on {chain.value} in {tx_hash}, but could not save it."
+                )
+                raise
 
         # Prefer explicitly provided backup_owner; fall back to canonical
         effective_backup_owner = (

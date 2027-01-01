@@ -48,6 +48,8 @@ from operate.services.service import (
     mkdirs,
 )
 
+from tests.stored_files import write_agent
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -136,6 +138,28 @@ class TestDetermineAgentId:
         """Test that unrecognised names return the trader agent ID."""
         assert Service.determine_agent_id("My Custom Agent") == AGENT_TYPE_IDS["trader"]
         assert Service.determine_agent_id("") == AGENT_TYPE_IDS["trader"]
+
+
+# ---------------------------------------------------------------------------
+# Service.store
+# ---------------------------------------------------------------------------
+
+
+class TestStore:
+    """Tests for Service.store()."""
+
+    def test_refused_replace_raises(self, tmp_path: Path) -> None:
+        """A minted token must not go on with its id in memory only."""
+        config = write_agent(tmp_path)
+        before = config.read_bytes()
+        service = Service.load(config.parent)
+        service.description = "changed"
+        with (
+            patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
+            pytest.raises(PermissionError, match="in use"),
+        ):
+            service.store()
+        assert config.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------

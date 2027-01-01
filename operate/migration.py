@@ -32,6 +32,7 @@ from aea_ledger_ethereum import EthereumCrypto
 from web3 import Web3
 
 from operate.constants import (
+    DEPLOYMENT_DIR,
     PEARL_STORE_JSON,
     QUICKSTART_CONFIG_GLOB,
     USER_JSON,
@@ -213,7 +214,7 @@ class MigrationManager:
                 path,
                 backup_path,
                 ignore=lambda folder, _: (
-                    {"deployment"} if Path(folder) == path else set()
+                    {DEPLOYMENT_DIR} if Path(folder) == path else set()
                 ),
             )
         except BaseException:

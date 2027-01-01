@@ -47,6 +47,8 @@ class LocalResource:
     """Initialize local resource."""
 
     _file: t.Optional[str] = None
+    # Whether a save that is refused raises; otherwise it is only logged.
+    _must_be_saved: bool = False
 
     def __init__(self, path: t.Optional[Path] = None) -> None:
         """Initialize local resource."""
@@ -141,9 +143,9 @@ class LocalResource:
                 tmp_path.write_text(json.dumps(self.json, indent=2), encoding="utf-8")
                 is_written = True
         except (PermissionError, FileNotFoundError):
-            if not is_written:
-                raise
             logger.error(f"Could not replace {path}; it was not saved.", exc_info=True)
+            if self._must_be_saved or not is_written:
+                raise
 
         self.load(self.path)  # Validate before making backup
 
@@ -157,7 +159,7 @@ class LocalResource:
         safe_file_operation(shutil.copy2, path, bak0)
 
     def store_confirmed(self) -> None:
-        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
+        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` may skip a replace it cannot do."""
         self.store()
         if type(self).load(t.cast(Path, self.path)).json != self.json:
             raise OSError(f"{self.path} was not written.")

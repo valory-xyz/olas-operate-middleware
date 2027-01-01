@@ -23,10 +23,12 @@ import errno
 import json
 import os
 import shutil
+import stat
 import typing as t
 from contextlib import contextmanager
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -36,7 +38,7 @@ from operate.cli import OperateApp, _daemon, create_app
 from operate.constants import OPERATE, VERSION_FILE
 from operate.migration import DEFAULT_TRADER_ENV_VARS
 from operate.operate_types import DeploymentStatus, LedgerType
-from operate.services.service import SERVICE_CONFIG_VERSION, Service
+from operate.services.service import Service
 from operate.startup_files import (
     StartFailure,
     StartFailureCode,
@@ -48,9 +50,18 @@ from operate.utils import is_disk_full
 from operate.wallet.master import EthereumMasterWallet
 
 from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+from tests.stored_files import (
+    DEPLOYMENT,
+    DEPLOYMENT_FILE,
+    SERVICE,
+    SERVICE_FILE,
+    SERVICE_ID,
+    forbid_reads,
+    write_agent,
+    write_file,
+)
 
 PASSWORD = "correct-password"  # nosec B105
-SERVICE_ID = "sc-1"
 
 USER = {"password_hash": "some-hash"}  # nosec B105
 WALLET: t.Dict[str, t.Any] = {
@@ -63,25 +74,8 @@ WALLET: t.Dict[str, t.Any] = {
 }
 STORE = {"version": 1, "data": {"autoRun": {"enabled": True}}}
 SETTINGS = {"version": 1, "eoa_topups": {"gnosis": {"0x" + "0" * 40: "123"}}}
-SERVICE = {
-    "name": "an agent",
-    "version": SERVICE_CONFIG_VERSION,
-    "service_config_id": SERVICE_ID,
-    "package_path": "package",
-    "hash": "bafybei",
-    "hash_history": {},
-    "agent_release": {},
-    "agent_addresses": [],
-    "home_chain": "gnosis",
-    "chain_configs": {},
-    "description": "",
-    "env_variables": {},
-}
-DEPLOYMENT = {"status": 1, "nodes": {"agent": [], "tendermint": []}}
 
 WALLET_FILE = "wallets/ethereum.json"
-SERVICE_FILE = f"services/{SERVICE_ID}/config.json"
-DEPLOYMENT_FILE = f"services/{SERVICE_ID}/deployment.json"
 GOOD: t.Dict[str, t.Dict[str, t.Any]] = {
     "user.json": USER,
     WALLET_FILE: WALLET,
@@ -98,16 +92,6 @@ DAMAGED = [
     "\x00\x00",
     pytest.param("[" * 200_000, id="deeply nested"),
 ]
-
-
-def _write(home: Path, file: str, content: t.Any) -> Path:
-    """Write ``content``, as JSON unless it is text already."""
-    path = home / file
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        content if isinstance(content, str) else json.dumps(content), encoding="utf-8"
-    )
-    return path
 
 
 def _snapshot(home: Path) -> t.Dict[str, bytes]:
@@ -155,21 +139,6 @@ def _locked_once(operation: str) -> t.Iterator[None]:
     assert len(tries) > 1
 
 
-def _forbid(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
-    """Refuse every read of ``path``, as the system does without the permission."""
-    for name in ("read_bytes", "read_text", "open"):
-        original = getattr(Path, name)
-
-        def _refuse(
-            self: Path, *args: t.Any, _original: t.Any = original, **kwargs: t.Any
-        ) -> t.Any:
-            if self == path:
-                raise PermissionError(errno.EACCES, "Permission denied")
-            return _original(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, name, _refuse)
-
-
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     """An operate home with one good file of each kind, already started by this version."""
@@ -177,13 +146,9 @@ def home(tmp_path: Path) -> Path:
     for folder in ("services", "keys", "wallets"):
         (path / folder).mkdir(parents=True)
     for file, content in GOOD.items():
-        _write(path, file, content)
-    _write(
-        path,
-        f"services/{SERVICE_ID}/package/service.yaml",
-        "{author: a, name: b, version: 0.1.0}",
-    )
-    _write(path, VERSION_FILE, "0.0.0")
+        write_file(path, file, content)
+    write_agent(path)
+    write_file(path, VERSION_FILE, "0.0.0")
     return path
 
 
@@ -216,8 +181,8 @@ class TestRestore:
         if content is None:
             (home / file).unlink()
         else:
-            _write(home, file, content)
-        backup = _write(home, f"{file}.0.bak", GOOD[file])
+            write_file(home, file, content)
+        backup = write_file(home, f"{file}.0.bak", GOOD[file])
 
         _check(home)
 
@@ -229,12 +194,12 @@ class TestRestore:
         self, home: Path, file: str, position: int
     ) -> None:
         """The newest readable one of the five is used."""
-        _write(home, file, "")
+        write_file(home, file, "")
         for i in range(position):
-            _write(home, f"{file}.{i}.bak", "")
-        backup = _write(home, f"{file}.{position}.bak", GOOD[file])
+            write_file(home, f"{file}.{i}.bak", "")
+        backup = write_file(home, f"{file}.{position}.bak", GOOD[file])
         if position < 4:
-            _write(home, f"{file}.4.bak", {**GOOD[file], "stale": True})
+            write_file(home, f"{file}.4.bak", {**GOOD[file], "stale": True})
 
         _check(home)
 
@@ -242,9 +207,9 @@ class TestRestore:
 
     def test_agent_never_uses_an_older_backup(self, home: Path) -> None:
         """The agent is unusable, and every file stays as it was."""
-        _write(home, SERVICE_FILE, "")
-        _write(home, f"{SERVICE_FILE}.0.bak", "{")
-        _write(home, f"{SERVICE_FILE}.1.bak", SERVICE)
+        write_file(home, SERVICE_FILE, "")
+        write_file(home, f"{SERVICE_FILE}.0.bak", "{")
+        write_file(home, f"{SERVICE_FILE}.1.bak", SERVICE)
         before = _snapshot(home)
         assert StartupFilesCheck(home).run() == {SERVICE_ID}
         assert _snapshot(home) == before
@@ -254,9 +219,9 @@ class TestRestore:
         self, home: Path, file: str
     ) -> None:
         """With the newest backup damaged too, the start stops and every file stays as it was."""
-        _write(home, file, "")
-        _write(home, f"{file}.0.bak", "{")
-        _write(home, f"{file}.1.bak", GOOD[file])
+        write_file(home, file, "")
+        write_file(home, f"{file}.0.bak", "{")
+        write_file(home, f"{file}.1.bak", GOOD[file])
         before = _snapshot(home)
 
         failure = _failure(home)
@@ -268,7 +233,7 @@ class TestRestore:
 
     def test_damaged_store_without_backup_stops(self, home: Path) -> None:
         """The user's choices are never replaced with defaults."""
-        _write(home, "pearl_store.json", {"version": 1})
+        write_file(home, "pearl_store.json", {"version": 1})
         assert str(_failure(home)) == "FILE_UNREADABLE: pearl_store.json"
 
     def test_missing_store_with_damaged_backups_is_logged(
@@ -276,33 +241,39 @@ class TestRestore:
     ) -> None:
         """The start goes on, but the lost choices leave a trace."""
         (home / "pearl_store.json").unlink()
-        _write(home, "pearl_store.json.0.bak", "")
+        write_file(home, "pearl_store.json.0.bak", "")
         _check(home)
         assert "pearl_store.json is missing, and no backup" in caplog.text
 
     def test_lowest_numbered_backup_is_the_newest(self, home: Path) -> None:
         """A crash while backups rotate can leave no `.0.bak`."""
-        _write(home, "user.json", "")
-        backup = _write(home, "user.json.1.bak", USER)
+        write_file(home, "user.json", "")
+        backup = write_file(home, "user.json.1.bak", USER)
         _check(home)
         assert (home / "user.json").read_bytes() == backup.read_bytes()
 
     @pytest.mark.parametrize(
-        "content", ["", {**SETTINGS, "eoa_topups": []}, {**SETTINGS, "version": 0}]
+        "content",
+        [
+            "",
+            {**SETTINGS, "eoa_topups": []},
+            {**SETTINGS, "eoa_topups": {"gnosis": {"0x" + "0" * 40: float("inf")}}},
+            {**SETTINGS, "version": 0},
+        ],
     )
     def test_settings_start_from_defaults(
         self, home: Path, content: t.Any, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Damaged settings without a usable backup are removed, so the defaults apply."""
-        _write(home, "settings.json", content)
-        _write(home, "settings.json.0.bak", "")
+        write_file(home, "settings.json", content)
+        write_file(home, "settings.json.0.bak", "")
         _check(home)
         assert not (home / "settings.json").exists()
         assert "Starting from defaults" in caplog.text
 
     def test_defaults_that_cannot_replace_the_file(self, home: Path) -> None:
         """A damaged file that stays would be read again."""
-        _write(home, "settings.json", "")
+        write_file(home, "settings.json", "")
         with patch.object(Path, "unlink", side_effect=PermissionError):
             assert _failure(home).file == Path("settings.json")
 
@@ -314,8 +285,8 @@ class TestRestore:
         self, home: Path, file: str, is_missing: bool
     ) -> None:
         """Defaults or an empty store would take the place of a good backup."""
-        _write(home, f"{file}.0.bak", GOOD[file])
-        _write(home, file, "")
+        write_file(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, file, "")
         if is_missing:
             (home / file).unlink()
         before = _snapshot(home)
@@ -326,8 +297,8 @@ class TestRestore:
     def test_failed_restore_of_an_agent(self, home: Path) -> None:
         """The start goes on, and only a failed `config.json` makes the agent unreadable."""
         for file in (SERVICE_FILE, DEPLOYMENT_FILE):
-            _write(home, file, "")
-            _write(home, f"{file}.0.bak", GOOD[file])
+            write_file(home, file, "")
+            write_file(home, f"{file}.0.bak", GOOD[file])
             before = _snapshot(home)
             with patch("operate.utils.os.replace", side_effect=PermissionError):
                 unreadable = StartupFilesCheck(home).run()
@@ -340,9 +311,8 @@ class TestRestore:
         [
             *(
                 (WALLET_FILE, name)
-                for name in ("address", "safe_chains", "ledger_type")
+                for name in ("address", "safes", "safe_chains", "ledger_type")
             ),
-            (WALLET_FILE, "safes"),
             *((SERVICE_FILE, name) for name in SERVICE if name != "version"),
             ("user.json", "password_hash"),
             ("settings.json", "eoa_topups"),
@@ -354,8 +324,8 @@ class TestRestore:
         self, home: Path, file: str, field: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A file without one of its fields is damaged, and the log says why."""
-        _write(home, file, {k: v for k, v in GOOD[file].items() if k != field})
-        backup = _write(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, file, {k: v for k, v in GOOD[file].items() if k != field})
+        backup = write_file(home, f"{file}.0.bak", GOOD[file])
         _check(home)
         assert (home / file).read_bytes() == backup.read_bytes()
         assert f"{home / file} is damaged: " in caplog.text
@@ -374,7 +344,7 @@ class TestRestore:
         self, home: Path, content: str, reason: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Support sees what was wrong, never what the file says."""
-        _write(home, "user.json", content)
+        write_file(home, "user.json", content)
         assert _failure(home).file == Path("user.json")
         assert f"user.json is damaged: {reason}" in caplog.text
         assert "file-content" not in caplog.text
@@ -383,7 +353,7 @@ class TestRestore:
         self, home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An error's message can hold the value, so only its type is logged."""
-        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": "file-content"})
+        write_file(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": "file-content"})
         _check(home)
         assert "deployment.json is damaged: ValueError." in caplog.text
         assert "file-content" not in caplog.text
@@ -392,7 +362,7 @@ class TestRestore:
         self, home: Path
     ) -> None:
         """The removal is tried again."""
-        _write(home, "settings.json", "")
+        write_file(home, "settings.json", "")
         with _locked_once("unlink"):
             _check(home)
         assert not (home / "settings.json").exists()
@@ -400,8 +370,8 @@ class TestRestore:
     @pytest.mark.parametrize("file", ["user.json", SERVICE_FILE])
     def test_disk_full_while_restoring(self, home: Path, file: str) -> None:
         """The start stops, and the original file stays as it was."""
-        _write(home, file, "{")
-        _write(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, file, "{")
+        write_file(home, f"{file}.0.bak", GOOD[file])
         before = _snapshot(home)
         with (
             patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
@@ -445,17 +415,17 @@ class TestOlderFormats:
         self, home: Path, file: str, old: t.Any, upgraded: t.Any, from_backup: bool
     ) -> None:
         """Also when it came from a backup older than the last upgrade."""
-        _write(home, f"{file}.0.bak" if from_backup else file, old)
+        write_file(home, f"{file}.0.bak" if from_backup else file, old)
         if from_backup:
-            _write(home, file, "")
-        _write(home, "wallets/ethereum.txt", "key")
+            write_file(home, file, "")
+        write_file(home, "wallets/ethereum.txt", "key")
         OperateApp(home=home)
         assert json.loads((home / file).read_text()) == upgraded
 
     def test_old_service_config_is_readable(self, home: Path) -> None:
         """Only the fields every version had are asked of it."""
-        _write(home, SERVICE_FILE, {"name": "an agent", "hash": "bafybei"})
-        _write(home, f"{SERVICE_FILE}.0.bak", SERVICE)
+        write_file(home, SERVICE_FILE, {"name": "an agent", "hash": "bafybei"})
+        write_file(home, f"{SERVICE_FILE}.0.bak", SERVICE)
         before = _snapshot(home)
         _check(home)
         assert _snapshot(home) == before
@@ -475,10 +445,10 @@ class TestForbiddenAndNewer:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Its backup is not used, and the system's reason is logged."""
-        _write(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, f"{file}.0.bak", GOOD[file])
         before = _snapshot(home)
         with monkeypatch.context() as context:
-            _forbid(context, home / file)
+            forbid_reads(context, home / file)
             failure = _failure(home)
         assert (failure.code, failure.file) == (
             StartFailureCode.FILE_UNREADABLE,
@@ -487,15 +457,38 @@ class TestForbiddenAndNewer:
         assert "Permission denied" in caplog.text
         assert _snapshot(home) == before
 
+    @pytest.mark.parametrize("is_missing", [True, False])
+    @pytest.mark.parametrize(
+        "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
+    )
+    def test_forbidden_backup_stops(
+        self, home: Path, file: str, is_missing: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It may be good, so no older backup, defaults or empty file take its place."""
+        write_file(home, file, "")
+        if is_missing:
+            (home / file).unlink()
+        write_file(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, f"{file}.1.bak", GOOD[file])
+        before = _snapshot(home)
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / f"{file}.0.bak")
+            failure = _failure(home)
+        assert (failure.code, failure.file) == (
+            StartFailureCode.FILE_UNREADABLE,
+            Path(file),
+        )
+        assert _snapshot(home) == before
+
     @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
     def test_newer_shared_file_stops(
         self, home: Path, file: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Also without today's fields, and before anything else is restored."""
-        _write(home, file, {"version": 99})
-        _write(home, f"{file}.0.bak", GOOD[file])
-        _write(home, "user.json", "")
-        _write(home, "user.json.0.bak", USER)
+        write_file(home, file, {"version": 99})
+        write_file(home, f"{file}.0.bak", GOOD[file])
+        write_file(home, "user.json", "")
+        write_file(home, "user.json.0.bak", USER)
         before = _snapshot(home)
         assert _failure(home).line == 'PEARL_START_FAILURE {"code": "NEWER_VERSION"}'
         assert f"{file} is from a newer version" in caplog.text
@@ -503,9 +496,9 @@ class TestForbiddenAndNewer:
 
     def test_newer_backup_of_a_damaged_shared_file(self, home: Path) -> None:
         """The data was last used by a newer version, so older backups are not."""
-        _write(home, "pearl_store.json", "")
-        _write(home, "pearl_store.json.0.bak", {"version": 99})
-        _write(home, "pearl_store.json.1.bak", STORE)
+        write_file(home, "pearl_store.json", "")
+        write_file(home, "pearl_store.json.0.bak", {"version": 99})
+        write_file(home, "pearl_store.json.1.bak", STORE)
         assert _failure(home).code is StartFailureCode.NEWER_VERSION
 
 
@@ -515,7 +508,7 @@ class TestMissingWallet:
     @pytest.fixture
     def unfinished(self, empty_home: Path) -> Path:
         """A home where only the account was created."""
-        _write(empty_home, "user.json", USER)
+        write_file(empty_home, "user.json", USER)
         return empty_home
 
     @pytest.mark.parametrize(
@@ -532,7 +525,7 @@ class TestMissingWallet:
     ) -> None:
         """Whichever step was reached, nothing is deleted and a wallet can be created."""
         for name in leftovers:
-            _write(unfinished, f"wallets/{name}", name)
+            write_file(unfinished, f"wallets/{name}", name)
 
         app = OperateApp(home=unfinished)
 
@@ -547,7 +540,7 @@ class TestMissingWallet:
 
     def test_short_windows_lock_does_not_stop_the_move(self, unfinished: Path) -> None:
         """The rename is tried again."""
-        _write(unfinished, "wallets/ethereum.txt", "key")
+        write_file(unfinished, "wallets/ethereum.txt", "key")
         with _locked_once("rename"):
             _check(unfinished)
         (aside,) = (unfinished / "wallets").iterdir()
@@ -555,7 +548,7 @@ class TestMissingWallet:
 
     def test_nothing_to_move(self, unfinished: Path) -> None:
         """Earlier leftovers stay where they are."""
-        _write(unfinished, "wallets/incomplete_1/ethereum.txt", "x")
+        write_file(unfinished, "wallets/incomplete_1/ethereum.txt", "x")
         before = _snapshot(unfinished)
         _check(unfinished)
         assert _snapshot(unfinished) == before
@@ -566,17 +559,27 @@ class TestMissingWallet:
         _check(unfinished)
         assert not (unfinished / "wallets").exists()
 
-    @pytest.mark.parametrize("file", ["keys/0x1", SERVICE_FILE, f"{WALLET_FILE}.0.bak"])
+    @pytest.mark.parametrize(
+        ("file", "sign"),
+        [
+            ("keys/0x1", "keys"),
+            (SERVICE_FILE, "services"),
+            (f"{WALLET_FILE}.0.bak", "a backup of it"),
+        ],
+    )
     def test_lost_wallet_stops(
-        self, unfinished: Path, file: str, caplog: pytest.LogCaptureFixture
+        self, unfinished: Path, file: str, sign: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Keys, agents or a backup say that the wallet was finished; nothing moves."""
-        _write(unfinished, "wallets/ethereum.txt", "key")
-        _write(unfinished, file, "")
+        write_file(unfinished, "wallets/ethereum.txt", "key")
+        write_file(unfinished, file, "")
         before = _snapshot(unfinished)
         assert _failure(unfinished).file == Path(WALLET_FILE)
         assert _snapshot(unfinished) == before
-        assert "ethereum.json is missing, but there is data of" in caplog.text
+        assert (
+            f"ethereum.json is missing, but there is data of a finished wallet: {sign}."
+            in caplog.text
+        )
 
     @pytest.mark.parametrize(
         "failing_write",
@@ -617,8 +620,8 @@ class TestMissingWallet:
         """Its files may hold funds, so the creation is refused instead."""
         app = create_app(home=unfinished, launch=TEST_LAUNCH_CONFIG)
         app.state.operate.password = PASSWORD
-        _write(unfinished, "wallets/ethereum.mnemonic.json", "x")
-        _write(unfinished, file, "{}")
+        write_file(unfinished, "wallets/ethereum.mnemonic.json", "x")
+        write_file(unfinished, file, "{}")
         with launch_client(app) as client:
             before = _snapshot(unfinished / "wallets")
             response = client.post("/api/wallet", json={"ledger_type": "ethereum"})
@@ -646,10 +649,10 @@ class TestAgents:
     def test_unreadable_agents(self, home: Path, content: t.Any) -> None:
         """One is unreadable, the other still works."""
         other = "services/sc-2/config.json"
-        _write(home, "services/sc-2/package/keep", "")
+        write_file(home, "services/sc-2/package/keep", "")
         if content is not None:
-            _write(home, other, content)
-        _write(home, "services/a-file", "")
+            write_file(home, other, content)
+        write_file(home, "services/a-file", "")
         assert self._validity(home) == (
             {SERVICE_ID: True, "sc-2": False},
             [SERVICE_ID],
@@ -660,8 +663,8 @@ class TestAgents:
         self, home: Path, file: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The agent is unreadable, and its backup is not used."""
-        _write(home, f"{file}.0.bak", GOOD[file])
-        _forbid(monkeypatch, home / file)
+        write_file(home, f"{file}.0.bak", GOOD[file])
+        forbid_reads(monkeypatch, home / file)
         assert self._validity(home) == ({SERVICE_ID: False}, [])
 
     @pytest.mark.parametrize(
@@ -669,9 +672,9 @@ class TestAgents:
     )
     def test_newer_agent(self, home: Path, content: t.Any) -> None:
         """Its files are left for the newer version."""
-        config = _write(home, SERVICE_FILE, content)
-        _write(home, f"{SERVICE_FILE}.0.bak", SERVICE)
-        deployment = _write(home, DEPLOYMENT_FILE, {"another": "format"})
+        config = write_file(home, SERVICE_FILE, content)
+        write_file(home, f"{SERVICE_FILE}.0.bak", SERVICE)
+        deployment = write_file(home, DEPLOYMENT_FILE, {"another": "format"})
         before = config.read_bytes(), deployment.read_bytes()
         assert self._validity(home) == ({SERVICE_ID: "newer_version"}, [])
         assert (config.read_bytes(), deployment.read_bytes()) == before
@@ -681,9 +684,9 @@ class TestAgents:
     )
     def test_deployment_starts_from_defaults(self, home: Path, content: t.Any) -> None:
         """The agent stays readable."""
-        _write(home, DEPLOYMENT_FILE, content)
-        _write(home, f"{DEPLOYMENT_FILE}.0.bak", "")
-        _write(home, f"{DEPLOYMENT_FILE}.1.bak", DEPLOYMENT)
+        write_file(home, DEPLOYMENT_FILE, content)
+        write_file(home, f"{DEPLOYMENT_FILE}.0.bak", "")
+        write_file(home, f"{DEPLOYMENT_FILE}.1.bak", DEPLOYMENT)
         _check(home)
         assert not (home / DEPLOYMENT_FILE).exists()
         assert self._validity(home) == ({SERVICE_ID: True}, [SERVICE_ID])
@@ -698,99 +701,50 @@ class TestAgents:
         package = home / f"services/{SERVICE_ID}/package/service.yaml"
         package.unlink()
         if content is not None:
-            _write(home, f"services/{SERVICE_ID}/package/service.yaml", content)
+            write_file(home, f"services/{SERVICE_ID}/package/service.yaml", content)
         with patch(
             "operate.services.service.download_verified", side_effect=ConnectionError
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
 
     def test_deployment_that_fails_to_load_does_not_stop_the_start(
-        self, home: Path
+        self, home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Whatever the check could not foresee is logged for that agent only."""
         with patch(
             "operate.services.service.Deployment.load", side_effect=KeyError("status")
         ):
             assert self._validity(home) == ({SERVICE_ID: False}, [])
+        assert f"Cannot read the deployment of {SERVICE_ID}." in caplog.text
+
+    def test_folder_of_no_agent_is_left_alone(self, home: Path) -> None:
+        """Neither restored from its backup nor given defaults."""
+        write_file(home, "services/other/config.json", "")
+        write_file(home, "services/other/config.json.0.bak", SERVICE)
+        write_file(home, "services/other/deployment.json", "")
+        before = _snapshot(home)
+        assert StartupFilesCheck(home).run() == set()
+        assert _snapshot(home) == before
 
     def test_one_forbidden_deployment_hides_no_other(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The other agents' deployments are still answered."""
-        _write(
+        write_file(
             home, "services/sc-2/config.json", {**SERVICE, "service_config_id": "sc-2"}
         )
-        _write(home, "services/sc-2/package/keep", "")
-        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
+        write_file(home, "services/sc-2/package/keep", "")
+        forbid_reads(monkeypatch, home / DEPLOYMENT_FILE)
         with launch_client(create_app(home=home, launch=TEST_LAUNCH_CONFIG)) as client:
             answer = client.get("/api/v2/services/deployment")
         assert list(answer.json()) == ["sc-2"]
-
-    def test_maintenance_skips_an_agent_with_a_forbidden_deployment(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The other agents are still looked at."""
-        chain_configs = {
-            "gnosis": {
-                "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
-                "chain_data": {
-                    "instances": [],
-                    "token": 1,  # nosec B105
-                    "multisig": "0x" + "3" * 40,
-                    "user_params": {
-                        "staking_program_id": "no_staking",
-                        "nft": "nft",
-                        "agent_id": 1,
-                        "cost_of_bond": "1",
-                        "fund_requirements": {},
-                    },
-                },
-            }
-        }
-        for service_id in (SERVICE_ID, "sc-2"):
-            config = {"service_config_id": service_id, "chain_configs": chain_configs}
-            _write(home, f"services/{service_id}/config.json", {**SERVICE, **config})
-            _write(home, f"services/{service_id}/package/keep", "")
-        app = OperateApp(home=home)
-        app.password = PASSWORD
-        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
-        result = app.service_manager().service_maintenance()
-        # Without a Safe on the chain, an agent that was looked at is skipped.
-        assert result == {"processed": [], "skipped": ["sc-2:gnosis"], "failed": []}
-
-    def test_quickstart_finds_an_agent_with_a_forbidden_deployment(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A second agent would be created otherwise."""
-        manager = OperateApp(home=home).service_manager()
-        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
-        assert [service["service_config_id"] for service in manager.json] == [
-            SERVICE_ID
-        ]
-
-    def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Its keys are discarded too, so it needs new ones."""
-        _write(home, SERVICE_FILE, {**SERVICE, "agent_addresses": ["0xold"]})
-        app = OperateApp(home=home)
-        _forbid(monkeypatch, home / DEPLOYMENT_FILE)
-        with (
-            patch.object(
-                type(app.wallet_manager), "is_mnemonic_valid", return_value=True
-            ),
-            patch.object(type(app.wallet_manager), "update_password_with_mnemonic"),
-        ):
-            app.update_password_with_mnemonic("a phrase", "new-password")
-        (address,) = json.loads((home / SERVICE_FILE).read_text())["agent_addresses"]
-        assert (home / "keys" / address).exists()
 
     @pytest.mark.parametrize("folder", [SERVICE_ID, "bafybeiold"])
     def test_unreadable_agent_is_not_upgraded(self, home: Path, folder: str) -> None:
         """A trader's missing variables are not added to it, and it is not copied."""
         config = {**SERVICE, "name": "trader"}
         del config["agent_addresses"]
-        _write(home, f"services/{folder}/config.json", config)
+        write_file(home, f"services/{folder}/config.json", config)
         before = _snapshot(home)
         OperateApp(home=home)
         assert _snapshot(home) == before
@@ -817,7 +771,7 @@ class TestAccountStatus:
     @pytest.mark.parametrize("folder", ["wallets", "keys", f"services/{SERVICE_ID}"])
     def test_missing(self, empty_home: Path, folder: str) -> None:
         """Other data means the account file was lost, so no account is created."""
-        _write(empty_home, f"{folder}/a-file", "x")
+        write_file(empty_home, f"{folder}/a-file", "x")
         assert self._account(empty_home) == (
             {"is_setup": False, "status": "missing"},
             HTTPStatus.CONFLICT,
@@ -840,8 +794,8 @@ class TestAccountStatus:
 
     def test_none(self, empty_home: Path) -> None:
         """Empty folders, preferences and the system's own files are no account data."""
-        _write(empty_home, "pearl_store.json", STORE)
-        _write(empty_home, "keys/.DS_Store", "")
+        write_file(empty_home, "pearl_store.json", STORE)
+        write_file(empty_home, "keys/.DS_Store", "")
         (empty_home / "services/sc-empty").mkdir()
         assert self._account(empty_home) == (
             {"is_setup": False, "status": "none"},
@@ -882,9 +836,9 @@ class TestUpgradeCopy:
             "funding_runs/active.json",
         ]
         for file in kept:
-            _write(home, file, "{}")
-        _write(home, f"services/{SERVICE_ID}/persistent_data/history.db", "big")
-        _write(home, "other.txt", "x")
+            write_file(home, file, "{}")
+        write_file(home, f"services/{SERVICE_ID}/persistent_data/history.db", "big")
+        write_file(home, "other.txt", "x")
         (home / "keys/link").symlink_to(home / "user.json")
         (home / "wallets/linked").symlink_to(home / "keys", target_is_directory=True)
         if hasattr(os, "mkfifo"):  # not on Windows
@@ -905,6 +859,30 @@ class TestUpgradeCopy:
         copied = _snapshot(home.parent / "copy")
         assert sorted(copied) == sorted(expected)
         assert all(copied[file] == (home / file).read_bytes() for file in expected)
+
+    def test_windows_junction_is_not_copied(
+        self, home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Windows reports one as a plain folder with the attribute of a reparse point."""
+        junction = home / "keys/junction"
+        write_file(home, "keys/junction/elsewhere", "x")
+        lstat = os.lstat
+
+        def _lstat(path: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
+            status = lstat(path, *args, **kwargs)
+            if Path(path) != junction:
+                return status
+            return SimpleNamespace(
+                st_mode=status.st_mode,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            )
+
+        with patch("operate.startup_files.os.lstat", side_effect=_lstat):
+            make_upgrade_copy(home, home.parent / "copy")
+
+        assert (home.parent / "copy/keys").is_dir()
+        assert not (home.parent / "copy/keys/junction").exists()
+        assert f"Left {junction} out of the copy" in caplog.text
 
     def test_linked_folder_is_not_copied(
         self, home: Path, caplog: pytest.LogCaptureFixture
@@ -928,7 +906,7 @@ class TestUpgradeCopy:
         self, home: Path, file: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The wallets and keys are worth a copy without it."""
-        _write(home, file, "{}")
+        write_file(home, file, "{}")
         error = PermissionError(errno.EACCES, "Permission denied")
         with self._copy_fails(home / file, error):
             make_upgrade_copy(home, home.parent / "copy")
@@ -939,7 +917,7 @@ class TestUpgradeCopy:
     @pytest.mark.parametrize("file", [SERVICE_FILE, "a-quickstart-config.json"])
     def test_disk_full_at_a_config_fails_the_copy(self, home: Path, file: str) -> None:
         """Every later file would be missing too."""
-        _write(home, file, "{}")
+        write_file(home, file, "{}")
         error = OSError(errno.ENOSPC, "No space left on device")
         with (
             self._copy_fails(home / file, error),
@@ -991,7 +969,7 @@ class TestUpgradeCopy:
     def test_partial_copy_that_stays_is_logged(
         self, home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """It can hold key files, and no later start removes it."""
+        """It can hold key files."""
         with (
             patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
             patch("operate.startup_files.shutil.rmtree"),
@@ -1008,22 +986,29 @@ class TestUpgradeCopy:
 
     def test_interrupted_copy_is_replaced(self, home: Path) -> None:
         """A killed process leaves its unfinished copy behind."""
-        _write(home.parent / "copy.tmp", "stale", "x")
+        write_file(home.parent / "copy.tmp", "stale", "x")
         make_upgrade_copy(home, home.parent / "copy")
         assert self._copies(home) == ["copy"]
         assert not (home.parent / "copy/stale").exists()
 
+    def test_patch_release_makes_no_copy(self, home: Path) -> None:
+        """Nor does it count as the version of the last copy."""
+        write_file(home, VERSION_FILE, "1.0.0")
+        self._upgrade(home, "1.0.1")
+        assert self._copies(home) == []
+        assert (home / VERSION_FILE).read_text() == "1.0.0"
+
     def test_copy_holds_the_restored_files(self, home: Path) -> None:
         """Damaged files are restored before they are copied."""
-        _write(home, "user.json", "")
-        _write(home, "user.json.0.bak", USER)
+        write_file(home, "user.json", "")
+        write_file(home, "user.json.0.bak", USER)
         self._upgrade(home)
         copied = home.parent / f"{OPERATE}_v0.0.0_bak/user.json"
         assert json.loads(copied.read_text()) == USER
 
     def test_no_copy_when_a_file_is_newer(self, home: Path) -> None:
         """The start stops before it writes anything."""
-        _write(home, "settings.json", {"version": 99})
+        write_file(home, "settings.json", {"version": 99})
         before = _snapshot(home)
         with pytest.raises(StartFailure):
             self._upgrade(home)
@@ -1032,7 +1017,7 @@ class TestUpgradeCopy:
 
     def test_failed_copy_is_deleted_and_not_tried_again(self, home: Path) -> None:
         """The start goes on, and the new version is recorded."""
-        earlier = _write(home.parent / f"{OPERATE}_v0.0.0_bak", "user.json", "x")
+        earlier = write_file(home.parent / f"{OPERATE}_v0.0.0_bak", "user.json", "x")
         with patch("operate.startup_files.shutil.copy2", side_effect=_full_disk):
             self._upgrade(home)
         assert self._copies(home) == [earlier.parent.name]
@@ -1056,15 +1041,16 @@ class TestUpgradeCopy:
         self._upgrade(home)
         assert self._copies(home) == [f"{OPERATE}_v0.0.0_bak"]
 
-    @pytest.mark.parametrize("content", ["", "not a version"])
+    @pytest.mark.parametrize("content", ["", "file-content"])
     def test_damaged_version_file(
         self, home: Path, content: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """It counts as missing."""
-        _write(home, VERSION_FILE, content)
+        write_file(home, VERSION_FILE, content)
         self._upgrade(home)
         assert self._copies(home) == [f"{OPERATE}_v0.10.21_bak"]
         assert "treating it as missing" in caplog.text
+        assert "file-content" not in caplog.text
         assert (home / VERSION_FILE).read_text() == "1.0.0"
 
     def test_forbidden_version_file(
@@ -1075,7 +1061,7 @@ class TestUpgradeCopy:
     ) -> None:
         """It is not replaced, and no start makes a copy."""
         with monkeypatch.context() as context:
-            _forbid(context, home / VERSION_FILE)
+            forbid_reads(context, home / VERSION_FILE)
             self._upgrade(home)
         assert self._copies(home) == []
         assert "Could not read" in caplog.text
@@ -1098,8 +1084,8 @@ class TestUpgradeWrites:
     )
     def test_disk_full_while_upgrading(self, home: Path, file: str, old: t.Any) -> None:
         """The start stops with the reason, also for an agent, and the file is intact."""
-        path = _write(home, file, old)
-        _write(home, "wallets/ethereum.txt", "key")
+        path = write_file(home, file, old)
+        write_file(home, "wallets/ethereum.txt", "key")
         before = path.read_bytes()
         with (
             patch("operate.utils.write_private_file", side_effect=_full_disk),
@@ -1118,7 +1104,7 @@ class TestUpgradeWrites:
         if not has_deployment:
             (home / DEPLOYMENT_FILE).unlink()
         trader = {"name": "trader", "env_variables": DEFAULT_TRADER_ENV_VARS}
-        _write(home, SERVICE_FILE, {**SERVICE, **trader})
+        write_file(home, SERVICE_FILE, {**SERVICE, **trader})
         write_text = Path.write_text
 
         def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -1132,14 +1118,6 @@ class TestUpgradeWrites:
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
 
-    def test_validity_of_an_agent_never_built_writes_nothing(self, home: Path) -> None:
-        """It can be read on a full disk."""
-        (home / DEPLOYMENT_FILE).unlink()
-        manager = OperateApp(home=home).service_manager()
-        with patch("operate.utils.write_private_file", side_effect=_full_disk):
-            assert manager.get_services_validity() == {SERVICE_ID: True}
-        assert not (home / DEPLOYMENT_FILE).exists()
-
     def test_kill_file_refused_for_another_reason(self, home: Path) -> None:
         """Only a full disk is tolerated."""
         (home / "operate.kill").mkdir()
@@ -1148,7 +1126,7 @@ class TestUpgradeWrites:
 
     def test_disk_full_while_resetting_a_deployment(self, home: Path) -> None:
         """A status that must be reset is a write the start needs."""
-        _write(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": 2})
+        write_file(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": 2})
         with (
             patch("operate.utils.os.replace", side_effect=_full_disk),
             pytest.raises(OSError, match="No space left") as raised,
@@ -1189,7 +1167,7 @@ class TestDaemon:
         self, home: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """The reason is the last line of stderr, and the exit code is not 0."""
-        _write(home, WALLET_FILE, "secret-content")
+        write_file(home, WALLET_FILE, "secret-content")
         with pytest.raises(SystemExit) as raised:
             self._run(home)
         assert raised.value.code == 1

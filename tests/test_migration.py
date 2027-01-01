@@ -905,10 +905,13 @@ class TestMigrateServiceBafybei:
             manager._migrate_service(service_dir)  # pylint: disable=protected-access
         assert list(tmp_path.iterdir()) == [service_dir]
 
+    @pytest.mark.parametrize(
+        "error", [OSError(errno.ENOSPC, "No space left"), KeyboardInterrupt()]
+    )
     def test_migrate_service_bafybei_deletes_a_partial_copy(
-        self, tmp_path: Path
+        self, tmp_path: Path, error: BaseException
     ) -> None:
-        """A full disk must not fill up further at each start."""
+        """It would fill a full disk further at each start, and look complete."""
         service_dir = tmp_path / "bafybeitest"
         service_dir.mkdir()
         (service_dir / "config.json").write_text(
@@ -918,11 +921,11 @@ class TestMigrateServiceBafybei:
 
         def _copytree(_: Path, target: Path, **__: t.Any) -> None:
             target.mkdir()
-            raise OSError(errno.ENOSPC, "No space left")
+            raise error
 
         with (
             patch("operate.migration.shutil.copytree", side_effect=_copytree),
-            pytest.raises(OSError, match="No space left"),
+            pytest.raises(type(error)),
         ):
             manager._migrate_service(service_dir)  # pylint: disable=protected-access
         assert list(tmp_path.iterdir()) == [service_dir]

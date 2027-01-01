@@ -374,7 +374,7 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
         self._migration_manager.migrate_keys(self._keys_manager)
 
     def _backup_operate_if_new_version(self) -> None:
-        """Copy the files that matter most if this is a new version."""
+        """Copy the files that matter most if this is a new major or minor version."""
         current_version = Version(__version__)
         version_file = self._path / VERSION_FILE
         try:
@@ -423,9 +423,10 @@ class OperateApp:  # pylint: disable=too-many-instance-attributes
             return Version(text)
         except FileNotFoundError:
             return None
-        except ValueError:
+        except ValueError as e:
+            # Only the type: the message can hold what the file says.
             logger.warning(
-                f"Damaged {version_file}; treating it as missing.", exc_info=True
+                f"Damaged {version_file}; treating it as missing: {type(e).__name__}."
             )
             return None
 
@@ -755,7 +756,7 @@ def create_app(  # pylint: disable=too-many-locals, unused-argument, too-many-st
         service_manager = operate.service_manager()
         for service in service_manager.get_all_services()[0]:
             service_config_id = service.service_config_id
-            # Reading the deployment would write one, which a full disk refuses
+            # A full disk must not stop a start that has nothing to reset
             if not Deployment.exists_at(service.path):
                 continue
             try:

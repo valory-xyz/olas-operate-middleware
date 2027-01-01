@@ -1208,6 +1208,7 @@ class Service(LocalResource):
     _deployment: t.Optional[Deployment] = None
 
     _file = CONFIG_JSON
+    _must_be_saved = True  # It holds the agent's on-chain id and Safe.
 
     @property
     def json(self) -> t.Dict:
@@ -1259,7 +1260,7 @@ class Service(LocalResource):
 
     @property
     def deployment(self) -> Deployment:
-        """Load deployment object for the service."""
+        """Load the deployment; writes a new one if the file is missing or not valid JSON."""
         if not (self.path / DEPLOYMENT_JSON).exists():
             self._deployment = Deployment.new(path=self.path)
         try:
