@@ -757,10 +757,7 @@ class TestGetMechConfigs:
             for record in caplog.records
             if "No known mech" in record.getMessage()
         ]
-        assert "contract 0x5a4e000000000000000000000000000000000004 on gnosis" in (
-            warning
-        )
-        assert "activity_checker='0xchecker'" in warning
+        assert "activity checker 0xchecker on gnosis" in warning
         assert warning.endswith(f"using the default one: {reason}")
 
         assert not result.use_mech_marketplace

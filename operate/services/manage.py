@@ -540,7 +540,7 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             if is_known_mech(mech):
                 return MechChoice(marketplace=None, mech=mech, service_id=0)
             reason = f"unknown mech {mech}"
-            return self._default_mech(chain, staking_contract, activity_checker, reason)
+            return self._default_mech(chain, activity_checker, reason)
         except NO_SUCH_FUNCTION_ERRORS as e:
             if is_rpc_error(e):
                 raise
@@ -567,15 +567,15 @@ class ServiceManager:  # pylint: disable=too-many-instance-attributes
             if is_rpc_error(e):
                 raise
             reason = f"{type(e).__name__} for {marketplace=}"
-            return self._default_mech(chain, staking_contract, activity_checker, reason)
+            return self._default_mech(chain, activity_checker, reason)
 
     def _default_mech(
-        self, chain: str, staking_contract: str, activity_checker: str, reason: str
+        self, chain: str, activity_checker: str, reason: str
     ) -> MechChoice:
         """Log why no known mech was found, and return `DIRECT_MECH`."""
         self.logger.warning(
-            f"No known mech for the staking contract {staking_contract} on {chain} "
-            f"({activity_checker=}), using the default one: {reason}"
+            f"No known mech for the activity checker {activity_checker} on {chain}, "
+            f"using the default one: {reason}"
         )
         return DIRECT_MECH
 
