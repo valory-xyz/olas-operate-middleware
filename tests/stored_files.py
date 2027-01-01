@@ -71,6 +71,11 @@ def write_agent(home: Path, service_id: str = SERVICE_ID, **config: t.Any) -> Pa
     return write_file(home, f"{folder}/config.json", content)
 
 
+def full_disk(*_: t.Any, **__: t.Any) -> None:
+    """Fail as a write does when the disk is full."""
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
 def forbid_reads(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     """Refuse every read of ``path``, as the system does without the permission."""
     for name in ("read_bytes", "read_text", "open"):

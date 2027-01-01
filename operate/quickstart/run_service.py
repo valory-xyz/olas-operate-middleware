@@ -692,9 +692,7 @@ def _maybe_create_master_eoa(operate: "OperateApp") -> None:
     """Maybe create the Master EOA."""
     if not operate.wallet_manager.exists(ledger_type=LedgerType.ETHEREUM):
         print("Creating the Master EOA...")
-        wallet, mnemonic = operate.wallet_manager.create(
-            ledger_type=LedgerType.ETHEREUM
-        )
+        wallet, mnemonic = operate.create_wallet(ledger_type=LedgerType.ETHEREUM)
         wallet.password = operate.password
         print_box(
             f"Please save the mnemonic phrase for the Master EOA:\n{', '.join(mnemonic)}",

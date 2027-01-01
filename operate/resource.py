@@ -137,6 +137,7 @@ class LocalResource:
                 self._stored_path().read_text(encoding="utf-8") == self._stored_text()
             )
         except OSError:
+            logger.error(f"Could not read {self._stored_path()} back.", exc_info=True)
             return False
 
     def store(self) -> None:
@@ -149,7 +150,10 @@ class LocalResource:
         bak0 = backups[0]
 
         if path.exists() and not bak0.exists():
-            safe_file_operation(shutil.copy2, path, bak0)
+            try:
+                safe_file_operation(shutil.copy2, path, bak0)
+            except OSError:
+                logger.error(f"Could not back up {path} before saving.", exc_info=True)
 
         is_written = False
         try:

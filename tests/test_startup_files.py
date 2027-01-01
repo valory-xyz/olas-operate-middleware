@@ -57,6 +57,7 @@ from tests.stored_files import (
     SERVICE_FILE,
     SERVICE_ID,
     forbid_reads,
+    full_disk,
     write_agent,
     write_file,
 )
@@ -112,10 +113,6 @@ def _failure(home: Path) -> StartFailure:
     with pytest.raises(StartFailure) as raised:
         _check(home)
     return raised.value
-
-
-def _full_disk(*_: t.Any, **__: t.Any) -> None:
-    raise OSError(errno.ENOSPC, "No space left on device")
 
 
 @contextmanager
@@ -374,7 +371,7 @@ class TestRestore:
         write_file(home, f"{file}.0.bak", GOOD[file])
         before = _snapshot(home)
         with (
-            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
+            patch("operate.startup_files.shutil.copy2", side_effect=full_disk),
             pytest.raises(OSError, match="No space left") as raised,
         ):
             _check(home)
@@ -619,7 +616,7 @@ class TestMissingWallet:
         app.state.operate.password = PASSWORD
         with launch_client(app) as client:
             with monkeypatch.context() as patched:
-                patched.setattr(*failing_write, _full_disk)
+                patched.setattr(*failing_write, full_disk)
                 failed = client.post("/api/wallet", json={"ledger_type": "ethereum"})
             assert failed.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
             left = {path.name for path in (unfinished / "wallets").iterdir()}
@@ -1038,7 +1035,7 @@ class TestUpgradeCopy:
     ) -> None:
         """It can hold key files."""
         with (
-            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
+            patch("operate.startup_files.shutil.copy2", side_effect=full_disk),
             patch("operate.startup_files.shutil.rmtree"),
             pytest.raises(OSError, match="No space left"),
         ):
@@ -1085,7 +1082,7 @@ class TestUpgradeCopy:
     def test_failed_copy_is_deleted_and_not_tried_again(self, home: Path) -> None:
         """The start goes on, and the new version is recorded."""
         earlier = write_file(home.parent / f"{OPERATE}_v0.0.0_bak", "user.json", "x")
-        with patch("operate.startup_files.shutil.copy2", side_effect=_full_disk):
+        with patch("operate.startup_files.shutil.copy2", side_effect=full_disk):
             self._upgrade(home)
         assert self._copies(home) == [earlier.parent.name]
         assert (home / VERSION_FILE).read_text() == "1.0.0"
@@ -1098,8 +1095,8 @@ class TestUpgradeCopy:
     ) -> None:
         """The next start treats it as the same upgrade."""
         with (
-            patch("operate.startup_files.shutil.copy2", side_effect=_full_disk),
-            patch("operate.utils.write_private_file", side_effect=_full_disk),
+            patch("operate.startup_files.shutil.copy2", side_effect=full_disk),
+            patch("operate.utils.write_private_file", side_effect=full_disk),
         ):
             self._upgrade(home)
         assert "Could not record the new version" in caplog.text
@@ -1155,7 +1152,7 @@ class TestUpgradeWrites:
         write_file(home, "wallets/ethereum.txt", "key")
         before = path.read_bytes()
         with (
-            patch("operate.utils.write_private_file", side_effect=_full_disk),
+            patch("operate.utils.write_private_file", side_effect=full_disk),
             patch("operate.migration.download_verified", return_value=Path("package")),
             pytest.raises(OSError, match="No space left") as raised,
         ):
@@ -1176,11 +1173,11 @@ class TestUpgradeWrites:
 
         def _write_text(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
             if self.is_relative_to(home):
-                _full_disk()
+                full_disk()
             return write_text(self, *args, **kwargs)
 
         with (
-            patch("operate.utils.write_private_file", side_effect=_full_disk),
+            patch("operate.utils.write_private_file", side_effect=full_disk),
             patch.object(Path, "write_text", _write_text),
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)
@@ -1195,7 +1192,7 @@ class TestUpgradeWrites:
         """A status that must be reset is a write the start needs."""
         write_file(home, DEPLOYMENT_FILE, {**DEPLOYMENT, "status": 2})
         with (
-            patch("operate.utils.os.replace", side_effect=_full_disk),
+            patch("operate.utils.os.replace", side_effect=full_disk),
             pytest.raises(OSError, match="No space left") as raised,
         ):
             create_app(home=home, launch=TEST_LAUNCH_CONFIG)

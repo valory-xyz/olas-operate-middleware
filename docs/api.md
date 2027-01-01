@@ -390,7 +390,7 @@ Get all wallets.
 
 Create a new wallet.
 
-Files that an earlier creation left when it stopped halfway are moved to `wallets/incomplete_*` first, so the request can simply be sent again. If there are signs of a finished wallet (see [Files at start](architecture-overview.md#files-at-start)) or its config exists, they stay where they are and the creation fails.
+Files that an earlier creation left when it stopped halfway are moved to `wallets/incomplete_*` first, so the request can simply be sent again. If the wallet is not complete but there are signs that it was finished (its config without its key, or those in [Files at start](architecture-overview.md#files-at-start)), they stay where they are and the creation fails.
 
 **Request Body:**
 

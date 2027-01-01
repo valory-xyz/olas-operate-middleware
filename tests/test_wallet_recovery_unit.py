@@ -833,42 +833,20 @@ class TestCompleteRecovery:
         assert manager.data.last_prepared_bundle_id is None
 
     def test_complete_recovery_success_with_files_and_services(
-        self, tmp_path: Path
+        self,
+        tmp_path: Path,
+        prepared: t.Tuple[WalletRecoveryManager, MagicMock],
     ) -> None:
         """Test complete_recovery with real files and services to cover lines 486, 492, 494, 498-503."""
-        manager = _make_manager(tmp_path)
-        bundle_id = "eb-test-id"
-        manager.data.last_prepared_bundle_id = bundle_id
-
-        new_root = manager.path / bundle_id / "new"
-        new_root.mkdir(parents=True, exist_ok=True)
-        new_keys_path = new_root / KEYS_DIR
-        new_keys_path.mkdir(parents=True, exist_ok=True)
+        manager, _ = prepared
+        new_root = manager.path / "eb-test-id" / "new"
 
         # Create user.json in root (tmp_path) → covers line 486 (root.glob loop body)
         (tmp_path / "user.json").write_text("{}", encoding="utf-8")
         # Create user.json in new_root → covers line 492 (new_root.glob loop body)
         (new_root / "user.json").write_text("{}", encoding="utf-8")
-        # Create a key file in new_keys_path → covers line 494 (new_keys_path.iterdir loop body)
-        (new_keys_path / "key1.json").write_text("{}", encoding="utf-8")
-
-        type(manager.wallet_manager).password = PropertyMock(
-            side_effect=ValueError("not logged in")
-        )
-
-        mock_old_wallet = _make_wallet_mock()
-        mock_old_wallet.safe_chains = [CHAIN]
-        mock_old_wallet.safe_nonce = 42
-        manager.wallet_manager.__iter__ = MagicMock(
-            side_effect=lambda: iter([mock_old_wallet])
-        )
-
-        mock_new_wallet = MagicMock()
-        mock_new_wallet.address = NEW_EOA_ADDR
-        mock_new_wallet.ledger_type = LedgerType.ETHEREUM
-
-        mock_new_wm = MagicMock()
-        mock_new_wm.__iter__ = MagicMock(side_effect=lambda: iter([mock_new_wallet]))
+        # Create a key file in the new keys folder → covers line 494 (new_keys_path.iterdir loop body)
+        (new_root / KEYS_DIR / "key1.json").write_text("{}", encoding="utf-8")
 
         # Service with agent_addresses → covers lines 498-503
         mock_service = MagicMock()
@@ -878,10 +856,6 @@ class TestCompleteRecovery:
         manager.service_manager.get_all_services.return_value = ([mock_service], None)
 
         with (
-            patch(
-                "operate.wallet.wallet_recovery_manager.MasterWalletManager",
-                return_value=mock_new_wm,
-            ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
                 "operate.wallet.wallet_recovery_manager.get_owners",
@@ -989,44 +963,12 @@ class TestCompleteRecovery:
         assert manager.data.last_prepared_bundle_id == "eb-test-id"
 
     def test_complete_recovery_exception_in_try_raises_runtime(
-        self, tmp_path: Path
+        self, prepared: t.Tuple[WalletRecoveryManager, MagicMock]
     ) -> None:
         """Test that an exception in the try block is re-raised as RuntimeError (lines 507-508)."""
-        manager = _make_manager(tmp_path)
-        bundle_id = "eb-test-id"
-        manager.data.last_prepared_bundle_id = bundle_id
-
-        new_root = manager.path / bundle_id / "new"
-        new_root.mkdir(parents=True, exist_ok=True)
-        new_keys_path = new_root / KEYS_DIR
-        new_keys_path.mkdir(parents=True, exist_ok=True)
-
-        type(manager.wallet_manager).password = PropertyMock(
-            side_effect=ValueError("not logged in")
-        )
-
-        mock_old_wallet = _make_wallet_mock()
-        mock_old_wallet.safe_chains = [CHAIN]
-        mock_old_wallet.safe_nonce = 42
-        manager.wallet_manager.__iter__ = MagicMock(
-            side_effect=lambda: iter([mock_old_wallet])
-        )
-
-        mock_new_wallet = MagicMock()
-        mock_new_wallet.address = NEW_EOA_ADDR
-        mock_new_wallet.ledger_type = LedgerType.ETHEREUM
-
-        mock_new_wm = MagicMock()
-        mock_new_wm.__iter__ = MagicMock(side_effect=lambda: iter([mock_new_wallet]))
-
-        manager.data.new_agent_keys = {}
-        manager.service_manager.get_all_services.return_value = ([], None)
+        manager, _ = prepared
 
         with (
-            patch(
-                "operate.wallet.wallet_recovery_manager.MasterWalletManager",
-                return_value=mock_new_wm,
-            ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
                 "operate.wallet.wallet_recovery_manager.get_owners",
@@ -1038,48 +980,16 @@ class TestCompleteRecovery:
                 manager.complete_recovery()
 
     def test_complete_recovery_inconsistent_owners_logged_not_raised(
-        self, tmp_path: Path
+        self, prepared: t.Tuple[WalletRecoveryManager, MagicMock]
     ) -> None:
         """Test _report_issue logs warning when raise_if_inconsistent_owners=False (lines 403-406, 461-463)."""
-        manager = _make_manager(tmp_path)
-        bundle_id = "eb-test-id"
-        manager.data.last_prepared_bundle_id = bundle_id
-
-        new_root = manager.path / bundle_id / "new"
-        new_root.mkdir(parents=True, exist_ok=True)
-        new_keys_path = new_root / KEYS_DIR
-        new_keys_path.mkdir(parents=True, exist_ok=True)
-
-        type(manager.wallet_manager).password = PropertyMock(
-            side_effect=ValueError("not logged in")
-        )
-
-        mock_old_wallet = _make_wallet_mock()
-        mock_old_wallet.safe_chains = [CHAIN]
-        mock_old_wallet.safe_nonce = 42
-        manager.wallet_manager.__iter__ = MagicMock(
-            side_effect=lambda: iter([mock_old_wallet])
-        )
-
-        mock_new_wallet = MagicMock()
-        mock_new_wallet.address = NEW_EOA_ADDR
-        mock_new_wallet.ledger_type = LedgerType.ETHEREUM
-
-        mock_new_wm = MagicMock()
-        mock_new_wm.__iter__ = MagicMock(side_effect=lambda: iter([mock_new_wallet]))
-
-        manager.data.new_agent_keys = {}
-        manager.service_manager.get_all_services.return_value = ([], None)
+        manager, _ = prepared
 
         logger_mock = MagicMock()
         manager.logger = logger_mock
 
         # old wallet address is still in owners → inconsistent
         with (
-            patch(
-                "operate.wallet.wallet_recovery_manager.MasterWalletManager",
-                return_value=mock_new_wm,
-            ),
             patch("operate.wallet.wallet_recovery_manager.get_default_ledger_api"),
             patch(
                 "operate.wallet.wallet_recovery_manager.get_owners",

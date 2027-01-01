@@ -18,7 +18,6 @@
 # ------------------------------------------------------------------------------
 """Tests for LocalResource and key file integrity."""
 
-import errno
 import json
 import os
 import platform
@@ -34,6 +33,8 @@ import pytest
 from operate.constants import ZERO_ADDRESS
 from operate.keys import Key
 from operate.operate_types import LedgerType
+
+from tests.stored_files import forbid_reads, full_disk
 
 
 def _run_read_write() -> int:
@@ -199,20 +200,42 @@ def test_store_confirmed_raises_when_the_replace_is_refused(tmp_path: Path) -> N
     assert key.path.read_bytes() == before
 
 
-def _full_disk(*_: object, **__: object) -> None:
-    raise OSError(errno.ENOSPC, "No space left on device")
-
-
 def test_store_confirmed_accepts_a_save_without_its_backup(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The data is saved, so only the backup is logged as missing."""
     key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
     key.path = tmp_path / "key.json"
-    with patch("operate.resource.shutil.copy2", _full_disk):
+    with patch("operate.resource.shutil.copy2", full_disk):
         key.store_confirmed()
     assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
     assert f"Saved {key.path}, but not its backup." in caplog.text
+
+
+def test_store_confirmed_saves_when_the_old_file_cannot_be_backed_up(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A missing newest backup, as after a failed one, does not stop the next save."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
+    key.path = tmp_path / "key.json"
+    with patch("operate.resource.shutil.copy2", full_disk):
+        key.store_confirmed()
+        key.private_key = "0xnew"
+        key.store_confirmed()
+    assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
+    assert f"Could not back up {key.path} before saving." in caplog.text
+
+
+def test_store_confirmed_logs_why_the_file_cannot_be_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A save that cannot be confirmed raises, with the reason in the log."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xkey")
+    key.path = tmp_path / "key.json"
+    forbid_reads(monkeypatch, key.path)
+    with pytest.raises(PermissionError):
+        key.store_confirmed()
+    assert f"Could not read {key.path} back." in caplog.text
 
 
 @pytest.mark.parametrize("has_old_file", [True, False])
@@ -226,7 +249,7 @@ def test_store_confirmed_keeps_the_reason_of_a_failed_write(
         key.store()
     key.private_key = "0xnew"
     with (
-        patch.object(Path, "write_text", _full_disk),
+        patch.object(Path, "write_text", full_disk),
         pytest.raises(OSError, match="No space left"),
     ):
         key.store_confirmed()

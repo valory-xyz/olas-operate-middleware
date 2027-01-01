@@ -36,7 +36,7 @@ from operate.exceptions import (
     RetiredStakingProgramError,
 )
 from operate.ledger.profiles import STAKING
-from operate.operate_types import Chain, ChainAmounts, OnChainState
+from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
 from operate.quickstart.analyse_logs import (
     analyse_logs,
     find_build_directory,
@@ -901,7 +901,7 @@ class TestMaybeCreateMasterEoa:
 
         _maybe_create_master_eoa(operate)
 
-        operate.wallet_manager.create.assert_not_called()
+        operate.create_wallet.assert_not_called()
 
     @patch("operate.quickstart.run_service.ask_or_get_from_env", return_value="")
     @patch("operate.quickstart.run_service.print_box")
@@ -912,11 +912,11 @@ class TestMaybeCreateMasterEoa:
         operate = MagicMock()
         operate.wallet_manager.exists.return_value = False
         mock_wallet = MagicMock()
-        operate.wallet_manager.create.return_value = (mock_wallet, ["word1", "word2"])
+        operate.create_wallet.return_value = (mock_wallet, ["word1", "word2"])
 
         _maybe_create_master_eoa(operate)
 
-        operate.wallet_manager.create.assert_called_once()
+        operate.create_wallet.assert_called_once_with(ledger_type=LedgerType.ETHEREUM)
         mock_box.assert_called_once()
         assert mock_wallet.password == operate.password
 
