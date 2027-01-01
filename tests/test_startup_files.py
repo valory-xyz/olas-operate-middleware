@@ -364,7 +364,9 @@ class TestRestore:
             _check(home)
         assert not (home / "settings.json").exists()
 
-    @pytest.mark.parametrize("file", ["user.json", SERVICE_FILE])
+    @pytest.mark.parametrize(
+        "file", ["user.json", "settings.json", SERVICE_FILE, DEPLOYMENT_FILE]
+    )
     def test_disk_full_while_restoring(self, home: Path, file: str) -> None:
         """The start stops, and the original file stays as it was."""
         write_file(home, file, "{")
@@ -431,6 +433,21 @@ class TestOlderFormats:
 class TestForbiddenAndNewer:
     """Files Pearl may not read, and files written by a newer version."""
 
+    @staticmethod
+    def _assert_stops_unchanged(
+        home: Path, file: str, forbidden: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The start names ``file`` while ``forbidden`` may not be read, and changes nothing."""
+        before = _snapshot(home)
+        with monkeypatch.context() as context:
+            forbid_reads(context, home / forbidden)
+            failure = _failure(home)
+        assert (failure.code, failure.file) == (
+            StartFailureCode.FILE_UNREADABLE,
+            Path(file),
+        )
+        assert _snapshot(home) == before
+
     @pytest.mark.parametrize(
         "file", ["user.json", WALLET_FILE, "pearl_store.json", "settings.json"]
     )
@@ -443,16 +460,8 @@ class TestForbiddenAndNewer:
     ) -> None:
         """Its backup is not used, and the system's reason is logged."""
         write_file(home, f"{file}.0.bak", GOOD[file])
-        before = _snapshot(home)
-        with monkeypatch.context() as context:
-            forbid_reads(context, home / file)
-            failure = _failure(home)
-        assert (failure.code, failure.file) == (
-            StartFailureCode.FILE_UNREADABLE,
-            Path(file),
-        )
+        self._assert_stops_unchanged(home, file, file, monkeypatch)
         assert "Permission denied" in caplog.text
-        assert _snapshot(home) == before
 
     @pytest.mark.parametrize("is_missing", [True, False])
     @pytest.mark.parametrize(
@@ -467,15 +476,7 @@ class TestForbiddenAndNewer:
             (home / file).unlink()
         write_file(home, f"{file}.0.bak", GOOD[file])
         write_file(home, f"{file}.1.bak", GOOD[file])
-        before = _snapshot(home)
-        with monkeypatch.context() as context:
-            forbid_reads(context, home / f"{file}.0.bak")
-            failure = _failure(home)
-        assert (failure.code, failure.file) == (
-            StartFailureCode.FILE_UNREADABLE,
-            Path(file),
-        )
-        assert _snapshot(home) == before
+        self._assert_stops_unchanged(home, file, f"{file}.0.bak", monkeypatch)
 
     @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
     def test_forbidden_older_backup_stops(
@@ -486,15 +487,7 @@ class TestForbiddenAndNewer:
         write_file(home, f"{file}.0.bak", "")
         write_file(home, f"{file}.1.bak", GOOD[file])
         write_file(home, f"{file}.2.bak", GOOD[file])
-        before = _snapshot(home)
-        with monkeypatch.context() as context:
-            forbid_reads(context, home / f"{file}.1.bak")
-            failure = _failure(home)
-        assert (failure.code, failure.file) == (
-            StartFailureCode.FILE_UNREADABLE,
-            Path(file),
-        )
-        assert _snapshot(home) == before
+        self._assert_stops_unchanged(home, file, f"{file}.1.bak", monkeypatch)
 
     @pytest.mark.parametrize("file", ["settings.json", "pearl_store.json"])
     def test_newer_shared_file_stops(
@@ -734,9 +727,10 @@ class TestAgents:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The agent stays readable, and the log says that its state is lost."""
-        deployment = write_file(home, DEPLOYMENT_FILE, content or "")
         if content is None:
-            deployment.unlink()
+            (home / DEPLOYMENT_FILE).unlink()
+        else:
+            write_file(home, DEPLOYMENT_FILE, content)
         write_file(home, f"{DEPLOYMENT_FILE}.0.bak", DEPLOYMENT)
         with monkeypatch.context() as context:
             forbid_reads(context, home / f"{DEPLOYMENT_FILE}.0.bak")

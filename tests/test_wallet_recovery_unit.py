@@ -845,7 +845,6 @@ class TestCompleteRecovery:
         (tmp_path / "user.json").write_text("{}", encoding="utf-8")
         # Create user.json in new_root → covers line 492 (new_root.glob loop body)
         (new_root / "user.json").write_text("{}", encoding="utf-8")
-        # Create a key file in the new keys folder → covers line 494 (new_keys_path.iterdir loop body)
         (new_root / KEYS_DIR / "key1.json").write_text("{}", encoding="utf-8")
 
         # Service with agent_addresses → covers lines 498-503
@@ -965,7 +964,7 @@ class TestCompleteRecovery:
     def test_complete_recovery_exception_in_try_raises_runtime(
         self, prepared: t.Tuple[WalletRecoveryManager, MagicMock]
     ) -> None:
-        """Test that an exception in the try block is re-raised as RuntimeError (lines 507-508)."""
+        """An exception while the files are moved is raised again as RuntimeError."""
         manager, _ = prepared
 
         with (

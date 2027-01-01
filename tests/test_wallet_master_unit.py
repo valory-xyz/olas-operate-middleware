@@ -56,6 +56,8 @@ from operate.wallet.master import (
     MasterWalletManager,
 )
 
+from tests.stored_files import full_disk
+
 # ---------------------------------------------------------------------------
 # Test fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -894,6 +896,26 @@ class TestCreateSafe:
         )
         assert EthereumMasterWallet.load(tmp_path).safes == {}
 
+    def test_create_safe_goes_on_when_only_the_backup_fails(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The Safe is saved, so it also gets its backup owner."""
+        wallet = _make_wallet(tmp_path, safes={}, safe_chains=[])
+        wallet._crypto = MagicMock()  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "ledger_api"),
+            patch(
+                "operate.wallet.master.create_gnosis_safe",
+                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+            ),
+            patch("operate.wallet.master.add_owner") as add_owner,
+            patch("operate.resource.shutil.copy2", full_disk),
+        ):
+            assert wallet.create_safe(Chain.GNOSIS, BACKUP_ADDR) == "0xtxhash"
+        add_owner.assert_called_once()
+        assert EthereumMasterWallet.load(tmp_path).safes == {Chain.GNOSIS: SAFE_ADDR}
+        assert "could not save it" not in caplog.text
+
     def test_backup_owner_triggers_add_owner(self, tmp_path: Path) -> None:
         """Test that providing backup_owner calls add_owner."""
         wallet = _make_wallet(
@@ -1482,28 +1504,6 @@ class TestCreateSafeWithNoneSafes:
         assert wallet.safes is not None
         assert isinstance(wallet.safes, dict)
         assert Chain.GNOSIS in wallet.safes
-
-    def test_create_safe_goes_on_when_only_the_backup_fails(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """The Safe is saved, so it also gets its backup owner."""
-        wallet = _make_wallet(tmp_path, safes={}, safe_chains=[])
-        wallet._crypto = MagicMock()  # pylint: disable=protected-access
-        with (
-            patch.object(wallet, "ledger_api"),
-            patch(
-                "operate.wallet.master.create_gnosis_safe",
-                return_value=(SAFE_ADDR, 42, "0xtxhash"),
-            ),
-            patch("operate.wallet.master.add_owner") as add_owner,
-            patch(
-                "operate.resource.shutil.copy2", side_effect=OSError("No space left")
-            ),
-        ):
-            assert wallet.create_safe(Chain.GNOSIS, BACKUP_ADDR) == "0xtxhash"
-        add_owner.assert_called_once()
-        assert EthereumMasterWallet.load(tmp_path).safes == {Chain.GNOSIS: SAFE_ADDR}
-        assert "could not save it" not in caplog.text
 
 
 # ---------------------------------------------------------------------------

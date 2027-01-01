@@ -152,6 +152,15 @@ class _FileState(Enum):
     NEWER = "newer"
 
 
+class _Defaults(Enum):
+    """When a damaged file without a usable backup is deleted, so that its defaults are used."""
+
+    NEVER = "never"
+    # A backup that may not be read may be good, so nothing takes its place.
+    UNLESS_BACKUP_FORBIDDEN = "unless a backup may not be read"
+    ALWAYS = "always"
+
+
 @dataclass(frozen=True)
 class _FileRule:
     """How one kind of file is judged and restored."""
@@ -160,10 +169,7 @@ class _FileRule:
     is_complete: t.Callable[[_Json], bool]
     version: t.Optional[int] = None
     any_backup: bool = False
-    # A damaged file without a usable backup is deleted.
-    has_defaults: bool = False
-    # Otherwise it may be good, so nothing takes its place.
-    skips_forbidden_backup: bool = False
+    defaults: _Defaults = _Defaults.NEVER
 
 
 def _is_user_account(data: _Json) -> bool:
@@ -216,10 +222,13 @@ _USER_ACCOUNT = _FileRule(_is_user_account)
 _WALLET = _FileRule(_is_wallet)
 _PEARL_STORE = _FileRule(_is_pearl_store, PEARL_STORE_VERSION, any_backup=True)
 _SETTINGS = _FileRule(
-    _is_settings, SETTINGS_JSON_VERSION, any_backup=True, has_defaults=True
+    _is_settings,
+    SETTINGS_JSON_VERSION,
+    any_backup=True,
+    defaults=_Defaults.UNLESS_BACKUP_FORBIDDEN,
 )
 _SERVICE_CONFIG = _FileRule(_is_service_config, SERVICE_CONFIG_VERSION)
-_DEPLOYMENT = _FileRule(_is_deployment, has_defaults=True, skips_forbidden_backup=True)
+_DEPLOYMENT = _FileRule(_is_deployment, defaults=_Defaults.ALWAYS)
 
 
 def _state_of(path: Path, rule: _FileRule) -> _FileState:
@@ -339,7 +348,7 @@ class StartupFilesCheck:
     def _usable_state(self, path: Path, rule: _FileRule) -> _FileState:
         """The state of ``path``, after restoring it or making way for its defaults if it needs that."""
         state = self._restored_state(path, rule)
-        if state is _FileState.DAMAGED and rule.has_defaults:
+        if state is _FileState.DAMAGED and rule.defaults is not _Defaults.NEVER:
             return self._use_defaults(path)
         return state
 
@@ -352,7 +361,10 @@ class StartupFilesCheck:
         backups = _backups_of(path)
         for backup in backups if rule.any_backup else backups[:1]:
             backup_state = _state_of(backup, rule)
-            if backup_state is _FileState.FORBIDDEN and not rule.skips_forbidden_backup:
+            if (
+                backup_state is _FileState.FORBIDDEN
+                and rule.defaults is not _Defaults.ALWAYS
+            ):
                 return _FileState.NOT_RESTORED
             if backup_state not in (_FileState.READABLE, _FileState.NEWER):
                 continue

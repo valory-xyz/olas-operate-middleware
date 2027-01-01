@@ -24,6 +24,7 @@ import platform
 import signal
 import subprocess  # nosec
 import sys
+import typing as t
 from pathlib import Path
 from time import sleep, time
 from unittest.mock import patch
@@ -154,6 +155,18 @@ def test_store_confirmed_replaces_the_file_without_raising(tmp_path: Path) -> No
     assert json.loads(path.read_text(encoding="utf-8")) == key.json
 
 
+def _refuse_replace_of(file: Path) -> t.Callable[[Path, Path], None]:
+    """Refuse to replace ``file`` only, as Windows does while it is in use."""
+    original = os.replace
+
+    def _replace(source: Path, target: Path) -> None:
+        if target == file:
+            raise PermissionError("in use")
+        original(source, target)
+
+    return _replace
+
+
 @pytest.mark.parametrize("refused", [True, False])
 def test_store_leaves_no_temporary_file(
     tmp_path: Path, refused: bool, caplog: pytest.LogCaptureFixture
@@ -166,7 +179,7 @@ def test_store_leaves_no_temporary_file(
     key.private_key = "0xnew"
 
     if refused:
-        with patch("operate.utils.os.replace", side_effect=PermissionError("in use")):
+        with patch("operate.utils.os.replace", _refuse_replace_of(key.path)):
             key.store()
         assert f"Could not replace {key.path}; it was not saved." in caplog.text
     else:
@@ -193,7 +206,7 @@ def test_store_confirmed_raises_when_the_replace_is_refused(tmp_path: Path) -> N
     before = key.path.read_bytes()
     key.private_key = "0xnew"
     with (
-        patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
+        patch("operate.utils.os.replace", _refuse_replace_of(key.path)),
         pytest.raises(OSError, match="key.json was not written"),
     ):
         key.store_confirmed()
@@ -210,6 +223,33 @@ def test_store_confirmed_accepts_a_save_without_its_backup(
         key.store_confirmed()
     assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
     assert f"Saved {key.path}, but not its backup." in caplog.text
+
+
+def _full_disk_halfway(_: Path, target: Path) -> None:
+    target.write_text("{", encoding="utf-8")
+    full_disk()
+
+
+@pytest.mark.parametrize("has_newest_backup", [True, False])
+def test_failed_backup_copy_leaves_no_partial_backup(
+    tmp_path: Path, has_newest_backup: bool
+) -> None:
+    """The newest backup is always a whole one, as only that one may be used."""
+    key = Key(LedgerType.ETHEREUM, ZERO_ADDRESS, "0xold")
+    key.path = tmp_path / "key.json"
+    key.store()
+    if not has_newest_backup:
+        (tmp_path / "key.json.0.bak").unlink()
+    key.private_key = "0xnew"
+    with patch("operate.resource.shutil.copy2", _full_disk_halfway):
+        key.store_confirmed()
+    assert json.loads(key.path.read_text(encoding="utf-8")) == key.json
+    backups = {
+        path.name: json.loads(path.read_text(encoding="utf-8"))["private_key"]
+        for path in tmp_path.iterdir()
+        if path != key.path
+    }
+    assert backups == ({"key.json.1.bak": "0xold"} if has_newest_backup else {})
 
 
 def test_store_confirmed_saves_when_the_old_file_cannot_be_backed_up(

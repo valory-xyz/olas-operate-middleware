@@ -507,6 +507,12 @@ def configure_local_config(  # pragma: no cover
 def ask_password_if_needed(operate: "OperateApp") -> None:
     """Ask password if needed."""
     if operate.user_account is None:
+        # A new account next to this data would stop every later start.
+        if operate.account_status == "missing":
+            print(
+                f"\nNo account created: {operate._path / USER_JSON} is missing, but other account data exists.\n"
+            )
+            sys.exit(1)
         print_section("Set up local user account")
         print("Creating a new local user account...")
         password = ask_confirm_password()

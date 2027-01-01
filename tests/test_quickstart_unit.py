@@ -30,6 +30,7 @@ from unittest.mock import MagicMock, call, mock_open, patch
 import pytest
 import requests
 
+from operate.cli import OperateApp
 from operate.constants import NO_STAKING_PROGRAM_ID, ZERO_ADDRESS
 from operate.exceptions import (
     RecoveryModuleNotEnabledError,
@@ -74,6 +75,8 @@ from operate.quickstart.utils import (
 )
 from operate.redaction import redact
 from operate.services.protocol import StakingState
+
+from tests.stored_files import write_file
 
 # ============================================================
 # Tests for operate/quickstart/utils.py
@@ -625,6 +628,22 @@ class TestAskPasswordIfNeeded:
         ask_password_if_needed(operate)
 
         assert operate.password == "rightpass"  # nosec B105
+
+    @pytest.mark.parametrize("file", ["keys/0x1", "wallets/ethereum.json.0.bak"])
+    def test_stops_when_only_the_account_file_is_missing(
+        self, tmp_path: Path, file: str, capsys: pytest.CaptureFixture
+    ) -> None:
+        """A new account would stop every later start, so nothing is written."""
+        write_file(tmp_path, file, "data")
+        operate = OperateApp(home=tmp_path)
+        before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
+        with pytest.raises(SystemExit) as raised:
+            ask_password_if_needed(operate)
+        assert raised.value.code == 1
+        assert "user.json is missing, but other account data exists" in (
+            capsys.readouterr().out
+        )
+        assert {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == before
 
 
 @pytest.mark.usefixtures("fresh_redaction_registry")

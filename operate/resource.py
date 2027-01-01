@@ -43,6 +43,12 @@ def backup_paths(path: Path) -> t.List[Path]:
     return [path.with_name(f"{path.name}.{i}.bak") for i in range(N_BACKUPS)]
 
 
+def _back_up(path: Path, backup: Path) -> None:
+    """Copy ``path`` to ``backup`` in one step, so that a failed copy never passes for the newest backup."""
+    with replacing(backup) as tmp_path:
+        safe_file_operation(shutil.copy2, path, tmp_path)
+
+
 class LocalResource:
     """Initialize local resource."""
 
@@ -151,7 +157,7 @@ class LocalResource:
 
         if path.exists() and not bak0.exists():
             try:
-                safe_file_operation(shutil.copy2, path, bak0)
+                _back_up(path, bak0)
             except OSError:
                 logger.error(f"Could not back up {path} before saving.", exc_info=True)
 
@@ -174,7 +180,7 @@ class LocalResource:
                     safe_file_operation(older.unlink)
                 safe_file_operation(newer.rename, older)
 
-        safe_file_operation(shutil.copy2, path, bak0)
+        _back_up(path, bak0)
 
     def store_confirmed(self) -> None:
         """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do; a failed backup is only logged."""
