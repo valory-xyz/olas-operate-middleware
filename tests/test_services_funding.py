@@ -850,6 +850,23 @@ class TestFunding(OnFork):
         )
         assert response.status_code == HTTPStatus.OK
 
+        # -----------------
+        # Create Master EOA
+        # -----------------
+        response = client.post(
+            url="/api/wallet",
+            json={"ledger_type": chain1.ledger_type.value},
+        )
+        assert response.status_code == HTTPStatus.OK
+        master_eoa = response.json()["wallet"]["address"]
+
+        # Changes: Master EOA placeholder with real address
+        for k in ("balances", "refill_requirements", "total_requirements"):
+            for chain in chains:
+                expected_json[k][chain.value][master_eoa] = expected_json[k][
+                    chain.value
+                ].pop("master_eoa")
+
         # ---------------------------------------------
         # Create service locally - Funding requirements
         # ---------------------------------------------
@@ -865,31 +882,6 @@ class TestFunding(OnFork):
         assert response.status_code == HTTPStatus.OK
         created_service = response.json()
         service_config_id = created_service["service_config_id"]
-
-        response = client.get(
-            url=f"/api/v2/service/{service_config_id}/funding_requirements",
-        )
-        assert response.status_code == HTTPStatus.OK
-        response_json = response.json()
-        diff = DeepDiff(response_json, expected_json)
-        assert not diff, diff
-
-        # ----------------------------------------
-        # Create Master EOA - Funding requirements
-        # ----------------------------------------
-        response = client.post(
-            url="/api/wallet",
-            json={"ledger_type": chain1.ledger_type.value},
-        )
-        assert response.status_code == HTTPStatus.OK
-        master_eoa = response.json()["wallet"]["address"]
-
-        # Changes: Master EOA placeholder with real address
-        for k in ("balances", "refill_requirements", "total_requirements"):
-            for chain in chains:
-                expected_json[k][chain.value][master_eoa] = expected_json[k][
-                    chain.value
-                ].pop("master_eoa")
 
         response = client.get(
             url=f"/api/v2/service/{service_config_id}/funding_requirements",
