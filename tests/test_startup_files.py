@@ -325,7 +325,7 @@ class TestRestore:
     @pytest.mark.parametrize(
         ("file", "content"),
         [
-            ("user.json", {"password_hash": 1}),
+            ("user.json", {"password_hash": 1}),  # nosec B105
             (WALLET_FILE, {**WALLET, "safes": None}),
             (WALLET_FILE, {**WALLET, "safe_chains": None}),
             ("pearl_store.json", {**STORE, "data": None}),
