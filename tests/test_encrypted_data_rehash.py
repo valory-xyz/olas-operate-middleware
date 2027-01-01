@@ -112,7 +112,7 @@ def test_mnemonic_reencrypt_is_crash_safe(wallet: EthereumMasterWallet) -> None:
     """A crash before the replace leaves the old file intact, and the next run completes."""
     original = wallet.mnemonic_path.read_bytes()
 
-    with patch("operate.resource.os.replace", side_effect=SystemExit):
+    with patch("operate.utils.os.replace", side_effect=SystemExit):
         with pytest.raises(SystemExit):
             wallet.upgrade_mnemonic_encryption(PASSWORD)
     assert wallet.mnemonic_path.read_bytes() == original
@@ -151,7 +151,7 @@ def test_mnemonic_reencrypt_write_failure_keeps_old_and_is_logged(
     original = wallet.mnemonic_path.read_bytes()
 
     with (
-        patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
         patch("operate.wallet.master.logger") as logger,
     ):
         wallet.upgrade_mnemonic_encryption(PASSWORD)

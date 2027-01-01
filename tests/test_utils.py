@@ -19,8 +19,10 @@
 
 """Tests for utils module."""
 
+import errno
 import os
 import platform
+import shutil
 import stat
 import time
 import typing as t
@@ -38,13 +40,17 @@ from operate.utils import (
     concurrent_execute_async,
     create_backup,
     delete_key_file,
+    is_disk_full,
     iter_lines_backwards,
     merge_sum_dicts,
+    replace_file_text,
     safe_file_operation,
     secure_copy_private_key,
     subtract_dicts,
     unrecoverable_delete,
 )
+
+from tests.stored_files import locked_once
 
 
 class TestUtils:
@@ -207,6 +213,87 @@ class TestSafeFileOperation:
             safe_file_operation(failing_operation)
 
         assert attempts["count"] == 3
+
+
+class TestReplaceFile:
+    """Tests for replace_file_text and is_disk_full."""
+
+    def test_replace_keeps_permissions(self, tmp_path: Path) -> None:
+        """A replaced file keeps its mode, and no temporary file stays."""
+        path = tmp_path / "file"
+        path.write_text("old")
+        path.chmod(0o640)
+        replace_file_text(path, "new")
+        assert path.read_text() == "new"
+        if os.name != "nt":
+            assert path.stat().st_mode & 0o777 == 0o640
+        assert list(tmp_path.iterdir()) == [path]
+
+    @pytest.mark.skipif(os.name == "nt", reason="Links need a permission on Windows")
+    def test_stale_link_is_not_written_through(self, tmp_path: Path) -> None:
+        """A link left at the temporary file's place keeps its target intact."""
+        path = tmp_path / "file"
+        target = tmp_path / "target"
+        for file in (path, target):
+            file.write_text("old")
+        (tmp_path / ".file.tmp").symlink_to(target)
+        replace_file_text(path, "new")
+        assert path.read_text() == "new"
+        assert not path.is_symlink()
+        assert target.read_text() == "old"
+
+    def test_stopped_write_leaves_the_file_as_it_was(self, tmp_path: Path) -> None:
+        """Also when it was no error that stopped it."""
+        path = tmp_path / "file"
+        path.write_text("old")
+
+        def _stopped(tmp: Path, text: str) -> None:
+            tmp.write_text(text[:1])
+            raise KeyboardInterrupt
+
+        with (
+            patch("operate.utils.write_private_file", _stopped),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            replace_file_text(path, "new")
+        assert path.read_text() == "old"
+        assert list(tmp_path.iterdir()) == [path]
+
+    @pytest.mark.parametrize(
+        ("owner", "operation"), [(os, "replace"), (Path, "unlink")]
+    )
+    def test_short_windows_lock_does_not_lose_the_write(
+        self, tmp_path: Path, owner: t.Any, operation: str
+    ) -> None:
+        """The replace, and the removal of a stale temporary file, are tried again."""
+        path = tmp_path / "file"
+        for file in (path, tmp_path / ".file.tmp"):
+            file.write_text("old")
+
+        with locked_once(owner, operation) as tries:
+            replace_file_text(path, "new")
+
+        assert len(tries) == 2
+        assert path.read_text() == "new"
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_is_disk_full(self) -> None:
+        """Also for a wrapped error and for the errors copytree collects."""
+        cause = OSError(errno.EDQUOT, "Quota exceeded")
+        wrapped = RuntimeError("failed")
+        wrapped.__cause__ = cause
+        assert is_disk_full(wrapped)
+        assert is_disk_full(
+            shutil.Error([("a", "b", str(OSError(errno.ENOSPC, "No space left")))])
+        )
+        assert is_disk_full(
+            shutil.Error([("a", "b", "[WinError 112] There is not enough space")])
+        )
+        while_handling = RuntimeError("failed")
+        while_handling.__context__ = cause
+        assert is_disk_full(while_handling)
+        assert not is_disk_full(shutil.Error([("a", "b", "[Errno 13] Denied")]))
+        assert not is_disk_full(PermissionError(errno.EACCES, "Denied"))
 
 
 class TestUnrecoverableDelete:

@@ -56,6 +56,8 @@ from operate.wallet.master import (
     MasterWalletManager,
 )
 
+from tests.stored_files import full_disk
+
 # ---------------------------------------------------------------------------
 # Test fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -617,6 +619,14 @@ class TestEthereumMasterWalletNew:
         with pytest.raises(FileExistsError, match="Wallet file already exists"):
             EthereumMasterWallet.new("password", tmp_path)
 
+    def test_keeps_a_config_that_lost_its_key(self, tmp_path: Path) -> None:
+        """Test the config, which holds the Safes, is never replaced by a new wallet's."""
+        (tmp_path / "ethereum.json").write_text("existing", encoding="utf-8")
+        with pytest.raises(FileExistsError, match="Wallet config already exists"):
+            EthereumMasterWallet.new("password", tmp_path)
+        assert [path.name for path in tmp_path.iterdir()] == ["ethereum.json"]
+        assert (tmp_path / "ethereum.json").read_text("utf-8") == "existing"
+
     def test_raises_when_mnemonic_file_exists(self, tmp_path: Path) -> None:
         """Test FileExistsError raised when mnemonic file already exists."""
         (tmp_path / "ethereum.mnemonic.json").write_text("{}", encoding="utf-8")
@@ -853,13 +863,62 @@ class TestCreateSafe:
                 "operate.wallet.master.create_gnosis_safe",
                 return_value=(SAFE_ADDR, 42, "0xtxhash"),
             ) as mock_create,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             result = wallet.create_safe(Chain.GNOSIS)
         mock_create.assert_called_once()
         assert result == "0xtxhash"
         assert Chain.GNOSIS in wallet.safes
         assert wallet.safes[Chain.GNOSIS] == SAFE_ADDR
+
+    def test_safe_that_cannot_be_saved_is_not_funded(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """It is on-chain already, so the log keeps its address."""
+        wallet = _make_wallet(tmp_path)
+        wallet.store()
+        wallet._crypto = MagicMock()  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "ledger_api"),
+            patch.object(wallet, "resolve_new_safe_backup_owner", return_value=None),
+            patch(
+                "operate.wallet.master.get_assets_balances",
+                return_value={EOA_ADDR: {ZERO_ADDRESS: 10**24}},
+            ),
+            patch.object(wallet, "transfer") as transfer,
+            patch(
+                "operate.wallet.master.create_gnosis_safe",
+                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+            ),
+            patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
+        ):
+            result = wallet.create_safe_and_transfer_excess(Chain.GNOSIS)
+        assert result["status"] == CreateSafeStatus.SAFE_CREATION_FAILED
+        transfer.assert_not_called()
+        assert (
+            f"Created the Master Safe {SAFE_ADDR} on gnosis in 0xtxhash" in caplog.text
+        )
+        assert EthereumMasterWallet.load(tmp_path).safes == {}
+
+    def test_create_safe_goes_on_when_only_the_backup_fails(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The Safe is saved, so it also gets its backup owner."""
+        wallet = _make_wallet(tmp_path, safes={}, safe_chains=[])
+        wallet._crypto = MagicMock()  # pylint: disable=protected-access
+        with (
+            patch.object(wallet, "ledger_api"),
+            patch(
+                "operate.wallet.master.create_gnosis_safe",
+                return_value=(SAFE_ADDR, 42, "0xtxhash"),
+            ),
+            patch("operate.wallet.master.add_owner") as add_owner,
+            patch("operate.resource.shutil.copy2", full_disk),
+        ):
+            assert wallet.create_safe(Chain.GNOSIS, BACKUP_ADDR) == "0xtxhash"
+        add_owner.assert_called_once()
+        assert EthereumMasterWallet.load(tmp_path).safes == {Chain.GNOSIS: SAFE_ADDR}
+        assert "could not save it" not in caplog.text
 
     def test_backup_owner_triggers_add_owner(self, tmp_path: Path) -> None:
         """Test that providing backup_owner calls add_owner."""
@@ -1442,7 +1501,7 @@ class TestCreateSafeWithNoneSafes:
                 "operate.wallet.master.create_gnosis_safe",
                 return_value=(SAFE_ADDR, 42, "0xtxhash"),
             ),
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(Chain.GNOSIS)
 
@@ -1904,7 +1963,7 @@ class TestCreateSafeAutoAppliesCanonical:
                 return_value=(SAFE_ADDR, 1, "0xtxhash"),
             ),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(chain=Chain.GNOSIS)
 
@@ -1938,7 +1997,7 @@ class TestCreateSafeAutoAppliesCanonical:
                 return_value=(SAFE_ADDR, 1, "0xtxhash"),
             ),
             patch("operate.wallet.master.add_owner") as mock_add_owner,
-            patch.object(wallet, "store"),
+            patch.object(wallet, "store_confirmed"),
         ):
             wallet.create_safe(chain=Chain.GNOSIS, backup_owner=explicit_owner)
 

@@ -20,11 +20,13 @@
 """Helper utilities."""
 
 import asyncio
+import errno
 import inspect
 import logging
 import os
 import platform
 import shutil
+import stat
 import sys
 import time
 import typing as t
@@ -148,6 +150,14 @@ def safe_file_operation(operation: t.Callable, *args: t.Any, **kwargs: t.Any) ->
                 time.sleep(0.1)
 
 
+def is_link_status(status: os.stat_result) -> bool:
+    """Whether an ``lstat`` result is a symlink's or, on Windows, any reparse point's, such as an NTFS directory junction's."""
+    attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
+    return stat.S_ISLNK(status.st_mode) or bool(
+        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def write_private_file(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` with owner-only permissions (0o600) from the moment the file exists."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -159,6 +169,51 @@ def write_private_file(path: Path, text: str) -> None:
     finally:
         if fd != -1:
             os.close(fd)
+
+
+@contextmanager
+def replacing(path: Path) -> t.Generator[Path, None, None]:
+    """Yield a temporary path to write; it replaces ``path`` once written, and a failed write leaves ``path`` as it was."""
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    safe_file_operation(tmp_path.unlink, missing_ok=True)
+    try:
+        yield tmp_path
+        safe_file_operation(os.replace, tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def replace_file_text(path: Path, text: str) -> None:
+    """Replace the content of ``path`` in one step, keeping its permissions; a new file is readable by its owner only."""
+    with replacing(path) as tmp_path:
+        write_private_file(tmp_path, text)
+        if path.exists():
+            shutil.copymode(path, tmp_path)
+
+
+_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
+# 112 is Windows' ERROR_DISK_FULL.
+_DISK_FULL_TEXTS = (
+    *(f"[Errno {number}]" for number in _DISK_FULL_ERRNOS),
+    "[WinError 112]",
+)
+
+
+def is_disk_full(error: t.Optional[BaseException]) -> bool:
+    """Whether ``error``, or an error it was raised from, says that the disk or the user's quota is full."""
+    seen: t.Set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, OSError) and error.errno in _DISK_FULL_ERRNOS:
+            return True
+        # copytree collects the errors of its files as text.
+        if isinstance(error, shutil.Error) and any(
+            text in str(error) for text in _DISK_FULL_TEXTS
+        ):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def secure_copy_private_key(src: Path, dst: Path) -> None:

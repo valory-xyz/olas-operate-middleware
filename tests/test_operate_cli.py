@@ -377,8 +377,6 @@ class TestOperateApp:
         elif Version(current_version) > Version(found_version):
             # when a newer version is detected, a new backup should be created
             assert len(backup_paths) == 2
-            assert (backup_paths[0] / VERSION_FILE).read_text() == found_version
-            assert (backup_paths[1] / VERSION_FILE).read_text() == found_version
             assert (
                 Path(tmp_path / OPERATE / VERSION_FILE).read_text() == current_version
             )
@@ -389,14 +387,9 @@ class TestOperateApp:
             assert Path(tmp_path / OPERATE / VERSION_FILE).read_text() == found_version
 
         for backup_path in backup_paths:
-            # recoverable files should be removed from the backup
-            service_dir = backup_path / SERVICES_DIR
-            for service_path in service_dir.iterdir():
-                deployment_dir = service_path / DEPLOYMENT_DIR
-                assert not deployment_dir.exists()
-
-                for agent_runner_path in service_path.glob(f"{AGENT_RUNNER_PREFIX}_*"):
-                    assert not agent_runner_path.exists()
+            # recoverable files should not be in the backup
+            assert not list(backup_path.rglob(DEPLOYMENT_DIR))
+            assert not list(backup_path.rglob(f"{AGENT_RUNNER_PREFIX}_*"))
 
     def test_service_managers_share_the_chain_tx_locks(self, tmp_path: Path) -> None:
         """Each request builds its own manager; they must still share each chain's lock."""

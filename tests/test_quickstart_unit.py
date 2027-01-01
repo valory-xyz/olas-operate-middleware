@@ -30,13 +30,14 @@ from unittest.mock import MagicMock, call, mock_open, patch
 import pytest
 import requests
 
+from operate.cli import OperateApp
 from operate.constants import NO_STAKING_PROGRAM_ID, ZERO_ADDRESS
 from operate.exceptions import (
     RecoveryModuleNotEnabledError,
     RetiredStakingProgramError,
 )
 from operate.ledger.profiles import STAKING
-from operate.operate_types import Chain, ChainAmounts, OnChainState
+from operate.operate_types import Chain, ChainAmounts, LedgerType, OnChainState
 from operate.quickstart.analyse_logs import (
     analyse_logs,
     find_build_directory,
@@ -74,6 +75,8 @@ from operate.quickstart.utils import (
 )
 from operate.redaction import redact
 from operate.services.protocol import StakingState
+
+from tests.stored_files import write_file
 
 # ============================================================
 # Tests for operate/quickstart/utils.py
@@ -577,25 +580,19 @@ class TestLoadLocalConfig:
 class TestAskPasswordIfNeeded:
     """Tests for ask_password_if_needed."""
 
-    @patch("operate.quickstart.run_service.UserAccount")
     @patch(
         "operate.quickstart.run_service.ask_confirm_password", return_value="newpass"
     )
-    @patch("operate.quickstart.run_service.print_section")
     def test_no_user_account_creates_new(
-        self,
-        mock_section: MagicMock,
-        mock_confirm: MagicMock,
-        mock_ua: MagicMock,
+        self, mock_confirm: MagicMock, tmp_path: Path
     ) -> None:
-        """When user_account is None, creates new account."""
-        operate = MagicMock()
-        operate.user_account = None
-        operate._path = Path("/fake/path")
+        """A first-time user gets an account with the password they chose."""
+        operate = OperateApp(home=tmp_path)
 
         ask_password_if_needed(operate)
 
-        mock_ua.new.assert_called_once()
+        assert operate.user_account is not None
+        assert operate.user_account.is_valid("newpass")
         assert operate.password == "newpass"  # nosec B105
 
     @patch(
@@ -625,6 +622,22 @@ class TestAskPasswordIfNeeded:
         ask_password_if_needed(operate)
 
         assert operate.password == "rightpass"  # nosec B105
+
+    @pytest.mark.parametrize("file", ["keys/0x1", "wallets/ethereum.json.0.bak"])
+    def test_stops_when_only_the_account_file_is_missing(
+        self, tmp_path: Path, file: str, capsys: pytest.CaptureFixture
+    ) -> None:
+        """It exits with an error and writes nothing."""
+        write_file(tmp_path, file, "data")
+        operate = OperateApp(home=tmp_path)
+        before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
+        with pytest.raises(SystemExit) as raised:
+            ask_password_if_needed(operate)
+        assert raised.value.code == 1
+        assert "The account file is missing, but other account data exists." in (
+            capsys.readouterr().out
+        )
+        assert {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == before
 
 
 @pytest.mark.usefixtures("fresh_redaction_registry")
@@ -901,7 +914,7 @@ class TestMaybeCreateMasterEoa:
 
         _maybe_create_master_eoa(operate)
 
-        operate.wallet_manager.create.assert_not_called()
+        operate.create_wallet.assert_not_called()
 
     @patch("operate.quickstart.run_service.ask_or_get_from_env", return_value="")
     @patch("operate.quickstart.run_service.print_box")
@@ -912,11 +925,11 @@ class TestMaybeCreateMasterEoa:
         operate = MagicMock()
         operate.wallet_manager.exists.return_value = False
         mock_wallet = MagicMock()
-        operate.wallet_manager.create.return_value = (mock_wallet, ["word1", "word2"])
+        operate.create_wallet.return_value = (mock_wallet, ["word1", "word2"])
 
         _maybe_create_master_eoa(operate)
 
-        operate.wallet_manager.create.assert_called_once()
+        operate.create_wallet.assert_called_once_with(ledger_type=LedgerType.ETHEREUM)
         mock_box.assert_called_once()
         assert mock_wallet.password == operate.password
 

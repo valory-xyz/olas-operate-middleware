@@ -19,8 +19,10 @@
 
 """Tests for operate.migration module."""
 
+import errno
 import json
 import logging
+import shutil
 import typing as t
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -34,6 +36,7 @@ from operate.migration import DEFAULT_TRADER_ENV_VARS, MigrationManager
 from operate.operate_types import Chain, LedgerType, PEARL_STORE_VERSION
 from operate.services.service import SERVICE_CONFIG_PREFIX, SERVICE_CONFIG_VERSION
 
+from tests.stored_files import full_disk
 from tests.test_service_package_download import OTHER_CID, _serve_fixture
 
 RETIRED_GNOSIS_RPC = "https://rpc-gate.autonolas.tech/gnosis-rpc/"
@@ -129,10 +132,10 @@ def _assert_rpc_kept_without_write(tmp_path: Path, rpc: str) -> None:
     config_file = service_dir / "config.json"
     before = config_file.read_text(encoding="utf-8")
 
-    with patch("operate.migration.json.dump") as dump:
+    with patch("operate.migration.replace_file_text") as write:
         manager._migrate_service(service_dir)  # pylint: disable=protected-access
 
-    dump.assert_not_called()
+    write.assert_not_called()
     assert config_file.read_text(encoding="utf-8") == before
 
 
@@ -493,6 +496,25 @@ class TestMigrateServices:
         with pytest.raises(RuntimeError, match="bafybei"):
             manager.migrate_services(mock_service_manager)
 
+    def test_one_failed_service_does_not_stop_the_others(self, tmp_path: Path) -> None:
+        """The failure is logged with its folder, and the next one is migrated."""
+        folders = [tmp_path / "sc-1", tmp_path / "sc-2"]
+        for folder in folders:
+            folder.mkdir()
+        logger = MagicMock()
+        manager = MigrationManager(home=tmp_path, logger=logger)
+        with patch.object(
+            manager, "_migrate_service", side_effect=[ValueError("bad config"), True]
+        ) as migrate:
+            manager.migrate_services(MagicMock(path=tmp_path))
+
+        failed, migrated = (call.args[0] for call in migrate.call_args_list)
+        assert {failed, migrated} == set(folders)
+        (error,) = (call.args[0] for call in logger.error.call_args_list)
+        assert f"Failed to migrate service: {failed.name}." in error
+        assert "bad config" in error
+        logger.info.assert_any_call(f"Folder {migrated} has been migrated.")
+
 
 class TestMigratePearlStore:
     """Tests for MigrationManager.migrate_pearl_store."""
@@ -644,6 +666,29 @@ class TestMigrateQsConfigs:
         # rpc should be unchanged
         assert "optimism" in updated["rpc"]
 
+    @pytest.mark.parametrize("content", ["", "[]", '{"rpc": null}'])
+    def test_migrate_qs_configs_skips_a_damaged_one(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        """Pearl does not use quickstart configs, so a damaged one stays as it is."""
+        config = tmp_path / "a-quickstart-config.json"
+        config.write_text(content, encoding="utf-8")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        manager.migrate_qs_configs()
+        assert config.read_text(encoding="utf-8") == content
+        message = manager.logger.warning.call_args.args[0]  # type: ignore[attr-defined]
+        assert "Skipped the quickstart config" in message
+
+    def test_migrate_qs_configs_skips_one_that_cannot_be_opened(
+        self, tmp_path: Path
+    ) -> None:
+        """A folder with the name of a config does not stop the start."""
+        (tmp_path / "a-quickstart-config.json").mkdir()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        manager.migrate_qs_configs()
+        message = manager.logger.warning.call_args.args[0]  # type: ignore[attr-defined]
+        assert "Skipped the quickstart config" in message
+
 
 class TestMigrateKeys:
     """Tests for MigrationManager.migrate_keys."""
@@ -688,6 +733,31 @@ class TestMigrateKeys:
             manager.migrate_keys(mock_keys_manager)
 
         manager.logger.error.assert_called()  # type: ignore[attr-defined]
+        logged = str(manager.logger.mock_calls)  # type: ignore[attr-defined]
+        assert "not valid json at all" not in logged
+
+    @pytest.mark.parametrize("ledger", ["ethereum", 0])
+    def test_migrate_keys_keeps_the_key_when_the_disk_is_full(
+        self, tmp_path: Path, ledger: t.Any
+    ) -> None:
+        """The key file is intact, since its backup is already deleted by then."""
+        km = KeysManager(
+            path=tmp_path, logger=MagicMock(spec=logging.Logger), password=None
+        )
+        address = km.create()
+        key_file = tmp_path / address
+        data = {**json.loads(key_file.read_text()), "ledger": ledger}
+        key_file.write_text(json.dumps(data), encoding="utf-8")
+        km.password = "testpassword123"  # nosec B105
+        before = key_file.read_bytes()
+
+        with (
+            patch("operate.utils.write_private_file", full_disk),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            MigrationManager(home=tmp_path, logger=MagicMock()).migrate_keys(km)
+
+        assert key_file.read_bytes() == before
 
     def test_migrate_keys_encrypts_unencrypted_key_when_password_set(
         self, tmp_path: Path
@@ -751,6 +821,32 @@ class TestMigrateKeys:
         # .bak file should be re-created
         assert bak.exists()
 
+    def test_migrate_keys_makes_the_backup_after_a_copy_that_stopped(
+        self, tmp_path: Path
+    ) -> None:
+        """A copy that fails halfway leaves no backup, so the next sign in makes it."""
+        km = KeysManager(
+            path=tmp_path, logger=MagicMock(spec=logging.Logger), password=None
+        )
+        key_file = tmp_path / km.create()
+        backup = key_file.with_suffix(".bak")
+        backup.unlink()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _half_copy(src: Path, dst: Path) -> None:
+            dst.write_bytes(src.read_bytes()[:20])
+            full_disk()
+
+        with (
+            patch("operate.migration.shutil.copyfile", _half_copy),
+            pytest.raises(OSError, match="No space left"),
+        ):
+            manager.migrate_keys(km)
+        assert list(tmp_path.iterdir()) == [key_file]
+
+        manager.migrate_keys(km)
+        assert backup.read_bytes() == key_file.read_bytes()
+
 
 class TestMigrateServiceBafybei:
     """Tests for _migrate_service with bafybei-prefixed paths."""
@@ -791,6 +887,82 @@ class TestMigrateServiceBafybei:
         # The backup should NOT contain the deployment subdir (it was removed)
         backup_deployment = backups[0] / "deployment"
         assert not backup_deployment.exists()
+
+    def test_migrate_service_bafybei_unreadable_deployment_is_not_copied(
+        self, tmp_path: Path
+    ) -> None:
+        """Only the service's own `deployment` folder is left out."""
+        path = tmp_path / "bafybeitest"
+        for file in ("deployment/agent", "package/deployment/keep"):
+            (path / file).parent.mkdir(parents=True)
+            (path / file).write_text("x")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        with patch("operate.migration.shutil.rmtree", side_effect=PermissionError):
+            manager._copy_legacy_service(path)  # pylint: disable=protected-access
+        (backup,) = tmp_path.glob("backup_*")
+        copied = [p.relative_to(backup) for p in backup.rglob("*") if p.is_file()]
+        assert copied == [Path("package/deployment/keep")]
+
+    def test_migrate_service_bafybei_incomplete_copy_that_stays_is_logged(
+        self, tmp_path: Path
+    ) -> None:
+        """It looks like a good copy otherwise."""
+        path = tmp_path / "bafybeitest"
+        path.mkdir()
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _copytree(_: Path, target: Path, **__: t.Any) -> None:
+            target.mkdir()
+            raise shutil.Error([])
+
+        with (
+            patch("operate.migration.shutil.copytree", side_effect=_copytree),
+            patch("operate.migration.shutil.rmtree"),
+            pytest.raises(shutil.Error),
+        ):
+            manager._copy_legacy_service(path)  # pylint: disable=protected-access
+        (left,) = tmp_path.glob("backup_*")
+        manager.logger.error.assert_called_once_with(  # type: ignore[attr-defined]
+            f"Could not delete the incomplete {left}."
+        )
+
+    @pytest.mark.parametrize("content", ["", '{"version": 99}'])
+    def test_migrate_service_bafybei_unusable_config_is_not_copied(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        """A folder that cannot be upgraded would be copied again at every start."""
+        service_dir = tmp_path / "bafybeitest"
+        service_dir.mkdir()
+        (service_dir / "config.json").write_text(content, encoding="utf-8")
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+        with pytest.raises((ValueError, RuntimeError)):
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        assert list(tmp_path.iterdir()) == [service_dir]
+
+    @pytest.mark.parametrize(
+        "error", [OSError(errno.ENOSPC, "No space left"), KeyboardInterrupt()]
+    )
+    def test_migrate_service_bafybei_deletes_a_partial_copy(
+        self, tmp_path: Path, error: BaseException
+    ) -> None:
+        """It would fill a full disk further at each start, and look complete."""
+        service_dir = tmp_path / "bafybeitest"
+        service_dir.mkdir()
+        (service_dir / "config.json").write_text(
+            json.dumps({"name": "a", "version": 0}), encoding="utf-8"
+        )
+        manager = MigrationManager(home=tmp_path, logger=MagicMock())
+
+        def _copytree(_: Path, target: Path, **__: t.Any) -> None:
+            target.mkdir()
+            raise error
+
+        with (
+            patch("operate.migration.shutil.copytree", side_effect=_copytree),
+            pytest.raises(type(error)),
+        ):
+            manager._migrate_service(service_dir)  # pylint: disable=protected-access
+        assert list(tmp_path.iterdir()) == [service_dir]
 
 
 class TestMigrateServiceV9UnsupportedPackagePath:

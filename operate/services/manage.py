@@ -83,6 +83,7 @@ from operate.operate_types import (
     OnChainState,
     ServiceEnvProvisionType,
     ServiceTemplate,
+    ServiceValidity,
     StakeFlowOutcome,
     StakingEvictionState,
     StakingReconcileOutcome,
@@ -303,6 +304,33 @@ class ServiceManager:
 
         return services, success
 
+    def get_usable_services(self) -> t.List[Service]:
+        """The services whose deployment file, if there is one, can be read too."""
+        usable = []
+        for service in self.get_all_services()[0]:
+            try:
+                if Deployment.exists_at(service.path):
+                    service.deployment  # pylint: disable=pointless-statement
+                usable.append(service)
+            except Exception:  # pylint: disable=broad-except
+                self.logger.exception(
+                    f"Cannot read the deployment of {service.service_config_id}."
+                )
+        return usable
+
+    def get_services_validity(self) -> t.Dict[str, ServiceValidity]:
+        """Whether each service can be read, or that it was written by a newer version."""
+        usable = {service.service_config_id for service in self.get_usable_services()}
+        validity: t.Dict[str, ServiceValidity] = {}
+        for service_id in self.get_all_service_ids():
+            if service_id in usable:
+                validity[service_id] = True
+            elif Service.is_from_newer_version(self.path / service_id):
+                validity[service_id] = "newer_version"
+            else:
+                validity[service_id] = False
+        return validity
+
     def validate_services(self) -> bool:
         """
         Validate all services.
@@ -315,8 +343,7 @@ class ServiceManager:
     @property
     def json(self) -> t.List[t.Dict]:
         """Returns the list of available services."""
-        services, _ = self.get_all_services()
-        return [service.json for service in services]
+        return [service.json for service in self.get_all_services()[0]]
 
     def exists(self, service_config_id: str) -> bool:
         """Check if service exists."""
@@ -924,7 +951,13 @@ class ServiceManager:
                 ).get("events"),
             )
             chain_data.token = event_data["args"]["serviceId"]
-            service.store()
+            try:
+                service.store_confirmed()
+            except Exception:
+                self.logger.error(
+                    f"Minted service {chain_data.token} on {chain} for {service_config_id}, but could not save it."
+                )
+                raise
 
         # ── Mega-batch happy path ─────────────────────────────────
         # When starting from PRE_REGISTRATION, batch the entire
@@ -2753,9 +2786,11 @@ class ServiceManager:
             self.logger.info("[Maintenance] Maintenance already in progress; skipping.")
             return result
         try:  # pylint: disable=too-many-nested-blocks
-            services, _ = self.get_all_services()
-            for service in services:
-                if service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES:
+            for service in self.get_usable_services():
+                if (
+                    Deployment.exists_at(service.path)
+                    and service.deployment.status in _RUNNING_DEPLOYMENT_STATUSES
+                ):
                     # A locally running/transitioning deployment must not race
                     # with maintenance transfers.
                     continue

@@ -34,12 +34,12 @@ from aea_ledger_ethereum import LedgerApi
 from halo import Halo  # type: ignore[import]
 from web3.exceptions import Web3Exception
 
-from operate.account.user import UserAccount
 from operate.constants import (
     DEFAULT_TIMEOUT,
     IPFS_ADDRESS,
     NO_STAKING_PROGRAM_ID,
     OPERATE_PASSWORD_ENV_VAR,
+    QUICKSTART_CONFIG_GLOB,
     USER_JSON,
 )
 from operate.data import DATA_DIR
@@ -203,7 +203,7 @@ def load_local_config(operate: "OperateApp", service_name: str) -> QuickstartCon
                     shutil.move(old_path, config.path)
                     break
 
-    for qs_config in operate_home.glob("*-quickstart-config.json"):
+    for qs_config in operate_home.glob(QUICKSTART_CONFIG_GLOB):
         if f"{service_name}-quickstart-config.json" == qs_config.name:
             config = t.cast(QuickstartConfig, QuickstartConfig.load(qs_config))
             break
@@ -506,13 +506,15 @@ def configure_local_config(  # pragma: no cover
 def ask_password_if_needed(operate: "OperateApp") -> None:
     """Ask password if needed."""
     if operate.user_account is None:
+        # Before the password is asked for, which would be for nothing.
+        refusal = operate.account_refusal
+        if refusal is not None:
+            print(f"\n{refusal} ({operate._path / USER_JSON})\n")
+            sys.exit(1)
         print_section("Set up local user account")
         print("Creating a new local user account...")
         password = ask_confirm_password()
-        UserAccount.new(
-            password=password,
-            path=operate._path / USER_JSON,
-        )
+        operate.create_user_account(password=password)
     else:
         _password = None
         while _password is None:
@@ -691,9 +693,7 @@ def _maybe_create_master_eoa(operate: "OperateApp") -> None:
     """Maybe create the Master EOA."""
     if not operate.wallet_manager.exists(ledger_type=LedgerType.ETHEREUM):
         print("Creating the Master EOA...")
-        wallet, mnemonic = operate.wallet_manager.create(
-            ledger_type=LedgerType.ETHEREUM
-        )
+        wallet, mnemonic = operate.create_wallet(ledger_type=LedgerType.ETHEREUM)
         wallet.password = operate.password
         print_box(
             f"Please save the mnemonic phrase for the Master EOA:\n{', '.join(mnemonic)}",

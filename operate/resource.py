@@ -21,20 +21,41 @@
 
 import inspect
 import json
-import os
-import platform
+import logging
 import shutil
 import types
 import typing as t
 from pathlib import Path
 
 from operate.serialization import deserialize, serialize
-from operate.utils import safe_file_operation
+from operate.utils import replacing, safe_file_operation
 
 # pylint: disable=too-many-return-statements,no-member
 
 
+logger = logging.getLogger(__name__)
+
 N_BACKUPS = 5
+
+
+def backup_paths(path: Path) -> t.List[Path]:
+    """Where the backups of ``path`` are, newest first."""
+    return [path.with_name(f"{path.name}.{i}.bak") for i in range(N_BACKUPS)]
+
+
+def _back_up(path: Path) -> None:
+    """Make ``path`` the newest backup; the older ones move only once the copy is there, so a failed one costs no backup."""
+    backups = backup_paths(path)
+    with replacing(backups[0]) as tmp_path:
+        safe_file_operation(shutil.copy2, path, tmp_path)
+        # Only up to the first gap: a refused move leaves one, and moving the backups after it would lose the oldest.
+        gap = next(
+            (i for i, backup in enumerate(backups) if not backup.exists()),
+            len(backups) - 1,
+        )
+        safe_file_operation(backups[gap].unlink, missing_ok=True)
+        for i in range(gap, 0, -1):
+            safe_file_operation(backups[i - 1].rename, backups[i])
 
 
 class LocalResource:
@@ -114,57 +135,64 @@ class LocalResource:
         data = json.loads(file.read_text(encoding="utf-8"))
         return cls.from_json(obj={**data, "path": path})
 
+    def _stored_path(self) -> Path:
+        """The file ``store`` writes."""
+        path = t.cast(Path, self.path)
+        return path if self._file is None else path / self._file
+
+    def _stored_text(self) -> str:
+        """The text ``store`` writes."""
+        return json.dumps(self.json, indent=2)
+
+    def _is_stored(self) -> bool:
+        """Whether the file holds this resource."""
+        try:
+            # As text: a loaded resource can hold other types, such as str keys for int ones.
+            return (
+                self._stored_path().read_text(encoding="utf-8") == self._stored_text()
+            )
+        except OSError:
+            logger.error(f"Could not read {self._stored_path()} back.", exc_info=True)
+            return False
+
     def store(self) -> None:
         """Store local resource."""
         if self.path is None:
             raise RuntimeError(f"Cannot save {self}; Path value not provided.")
 
-        path = self.path
-        if self._file is not None:
-            path = path / self._file
+        path = self._stored_path()
 
-        bak0 = path.with_name(f"{path.name}.0.bak")
+        if path.exists() and not backup_paths(path)[0].exists():
+            try:
+                _back_up(path)
+            except OSError:
+                logger.error(f"Could not back up {path} before saving.", exc_info=True)
 
-        if path.exists() and not bak0.exists():
-            safe_file_operation(shutil.copy2, path, bak0)
-
-        tmp_path = path.parent / f".{path.name}.tmp"
-
-        # Clean up any existing tmp file
-        if tmp_path.exists():
-            safe_file_operation(tmp_path.unlink)
-
-        tmp_path.write_text(
-            json.dumps(
-                self.json,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-        # Atomic replace to avoid corruption
+        is_written = is_replaced = False
         try:
-            safe_file_operation(os.replace, tmp_path, path)
+            with replacing(path) as tmp_path:
+                tmp_path.write_text(self._stored_text(), encoding="utf-8")
+                is_written = True
+            is_replaced = True
         except (PermissionError, FileNotFoundError):
-            # On Windows, if the replace fails, clean up and skip
-            if platform.system() == "Windows":
-                safe_file_operation(tmp_path.unlink)
+            if not is_written:
+                raise
+            logger.error(f"Could not replace {path}; it was not saved.", exc_info=True)
 
         self.load(self.path)  # Validate before making backup
-
-        # Rotate backup files
-        for i in reversed(range(N_BACKUPS - 1)):
-            newer = path.with_name(f"{path.name}.{i}.bak")
-            older = path.with_name(f"{path.name}.{i + 1}.bak")
-            if newer.exists():
-                if older.exists():
-                    safe_file_operation(older.unlink)
-                safe_file_operation(newer.rename, older)
-
-        safe_file_operation(shutil.copy2, path, bak0)
+        if is_replaced:
+            _back_up(path)
 
     def store_confirmed(self) -> None:
-        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do."""
-        self.store()
-        if type(self).load(t.cast(Path, self.path)).json != self.json:
-            raise OSError(f"{self.path} was not written.")
+        """Store, then raise ``OSError`` if the file does not hold this resource, since ``store`` skips a replace it cannot do; a failed backup is only logged."""
+        try:
+            self.store()
+        except OSError:
+            if not self._is_stored():
+                raise
+            logger.error(
+                f"Saved {self._stored_path()}, but not its backup.", exc_info=True
+            )
+            return
+        if not self._is_stored():
+            raise OSError(f"{self._stored_path()} was not written.")

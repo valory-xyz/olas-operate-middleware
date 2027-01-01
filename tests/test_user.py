@@ -215,7 +215,7 @@ def test_rehash_whose_replace_is_skipped_is_logged(
     account = UserAccount.load(account_path)
 
     with (
-        patch("operate.resource.os.replace", side_effect=PermissionError("in use")),
+        patch("operate.utils.os.replace", side_effect=PermissionError("in use")),
         patch("operate.account.user.logger") as logger,
     ):
         assert account.is_valid(password=password)

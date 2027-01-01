@@ -26,7 +26,6 @@ import platform
 import stat
 import typing as t
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,6 +51,7 @@ from operate.services.service import (
     remove_key_copies,
 )
 
+from tests.stored_files import junction_status
 from tests.test_cli_unit import _make_mock_operate, _open_app
 
 ACCOUNT_PASSWORD = "account-password-1"  # nosec B105
@@ -592,13 +592,7 @@ def test_key_copy_behind_a_junction_is_left_and_its_target_kept(
 
     def _lstat(self: Path) -> t.Any:
         status = lstat(self)
-        if self != junction:
-            return status
-        # A directory whose attributes mark it as a reparse point, as Windows reports a junction.
-        return SimpleNamespace(
-            st_mode=status.st_mode,
-            st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
-        )
+        return junction_status(status) if self == junction else status
 
     monkeypatch.setattr(Path, "lstat", _lstat)
 
@@ -671,7 +665,10 @@ def test_startup_removes_key_copies_after_stopping_services() -> None:
     """The daemon sweeps key copies only after it has stopped the services left running."""
     operate = _make_mock_operate()
     service_manager = operate.service_manager.return_value
-    service_manager.json = [{"service_config_id": "sc-1"}]
+    service_manager.get_all_services.return_value = (
+        [MagicMock(service_config_id="sc-1")],
+        True,
+    )
     service_manager.exists.return_value = True
     deployment = service_manager.load.return_value.deployment
     deployment.status = DeploymentStatus.DEPLOYED

@@ -26,7 +26,6 @@ import pickle  # nosec
 import platform
 import re
 import shutil
-import stat
 import subprocess  # nosec
 import sys
 import tempfile
@@ -122,6 +121,7 @@ from operate.operate_types import (
     OnChainUserParams,
     ServiceEnvProvisionType,
     ServiceTemplate,
+    is_newer_file,
 )
 from operate.redaction import register_user_env_value
 from operate.resource import LocalResource
@@ -139,6 +139,7 @@ from operate.services.service_env import (
 from operate.services.utils import tendermint
 from operate.utils import (
     delete_key_file,
+    is_link_status,
     iter_lines_backwards,
     pyinstaller_bundle_root,
     secure_copy_private_key,
@@ -155,6 +156,8 @@ ALL_PARTICIPANTS = "all_participants"
 CONSENSUS_THRESHOLD = "consensus_threshold"
 SERVICE_CONFIG_VERSION = 9
 SERVICE_CONFIG_PREFIX = "sc-"
+LEGACY_SERVICE_PREFIX = "bafybei"
+SERVICE_DIR_PREFIXES = (SERVICE_CONFIG_PREFIX, LEGACY_SERVICE_PREFIX)
 
 NON_EXISTENT_MULTISIG = None
 NON_EXISTENT_TOKEN = -1
@@ -528,10 +531,7 @@ def _is_link(path: Path) -> bool:
             exc_info=True,
         )
         return True
-    attributes = getattr(status, "st_file_attributes", 0)  # Set on Windows only.
-    return stat.S_ISLNK(status.st_mode) or bool(
-        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
+    return is_link_status(status)
 
 
 def _link_on_the_way(path: Path, service_path: Path) -> t.Optional[Path]:
@@ -1235,6 +1235,11 @@ class Service(LocalResource):
         service.register_user_env_values()
         return service
 
+    @classmethod
+    def is_from_newer_version(cls, path: Path) -> bool:
+        """Whether the config stored at ``path`` was written by a newer middleware."""
+        return is_newer_file(path / cls._file, SERVICE_CONFIG_VERSION)
+
     def register_user_env_values(self) -> None:
         """Hold every user-entered env value, so it is redacted from the output."""
         for name, attributes in self.env_variables.items():
@@ -1254,7 +1259,7 @@ class Service(LocalResource):
 
     @property
     def deployment(self) -> Deployment:
-        """Load deployment object for the service."""
+        """Load the deployment; writes a new one if the file is missing or not valid JSON."""
         if not (self.path / DEPLOYMENT_JSON).exists():
             self._deployment = Deployment.new(path=self.path)
         try:

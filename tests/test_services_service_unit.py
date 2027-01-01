@@ -48,6 +48,8 @@ from operate.services.service import (
     mkdirs,
 )
 
+from tests.stored_files import write_agent
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -136,6 +138,25 @@ class TestDetermineAgentId:
         """Test that unrecognised names return the trader agent ID."""
         assert Service.determine_agent_id("My Custom Agent") == AGENT_TYPE_IDS["trader"]
         assert Service.determine_agent_id("") == AGENT_TYPE_IDS["trader"]
+
+
+# ---------------------------------------------------------------------------
+# Service.store_confirmed
+# ---------------------------------------------------------------------------
+
+
+class TestStoreConfirmed:
+    """Tests for Service.store_confirmed()."""
+
+    def test_accepts_a_written_config(self, tmp_path: Path) -> None:
+        """Loading turns the int keys of the hash history into other types; the file is right all the same."""
+        config = write_agent(tmp_path)
+        service = Service.load(config.parent)
+        service.hash_history[1700000000] = "bafybei"
+        service.store_confirmed()
+        assert json.loads(config.read_text())["hash_history"] == {
+            "1700000000": "bafybei"
+        }
 
 
 # ---------------------------------------------------------------------------

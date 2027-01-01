@@ -72,7 +72,15 @@ def logged_in() -> bool:
 
 
 @pytest.fixture
+def client_with_account(client_no_account: TestClient, password: str) -> TestClient:
+    """Create a test client for the FastAPI app with an account and no wallet."""
+    client_no_account.post(url="/api/account", json={"password": password})
+    return client_no_account
+
+
+@pytest.fixture
 def ethereum_master_wallet(
+    client_with_account: TestClient,  # an account cannot be created next to a wallet
     password: str,
     tmp_path: Path,
 ) -> Tuple[EthereumMasterWallet, List[str]]:
@@ -88,18 +96,13 @@ def ethereum_master_wallet(
 
 @pytest.fixture
 def client(
-    client_no_account: TestClient,
-    password: str,
+    client_with_account: TestClient,
     logged_in: bool,
     tmp_path: Path,
     ethereum_master_wallet: Tuple[EthereumMasterWallet, List[str]],
 ) -> TestClient:
     """Create a test client for the FastAPI app."""
-    client = client_no_account
-    client.post(
-        url="/api/account",
-        json={"password": password},
-    )
+    client = client_with_account
     with mock.patch(
         "operate.wallet.master.EthereumMasterWallet.new",
         return_value=ethereum_master_wallet,

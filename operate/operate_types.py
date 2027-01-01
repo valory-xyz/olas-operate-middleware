@@ -378,7 +378,7 @@ class PearlStore(LocalResource):
         version = raw["version"]
         if not isinstance(version, int):
             raise RuntimeError("Pearl store version must be an integer.")
-        if version > PEARL_STORE_VERSION:
+        if is_newer_format(raw, PEARL_STORE_VERSION):
             raise RuntimeError(
                 f"Pearl store in {path} has version {version}, which means it was created with a newer version of olas-operate-middleware. Only store versions <= {PEARL_STORE_VERSION} are supported by this version of olas-operate-middleware."
             )
@@ -468,6 +468,25 @@ class MechMarketplaceConfig:
     mech_marketplace_address: str
     priority_mech_address: str
     priority_mech_service_id: int
+
+
+AccountStatus = t.Literal["ready", "missing", "none"]
+ServiceValidity = t.Union[bool, t.Literal["newer_version"]]
+
+
+def is_newer_format(data: t.Dict[str, t.Any], supported_version: int) -> bool:
+    """Whether a stored file's ``version`` is higher than ``supported_version``; checked before its fields, which may have changed."""
+    version = data.get("version")
+    return isinstance(version, int) and version > supported_version
+
+
+def is_newer_file(path: Path, supported_version: int) -> bool:
+    """Whether the JSON file at ``path`` can be read and is in a newer format."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and is_newer_format(data, supported_version)
 
 
 class Version:

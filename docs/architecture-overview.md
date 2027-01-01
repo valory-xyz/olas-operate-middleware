@@ -40,6 +40,28 @@ At a durable level, the middleware coordinates four kinds of things at once:
 
 This is why the middleware is best understood as a coordinator rather than as a single-purpose deployment tool.
 
+## Files at start
+
+`StartupFilesCheck` (`operate/startup_files.py`) checks the stored files before anything else reads them. A file is damaged when it is empty, not valid JSON, or without the fields its version needs; `settings.json` must also have the supported version. A damaged or missing file is replaced with its backup, and the start goes on. The newest backup is the one with the lowest number: after a crash, or when the new copy is refused its place, there can be no `.0.bak`, and a copy that fails leaves the older backups as they are, so the newest one can be one or more saves behind. The log says when the restored one was saved.
+
+| File | Backups allowed | Damaged, none works | Missing, none works |
+|---|---|---|---|
+| `user.json` | newest | the start stops | the account is `missing` or `none` |
+| `wallets/ethereum.json` | newest | the start stops | with an account: the start stops if keys, agents, a wallet backup or the wallet that a recovery moved to `wallet_recovery/*/old/` exist, else what an unfinished creation left moves to `wallets/incomplete_*`, as `POST /api/wallet` also does. Without one, the start goes on |
+| `pearl_store.json` | any, newest first | the start stops | as on a first start |
+| `settings.json` | any, newest first | defaults | defaults |
+| an agent's `config.json` | newest | the agent is unreadable | the agent is unreadable |
+| an agent's `deployment.json` | newest | defaults | defaults |
+
+- A file from a newer version is never damaged and never replaced: a shared one stops the start, an agent's one only makes that agent unusable.
+- A file that may not be read is never replaced. A backup that may not be read is not passed over for an older one: it counts as a good backup that cannot be put in place, except for an agent's `deployment.json`, which then starts from defaults.
+- A good backup that cannot be put in place stops the start for a shared file; an agent's `config.json` makes the agent unreadable, and its `deployment.json` lets the start go on. A full disk stops the start for any of them.
+- An unreadable agent is not upgraded.
+- With no usable backup, the damaged file and its backups stay as they are, except for files that start from defaults.
+- The copy made at an upgrade holds `user.json`, `settings.json`, `pearl_store.json`, quickstart configs, `wallets/`, `keys/`, `wallet_recovery/`, `funding_runs/` and each agent's `config.json`, not the agents' own data. If it fails, the start goes on without it; links, special files (sockets, pipes, devices) and a quickstart or agent config that cannot be read are only left out.
+- The copy is made for a new major or minor version, or when `operate.version` is missing or damaged; a patch release alone makes none.
+- An `operate.version` that may not be read is left alone, and no copy is made.
+
 ## Core system domains
 
 ### Service domain

@@ -67,6 +67,16 @@ from operate.services.service import (
     SERVICE_CONFIG_VERSION,
 )
 
+from tests.stored_files import (
+    DEPLOYMENT,
+    DEPLOYMENT_FILE,
+    SERVICE_ID,
+    forbid_reads,
+    full_disk,
+    write_agent,
+    write_file,
+)
+
 _CHAIN = "gnosis"
 _RPC = "http://localhost:8545"
 
@@ -300,6 +310,34 @@ class TestValidateServicesAndJsonProperty:
             result = manager.json
 
         assert result == [{"name": "test"}]
+
+
+class TestStoredDeployment:
+    """An agent whose deployment file cannot be read, or is not there yet."""
+
+    @pytest.fixture
+    def manager(self, tmp_path: Path) -> ServiceManager:
+        """A manager over one stored agent without a deployment file."""
+        write_agent(tmp_path)
+        return _make_manager(tmp_path)
+
+    def test_json_lists_an_agent_with_a_forbidden_deployment(
+        self, tmp_path: Path, manager: ServiceManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Quickstart would create a second agent otherwise."""
+        write_file(tmp_path, DEPLOYMENT_FILE, DEPLOYMENT)
+        forbid_reads(monkeypatch, tmp_path / DEPLOYMENT_FILE)
+        assert manager.get_usable_services() == []
+        assert [service["service_config_id"] for service in manager.json] == [
+            SERVICE_ID
+        ]
+
+    def test_validity_of_an_agent_never_built_writes_nothing(
+        self, tmp_path: Path, manager: ServiceManager
+    ) -> None:
+        """It can be read on a full disk."""
+        assert manager.get_services_validity() == {SERVICE_ID: True}
+        assert not (tmp_path / DEPLOYMENT_FILE).exists()
 
 
 class TestExists:
@@ -1131,6 +1169,7 @@ class TestDeployRecoveryModuleGate:
         home_chain: str = "ethereum",
         token: int = 7,
         minted_token: int = 42,
+        mint_save_effect: t.Optional[Exception] = None,
         staking_params: t.Optional[t.Callable[..., t.Dict]] = None,
         user_agent_id: int = 25,
         period_over: bool = False,
@@ -1155,6 +1194,7 @@ class TestDeployRecoveryModuleGate:
             tmp_path, token=token, home_chain=home_chain
         )
         service.path = tmp_path
+        service.store_confirmed.side_effect = mint_save_effect
         service.description = "new description"
         service.service_public_id.return_value = "valory/trader:0.1.0"
         chain_config.chain_data.user_params.use_staking = False
@@ -1355,6 +1395,25 @@ class TestDeployRecoveryModuleGate:
         updates = self._service_id_updates(run)
         assert [update["SERVICE_ID"] for update in updates] == [42]
         assert "SAFE_CONTRACT_ADDRESSES" in updates[0]
+
+    def test_a_minted_service_that_cannot_be_saved_is_not_deployed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Its bond would go to a service only the log knows of."""
+        error = OSError("config.json was not written.")
+        run = self._run_deployed_update(
+            tmp_path,
+            None,
+            None,
+            service_state=OnChainState.NON_EXISTENT,
+            is_update=False,
+            token=NON_EXISTENT_TOKEN,
+            mint_save_effect=error,
+        )
+
+        assert run["raised"] is error
+        run["sftxb"].get_deploy_data_from_safe.assert_not_called()
+        assert "Minted service 42 on gnosis for sc-test-id" in caplog.text
 
     @staticmethod
     def _no_staking_params(
@@ -3250,6 +3309,57 @@ class TestServiceMaintenance:
             manager.service_maintenance()
         drain_mock.assert_not_called()
         lock.release.assert_called_once_with()
+
+    @pytest.fixture
+    def agents(self, tmp_path: Path) -> Path:
+        """Two agents on Gnosis that were never built, in a home it returns."""
+        chain_configs = {
+            "gnosis": {
+                "ledger_config": {"rpc": "http://localhost", "chain": "gnosis"},
+                "chain_data": {
+                    "instances": [],
+                    "token": 1,  # nosec B105
+                    "multisig": "0x" + "3" * 40,
+                    "user_params": {
+                        "staking_program_id": "no_staking",
+                        "nft": "nft",
+                        "agent_id": 1,
+                        "cost_of_bond": "1",
+                        "fund_requirements": {},
+                    },
+                },
+            }
+        }
+        for service_id in (SERVICE_ID, "sc-2"):
+            write_agent(tmp_path, service_id, chain_configs=chain_configs)
+        return tmp_path
+
+    def test_looks_at_agents_that_were_never_built_on_a_full_disk(
+        self, agents: Path
+    ) -> None:
+        """Nothing has to be written to know that they do not run."""
+        manager = _make_manager(agents)
+        manager.wallet_manager.load.return_value.safes = {}
+        with patch("operate.utils.os.replace", side_effect=full_disk):
+            result = manager.service_maintenance()
+        assert sorted(result.pop("skipped")) == [f"{SERVICE_ID}:gnosis", "sc-2:gnosis"]
+        assert result == {"processed": [], "failed": []}
+        assert not (agents / DEPLOYMENT_FILE).exists()
+
+    def test_skips_an_agent_with_a_forbidden_deployment(
+        self, agents: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other agents are still looked at."""
+        write_file(agents, DEPLOYMENT_FILE, DEPLOYMENT)
+        forbid_reads(monkeypatch, agents / DEPLOYMENT_FILE)
+        manager = _make_manager(agents)
+        manager.wallet_manager.load.return_value.safes = {}
+        # Without a Safe on the chain, an agent that was looked at is skipped.
+        assert manager.service_maintenance() == {
+            "processed": [],
+            "skipped": ["sc-2:gnosis"],
+            "failed": [],
+        }
 
 
 # ── Section E: Lifecycle batching ────────────────────────────

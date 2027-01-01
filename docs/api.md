@@ -12,6 +12,22 @@ It exits with an error, without serving, if stdin cannot be read, closes or send
 
 Once the line is read, stdin is closed and fd 0 points at the null device; on Windows that also becomes the process's standard input handle, and a failure to set it is logged without stopping the daemon. Every `subprocess` the daemon starts gets its own stdin: the null device, or a pipe that carries a non-AEA agent's key secret and is then closed. `multiprocessing` children inherit the detached stdin.
 
+## Start failures
+
+When `operate daemon` cannot start for one of these reasons, the last line it writes to stderr is `PEARL_START_FAILURE` and a JSON object, and its exit code is not 0:
+
+```
+PEARL_START_FAILURE {"code": "FILE_UNREADABLE", "file": "wallets/ethereum.json"}
+```
+
+| `code` | `file` | When |
+|---|---|---|
+| `DISK_FULL` | — | a write the start needs fails because the disk is full |
+| `FILE_UNREADABLE` | relative to the operate home, with `/` | `user.json`, `wallets/ethereum.json` or `pearl_store.json` is damaged and no allowed backup works, a finished wallet's file is missing, a backup that one of these or `settings.json` needs cannot be put in place or may not be read, one of them may not be read, or a damaged `settings.json` cannot be removed |
+| `NEWER_VERSION` | — | `settings.json` or `pearl_store.json` was written by a newer version |
+
+Any other failure writes no such line. How files are checked and restored: `docs/architecture-overview.md#files-at-start`.
+
 ## Request rules
 
 Each request passes these, in order, before its route runs:
@@ -129,9 +145,18 @@ Get account setup status.
 
 ```json
 {
-  "is_setup": true
+  "is_setup": true,
+  "status": "ready"
 }
 ```
+
+| `status` | Meaning |
+|---|---|
+| `ready` | `user.json` is there |
+| `missing` | `user.json` is not there, but a file in `wallets/`, `keys/`, `services/` or `wallet_recovery/*/old/` is |
+| `none` | there is no account data; the system's own files, such as `.DS_Store`, do not count |
+
+`is_setup` is `true` only for `ready`.
 
 ### `POST /api/account`
 
@@ -166,6 +191,14 @@ Create a new user account.
 ```json
 {
   "error": "Account already exists."
+}
+```
+
+**Response (Account file missing, other account data exists - 409):**
+
+```json
+{
+  "error": "The account file is missing, but other account data exists."
 }
 ```
 
@@ -356,6 +389,8 @@ Get all wallets.
 ### `POST /api/wallet`
 
 Create a new wallet.
+
+Files that an earlier creation left when it stopped halfway are moved to `wallets/incomplete_*` first, so the request can simply be sent again. If the wallet is not complete but there are signs that it was finished (its config without its key, or those in [Files at start](architecture-overview.md#files-at-start)), they stay where they are and the creation fails.
 
 **Request Body:**
 
@@ -1546,9 +1581,14 @@ Check if all the services are valid and can be deployed.
 {
   "service_config_id1": true,
   "service_config_id2": true,
-  "service_config_id3": false
+  "service_config_id3": false,
+  "service_config_id4": "newer_version"
 }
 ```
+
+- `true`: readable; `GET /api/v2/services` lists only these
+- `false`: cannot be read
+- `"newer_version"`: its `config.json` has a higher `version` than this middleware supports
 
 ### `GET /api/v2/services/deployment`
 

@@ -32,7 +32,7 @@ from contextlib import ExitStack, contextmanager
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional, Tuple
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import psutil
 import pytest
@@ -80,6 +80,13 @@ from operate.wallet.master import (
 from operate.wallet.wallet_recovery_manager import WalletRecoveryError
 
 from tests.constants import TEST_LAUNCH_CONFIG, launch_client
+from tests.stored_files import (
+    DEPLOYMENT,
+    DEPLOYMENT_FILE,
+    forbid_reads,
+    write_agent,
+    write_file,
+)
 from tests.test_deployment_runner_unit2 import _free_tcp_port, _spawn_listener
 
 # Test-only password fixtures. These are not credentials; they are arbitrary
@@ -122,6 +129,10 @@ def _make_mock_operate() -> MagicMock:
     m = MagicMock()
     m.password = None
     m.user_account = None
+    type(m).account_status = PropertyMock(
+        side_effect=lambda: "none" if m.user_account is None else "ready"
+    )
+    type(m).account_refusal = OperateApp.account_refusal
     m.password_limiter = PasswordLimiter(load_account=lambda: m.user_account)
     # The real method, so the route's password change goes through the limiter.
     m.update_password = functools.partial(OperateApp.update_password, m)
@@ -251,24 +262,15 @@ class TestOperateAppMissingCoverage:
     """Cover lines missed by the integration tests in test_operate_cli.py."""
 
     def test_backup_path_already_exists_uses_timestamp(self, tmp_path: Path) -> None:
-        """Cover lines 227-228: backup path already exists → timestamped variant."""
+        """A second copy for the same version gets a timestamp in its name."""
         obj = _make_bare_operate_app(tmp_path)
-        # No VERSION_FILE → backup_required=True, found_version="0.10.21"
         # Pre-create the "standard" backup directory so the if-branch runs.
         backup_dir = tmp_path / f"{OPERATE}_v0.10.21_bak"
         backup_dir.mkdir(parents=True)
 
-        def _fake_copytree(src: Any, dst: Any, **kwargs: Any) -> None:
-            # Simulate copy: create the services sub-dir so iterdir() works.
-            dst.mkdir(parents=True, exist_ok=True)
-            (dst / SERVICES_DIR).mkdir(exist_ok=True)
+        obj._backup_operate_if_new_version()
 
-        with (
-            patch("operate.cli.shutil.copytree", side_effect=_fake_copytree),
-            patch("operate.cli.shutil.rmtree"),
-        ):
-            obj._backup_operate_if_new_version()
-        # No assertion needed — reaching here without error proves the branch ran.
+        assert len(list(tmp_path.glob(f"{OPERATE}_v0.10.21_bak_*"))) == 1
 
     def test_wallet_recovery_manager_property_instantiates(
         self, tmp_path: Path
@@ -306,6 +308,26 @@ class TestOperateAppMissingCoverage:
         assert result["name"] == "Operate HTTP server"
         assert result["version"] == __version__
         assert result["home"] == str(obj._path)
+
+    def test_mnemonic_reset_reaches_an_agent_with_a_forbidden_deployment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its keys are discarded too, so it needs new ones."""
+        home = tmp_path / OPERATE
+        config = write_agent(home, agent_addresses=["0xold"])
+        write_file(home, DEPLOYMENT_FILE, DEPLOYMENT)
+        app = OperateApp(home=home)
+        forbid_reads(monkeypatch, home / DEPLOYMENT_FILE)
+        with (
+            patch.object(
+                type(app.wallet_manager), "is_mnemonic_valid", return_value=True
+            ),
+            patch.object(type(app.wallet_manager), "update_password_with_mnemonic"),
+            patch.object(OperateApp, "user_account", new_callable=PropertyMock),
+        ):
+            app.update_password_with_mnemonic("a phrase", "new-password")
+        (address,) = json.loads(config.read_text())["agent_addresses"]
+        assert (home / "keys" / address).exists()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -526,12 +548,11 @@ class TestCreateAppInfra:
 
         svc_mgr = MagicMock()
         svc_mgr.validate_services.return_value = False  # cover line 437 too
-        svc_mgr.json = [
-            {"service_config_id": "svc_running"},
-            {"service_config_id": "svc_not_exists"},
-            {"service_config_id": "svc_deleted"},
-            {"service_config_id": "svc_fail"},
-        ]
+        service_ids = ("svc_running", "svc_not_exists", "svc_deleted", "svc_fail")
+        svc_mgr.get_all_services.return_value = (
+            [MagicMock(service_config_id=service_id) for service_id in service_ids],
+            False,
+        )
 
         def _mock_exists(service_config_id: str) -> bool:
             return service_config_id != "svc_not_exists"
@@ -544,6 +565,9 @@ class TestCreateAppInfra:
         with stack:
             # Just creating the app triggers pause_all_services_on_startup → pause_all_services
             pass
+        running_deploy.stop.assert_called_once_with(force=True)
+        fail_deploy.stop.assert_called_once_with(force=True)
+        deleted_deploy.stop.assert_not_called()
 
     # ── pause_all_services_on_exit (signal handler) ───────────────────────────
 
@@ -871,7 +895,7 @@ class TestWalletRoutes:
         m.wallet_manager.exists.return_value = False
         new_wallet = MagicMock()
         new_wallet.json = {"address": "0xnew", "ledger_type": "ethereum"}
-        m.wallet_manager.create.return_value = (new_wallet, ["word1", "word2"])
+        m.create_wallet.return_value = (new_wallet, ["word1", "word2"])
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as client:
@@ -1554,18 +1578,14 @@ class TestServiceRoutes:
     def test_validate_services(self) -> None:
         """Cover lines 1088-1096: GET /api/v2/services/validate."""
         m = _make_mock_operate()
-        svc = MagicMock()
-        svc.service_config_id = "svc1"
-        m.service_manager.return_value.get_all_service_ids.return_value = [
-            "svc1",
-            "svc2",
-        ]
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        validity = {"svc1": True, "svc2": False, "svc3": "newer_version"}
+        m.service_manager.return_value.get_services_validity.return_value = validity
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
                 resp = c.get("/api/v2/services/validate")
             assert resp.status_code == HTTPStatus.OK
+            assert resp.json() == validity
 
     def test_get_services_deployment(self) -> None:
         """Cover lines 1102-1109: GET /api/v2/services/deployment."""
@@ -1574,7 +1594,7 @@ class TestServiceRoutes:
         svc.service_config_id = "svc1"
         svc.deployment.json = {"status": "DEPLOYED"}
         svc.get_latest_healthcheck.return_value = {}
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        m.service_manager.return_value.get_usable_services.return_value = [svc]
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app) as c:
@@ -1672,7 +1692,7 @@ class TestServiceRoutes:
             "rounds": ["round_1"],
             "age_seconds": 4.1,
         }
-        m.service_manager.return_value.get_all_services.return_value = ([svc], [])
+        m.service_manager.return_value.get_usable_services.return_value = [svc]
         stack, app, _, _ = _open_app(m)
         with stack:
             cli.HealthChecker.return_value.get_liveness.return_value = {  # type: ignore[attr-defined]
@@ -3585,7 +3605,7 @@ class TestPutSafeAllChains:
                 )
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         wallet_mock.update_backup_owner.assert_not_called()
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     def test_put_safe_all_chains_update_requires_password(self) -> None:
         """Update (canonical already set): missing password returns 400."""
@@ -3870,10 +3890,15 @@ class TestPutSafeAllChainsEdgeCases:
 
     @staticmethod
     def _put_all(
-        backup_owner: str, safes: Optional[dict] = None
+        backup_owner: str,
+        safes: Optional[dict] = None,
+        save_effect: Optional[Exception] = None,
+        update_effect: Any = None,
     ) -> Tuple[Any, MagicMock]:
         m = _make_mock_operate_with_wallet(safes=safes)
         wallet_mock = m.wallet_manager.load.return_value
+        wallet_mock.store_confirmed.side_effect = save_effect
+        wallet_mock.update_backup_owner.side_effect = update_effect
         stack, app, _, _ = _open_app(m)
         with stack:
             with launch_client(app, raise_server_exceptions=False) as c:
@@ -3887,6 +3912,26 @@ class TestPutSafeAllChainsEdgeCases:
                 )
         return resp, wallet_mock
 
+    def test_link_backup_owner_that_cannot_be_saved_fails(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A success would hide that no backup owner is linked; the log keeps what was done on-chain."""
+        resp, _ = self._put_all(
+            BACKUP_ADDR,
+            safes={Chain.GNOSIS: "0x" + "b" * 40, Chain.BASE: "0x" + "c" * 40},
+            save_effect=OSError("in use"),
+            update_effect=[True, RuntimeError("no gas")],
+        )
+        assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        (line,) = [
+            record.message
+            for record in caplog.records
+            if "Could not save the new backup owner" in record.message
+        ]
+        assert Web3.to_checksum_address(BACKUP_ADDR) in line
+        assert "'chain': 'gnosis', 'updated': True" in line
+        assert "'chain': 'base', 'updated': False, 'message': 'Failed: no gas'" in line
+
     def test_link_backup_owner_without_safes_stores_checksummed(self) -> None:
         """With no Safes, a lowercase address is stored checksummed."""
         resp, wallet_mock = self._put_all(BACKUP_ADDR, safes={})
@@ -3895,7 +3940,7 @@ class TestPutSafeAllChainsEdgeCases:
         checksummed = Web3.to_checksum_address(BACKUP_ADDR)
         assert resp.json()["canonical_backup_owner"] == checksummed
         assert wallet_mock.canonical_backup_owner == checksummed
-        wallet_mock.store.assert_called_once()
+        wallet_mock.store_confirmed.assert_called_once()
 
     @pytest.mark.parametrize(
         "safes",
@@ -3921,7 +3966,7 @@ class TestPutSafeAllChainsEdgeCases:
         assert resp.json()["error_code"] == "BACKUP_OWNER_INVALID"
         wallet_mock.update_backup_owner.assert_not_called()
         assert wallet_mock.canonical_backup_owner is None
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     def test_put_safe_all_chains_update_backup_owner_exception(self) -> None:
         """Exception during update_backup_owner is captured in results (lines 1045-1053)."""
@@ -4833,7 +4878,7 @@ class TestOwnerChangesRequirePassword:
     def _assert_nothing_changed(m: MagicMock) -> None:
         wallet_mock = m.wallet_manager.load.return_value
         wallet_mock.update_backup_owner.assert_not_called()
-        wallet_mock.store.assert_not_called()
+        wallet_mock.store_confirmed.assert_not_called()
 
     @pytest.mark.parametrize(("method", "path", "body"), OWNER_CHANGE_REQUESTS)
     @pytest.mark.parametrize(

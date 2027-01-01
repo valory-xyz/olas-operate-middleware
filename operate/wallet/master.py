@@ -80,7 +80,7 @@ from operate.operate_types import Chain, EncryptedData, LedgerType
 from operate.redaction import PRIVATE_KEY_KIND, register_held_value
 from operate.resource import LocalResource
 from operate.serialization import BigInt
-from operate.utils import create_backup, subtract_dicts
+from operate.utils import create_backup, replace_file_text, subtract_dicts
 from operate.utils.gas import wrap_gas_spike_as_insufficient_funds
 from operate.utils.gnosis import (
     BatchResult,
@@ -1027,6 +1027,13 @@ class EthereumMasterWallet(
         if eoa_wallet_path.exists():
             raise FileExistsError(f"Wallet file already exists at {eoa_wallet_path}.")
 
+        # It holds the Safes, and may be there without its key.
+        wallet_config_path = path / cls._file
+        if wallet_config_path.exists():
+            raise FileExistsError(
+                f"Wallet config already exists at {wallet_config_path}."
+            )
+
         if eoa_mnemonic_path.exists():
             raise FileExistsError(
                 f"Mnemonic file already exists at {eoa_mnemonic_path}."
@@ -1286,7 +1293,13 @@ class EthereumMasterWallet(
             )
             self.safe_chains.append(chain)
             self.safes[chain] = safe
-            self.store()
+            try:
+                self.store_confirmed()
+            except Exception:
+                logger.error(
+                    f"Created the Master Safe {safe} on {chain.value} in {tx_hash}, but could not save it."
+                )
+                raise
 
         # Prefer explicitly provided backup_owner; fall back to canonical
         effective_backup_owner = (
@@ -1865,8 +1878,8 @@ class EthereumMasterWallet(
                 data["canonical_backup_owner"] = None
             migrated = True
 
-        with open(wallet_path, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=2)
+        if migrated:
+            replace_file_text(wallet_path, json.dumps(data, indent=2))
 
         return migrated
 
