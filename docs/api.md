@@ -3028,7 +3028,7 @@ If every net target is already met, the run is created directly as `COMPLETED` w
   "destination": { "chain": "polygon", "wallet": "master_safe" },
   "service_config_id": "sc-...",
   "backup_owner": "0x...",
-  "quote": { "required_amount": "15000000", "received_amount": "4000000", "outstanding_amount": "11000000", "eta_seconds": 180, "quoted_at": 1790592071, "next_refresh_at": 1790592251, "exact": false },
+  "quote": { "required_amount": "15000000", "received_amount": "4000000", "outstanding_amount": "11000000", "eta_seconds": 180, "quoted_at": 1790592071, "next_refresh_at": 1790592251, "exact": false, "leftover_symbol": "USDC" },
   "quote_message": null,
   "to_receive": [ { "token": "0x0000...", "symbol": "POL", "amount": "6000000000000000000" } ],
   "steps": [
@@ -3039,20 +3039,28 @@ If every net target is already met, the run is created directly as `COMPLETED` w
     { "id": "safe", "kind": "SAFE_AND_TRANSFER", "status": "PENDING", "visible": false, "...": "..." },
     { "id": "clear_delegation", "kind": "CLEAR_DELEGATION", "status": "PENDING", "visible": false, "...": "..." }
   ],
-  "error": null
+  "error": null,
+  "price_stop": null
 }
 ```
 
 - Run `status` ∈ `AWAITING_DEPOSIT | QUOTE_FAILED | PROCESSING | FAILED | COMPLETED | CANCELLED`; step `status` ∈ `PENDING | PROCESSING | DONE | FAILED`.
 - `quote.required_amount` is what the user is asked to send for this run and `quote.received_amount` what they have sent; `outstanding_amount` is the difference, and `0` once the `RECEIVE` step is `DONE` (any unused buffer is not owed). Source-token funds the Master EOA already held when the run was created lower `required_amount` and are never counted in `received_amount`, so `received_amount > 0` means a deposit arrived. The `RECEIVE` step's `amount` equals `required_amount`, and what was received once it is `DONE`.
-- `quote.exact` is `true` for a run needing no bridge or swap: a single net target funded with that token on its own chain (in `onboard`/`deposit` only for a non-native target and when the Master Safe exists there, since native may include the Master EOA reserve). Its `required_amount` is exactly the target, its `source.deposit_address` is the Master Safe (the Master EOA for `signer_gas`), it is never re-quoted (`refresh_quote` returns it unchanged) and its only step is `RECEIVE`. Otherwise `required_amount` includes a buffer for price movement (`FUNDING_RUN_BUFFER_BPS` per step kind present, on the amount asked before the USDC gas allowance). A deposit proceeds once it covers the quote without the buffer and still covers the final re-quote without it; whatever the deposit leaves after the requested tokens reaches the destination as native: Master EOA reserve first, the rest to the Master Safe. Funds held before the run are never swept.
+- `quote.exact` is `true` for a run needing no bridge or swap: a single net target funded with that token on its own chain (in `onboard`/`deposit` only for a non-native target and when the Master Safe exists there, since native may include the Master EOA reserve). Its `required_amount` is exactly the target, its `source.deposit_address` is the Master Safe (the Master EOA for `signer_gas`), it is never re-quoted (`refresh_quote` returns it unchanged) and its only step is `RECEIVE`. Otherwise `required_amount` includes a buffer for price movement (`FUNDING_RUN_BUFFER_BPS` per step kind present, on the amount asked before the USDC gas allowance). A deposit proceeds once it covers the quote without the buffer and still covers the final re-quote without it; whatever the deposit leaves after the requested tokens reaches the destination as `quote.leftover_symbol`: USDC when a later swap is paid in USDC, otherwise native. It goes to the Master Safe (native: Master EOA reserve first). Funds held before the run are never swept.
 - `quote` is `null` until a quote succeeded; `quote_message` is `"Couldn't get a quote"` while `QUOTE_FAILED` (the provider detail is logged, not returned), or `"<SYMBOL> can't be delivered to <Chain> yet"` when a target token has no route at all (`FUNDING_RUN_UNROUTABLE`: OLAS on Mode). Such a run is never quoted. The quote is refreshed every `next_refresh_at`; once the deposit covers the quote without its buffer the run re-quotes once more and moves to `PROCESSING`, after which the selection can no longer change.
 - Step kinds: `RECEIVE` (the deposit arriving at the Master EOA), `BRIDGE` (the carrier moved to the destination chain; for a native source it is the only source-leg step), `NATIVE` (destination native for fees), one `SWAP` per remaining target token, then the hidden `SAFE_AND_TRANSFER` (non-exact `onboard`/`deposit` runs, and non-exact `signer_gas` runs when the Master Safe exists) and `CLEAR_DELEGATION` (USDC sources only). `is_slow` flags a step running well past its ETA.
 - `to_receive` is the **net** delivery: the shortfall after existing balances (`onboard`, `signer_gas`) or the entered amounts (`deposit`); it can be empty. A token outside the known token maps gets its `symbol` from its on-chain ERC-20 `symbol()`, or `null` when that cannot be read.
 - `service_config_id` is the service an `onboard` run funds, so the app can tell one agent's run from another's; `null` for `deposit` and `signer_gas`.
 - `destination.wallet` is `master_safe` for `onboard`/`deposit` and `master_eoa` for `signer_gas`.
 - `backup_owner` is the backup owner the run will create the Master Safe with, or `null` when the run creates none.
-- `error` is `{"step_id", "message"}` when `FAILED`, plus `error_code` when the Safe step refused the backup owner (below). `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"` unless the backup owner was refused (below). `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- `error` is `{"step_id", "message"}` when `FAILED`, plus `error_code` when a part costs more than the amount shown (`PRICE_ABOVE_SHOWN`, see `price_stop`) or the Safe step refused the backup owner (below). `message` is user-facing copy, never raw provider or RPC text (that is logged): `"Couldn't bridge to <Chain>"` (`BRIDGE`), `"Couldn't get <SYMBOL>"` (`NATIVE`, `SWAP`), `"Couldn't finish the transfer"` (anything else, or a `SWAP` whose token symbol cannot be read), or `"The transfer was sent but the bridge has not confirmed it yet. Try again in a few minutes."` when the outcome is not known yet. A hidden Safe/transfer failure is reported against the last visible step, with `"Couldn't finish the transfer"` unless the backup owner was refused (below). `CLEAR_DELEGATION` never sets `error` and never blocks `COMPLETED`.
+- `price_stop` is set while the run is stopped by a price, and `null` otherwise. Once the deposit arrived, each part (source leg or swap) must fit the amount shown: what the parts cost more than when that amount was shown, added up, may not exceed its buffer (a part that got cheaper adds no room, and gas is not counted), and the Master EOA must hold the coin the part is paid in. A part that does not fit is not sent; the parts before it stay `DONE`.
+
+  ```json
+  { "chain": "polygon", "token": "0x3c49...", "symbol": "USDC", "decimals": 6, "deposit_address": "0x<MasterEOA>", "new_amount": "16200000", "available_amount": "15800000", "missing_amount": "400000", "next_refresh_at": 1790592251 }
+  ```
+
+  `new_amount` is what the stopped part costs now, `available_amount` what the Master EOA has for it after gas (kept current while stopped) and `missing_amount` what to add at `deposit_address` on `chain`.
 - Before creating the Master Safe, the Safe step checks the run's `backup_owner` again. A refusal fails the step without creating the Safe, with `message` `"Couldn't create your Pearl Wallet"` and an `error_code`: `BACKUP_OWNER_CHANGED` (another backup owner is linked now), `BACKUP_OWNER_NOT_LINKED` (none is linked and the run's is on no existing Master Safe), `BACKUP_OWNER_CHECK_FAILED` (an existing Safe's owners could not be read) or `BACKUP_OWNER_INVALID`.
 
 **Errors:** `400` / `503` with an `error_code` when a Master Safe would be created and its backup owner is refused: `400` carries `"Invalid funding run request."` with `BACKUP_OWNER_NOT_LINKED` or `BACKUP_OWNER_INVALID` (not an address, the Master EOA, or a linked backup owner that is not valid), `503` carries `"Couldn't check the backup wallet. Please try again."` with `BACKUP_OWNER_CHECK_FAILED`; no run is created. A `409` conflict is returned before the backup owner is checked. `400` a malformed body, an unsupported source chain/token (including a required-token source that does not qualify, see `source.token`), a missing `deposit_amounts`/`service_config_id`, a `deposit_amounts` token the Pearl Wallet does not hold on that chain, or an `onboard` destination that is not the service home chain; `409` while another run is `PROCESSING`/`FAILED`, or is waiting and has received a deposit. Every refusal carries one fixed `error` message per status (`"Invalid funding run request."`, `"Funding run not found."`, `"Funding run conflicts with the current run state."`); the detail is logged, not returned.
@@ -3081,17 +3089,35 @@ The latest `COMPLETED` `onboard` run of each service asked for, so the app can m
 
 ### `POST /api/funding_run/{id}/refresh_quote`
 
-Re-quote now. Valid only in `AWAITING_DEPOSIT` / `QUOTE_FAILED`. No request body. An exact run waiting for its deposit is returned unchanged.
+Re-quote now. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED`, and on a price stop, where it only updates `price_stop`. No request body. An exact run waiting for its deposit is returned unchanged.
 
 ### `POST /api/funding_run/{id}/retry`
 
-Resume a `FAILED` run at its failed step. After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner linked now, and after `BACKUP_OWNER_INVALID` or `BACKUP_OWNER_NOT_LINKED` it does too when one is linked. After `BACKUP_OWNER_NOT_LINKED` with none linked, link the run's `backup_owner` first (`PUT /api/wallet/safe`, `chain: "all"`), then retry. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
+Resume a `FAILED` run at its failed step.
+
+**Request Body (optional):** `{ "accepted_amount": "16200000" }`, a positive whole number in the units of `price_stop.new_amount`. It only matters on a price stop:
+
+- with it, the run goes on as long as the stopped part costs at most that amount, and stops again otherwise. Accepting uses up the rest of the buffer;
+- without it, nothing is sent and the run stays stopped with a fresh price.
+
+Bridge and swap transactions are stored before they are sent, so a retry looks each one up first:
+
+| On the chain | Retry |
+|---|---|
+| Mined | Nothing is sent, the run goes on |
+| Not found, nonce still free | The same transaction is sent again |
+| Reverted, or its nonce was used by another | New quote, within the price limit |
+| Cannot be looked up, or the run was stored before transactions were kept | Nothing is sent, the run stays `FAILED` with the "not confirmed yet" message |
+
+If one of the new quotes fails, nothing is sent and the run stays `FAILED` with `"Couldn't get a quote"`.
+
+After `BACKUP_OWNER_CHANGED`, the run's `backup_owner` becomes the backup owner linked now, and after `BACKUP_OWNER_INVALID` or `BACKUP_OWNER_NOT_LINKED` it does too when one is linked. After `BACKUP_OWNER_NOT_LINKED` with none linked, link the run's `backup_owner` first (`PUT /api/wallet/safe`, `chain: "all"`), then retry. A step whose on-chain effect has landed meanwhile (e.g. the Relay fill later succeeded) is reconciled instead of resent; only failed requests are re-quoted, and a swept source leg is re-swept against the current balance. A source-leg UserOperation that may still be included, or may already have been (the bundler still lists it; its EntryPoint nonce is used but neither the bundler nor the EntryPoint `UserOperationEvent` logs show it yet; or the lookup failed), is waited for again rather than replaced. One that stays unresolved for 30 minutes fails the run with the "not confirmed yet" message, so the user can retry.
 
 ### `DELETE /api/funding_run/{id}`
 
-Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request may still deliver (the cases where `retry` shows the "not confirmed yet" message). Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
+Cancel. Valid in `AWAITING_DEPOSIT` / `QUOTE_FAILED` until a deposit arrives, and in `FAILED` once nothing is still in flight, so a step that keeps failing does not block every later run. A waiting run is `409` once it has received a deposit; the balance is read at cancel time, so a deposit that landed after the app's last poll is not cancelled away, and a balance that cannot be read fails the request. A `FAILED` run is `409` while its source-leg UserOperation may still land, a sent request is still pending, or a failed request was mined but not delivered yet or cannot be looked up. Funds stay in the Master EOA, on whichever chain the run left them, and count toward the next quote. Cancelling a `FAILED` USDC-source run queues the background delegation clearing.
 
-**Errors (run routes):** `404` unknown run id; `409` wrong state for the action.
+**Errors (run routes):** `400` a malformed `retry` body or `accepted_amount`; `404` unknown run id; `409` wrong state for the action.
 
 ## Store Management
 
